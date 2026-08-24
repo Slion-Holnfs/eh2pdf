@@ -25,6 +25,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _cjkFont;
   late final TextEditingController _userAgent;
   late final TextEditingController _globalProxy;
+  late bool _domainFronting;
   late String _archiveSource;
   late String _archiveDltype;
   late int _maxConcurrency;
@@ -45,6 +46,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _cjkFont = TextEditingController(text: s.cjkFont ?? '');
     _userAgent = TextEditingController(text: s.userAgent ?? '');
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
+    _domainFronting = s.domainFronting;
     _archiveSource = s.archiveSource;
     _archiveDltype = s.archiveDltype;
     _maxConcurrency = s.maxConcurrency;
@@ -93,6 +95,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _userAgent.text.trim().isEmpty ? null : _userAgent.text.trim(),
       globalProxy:
           _globalProxy.text.trim().isEmpty ? null : _globalProxy.text.trim(),
+      domainFronting: _domainFronting,
     );
     await Config(accounts: cfg.accounts, aahKeys: cfg.aahKeys, settings: updated)
         .save();
@@ -302,7 +305,19 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           TextField(
             controller: _globalProxy,
-            decoration: const InputDecoration(labelText: '全局代理(可选)'),
+            decoration: const InputDecoration(
+              labelText: '全局代理(可选)',
+              hintText: 'http://host:port 或 socks5://host:port(参考 JHenTai 支持 http/socks5/direct)',
+            ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('域名前置(Domain Fronting)'),
+            subtitle: const Text(
+                '直连站点 IP 并保持 Host 头(IP 池与 JHenTai 同源),'
+                '用于绕过 DNS 污染/SNI 封锁;失败 IP 自动拉黑 5 分钟'),
+            value: _domainFronting,
+            onChanged: (v) => setState(() => _domainFronting = v),
           ),
           const SizedBox(height: 24),
           FilledButton.icon(

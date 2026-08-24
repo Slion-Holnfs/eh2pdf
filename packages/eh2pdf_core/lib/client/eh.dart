@@ -1,15 +1,24 @@
 /// E-Hentai 客户端:gdata/gtoken API + 画廊页 HTML 解析兜底。
+///
+/// 网络栈对齐 JHenTai(eh_request.dart):connectTimeout/receiveTimeout、
+/// 代理(findProxy,支持 http/socks5/direct)、域名前置(直连 IP + Host 头、
+/// 失败 IP 5 分钟拉黑)、TLS 证书仅对前置 IP 池放宽、站点错误/错误页分类。
 library;
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
+import '../exceptions.dart';
 import '../models.dart';
 import '../parser.dart';
+import 'fronting.dart';
 import 'limiter.dart';
+import 'retry.dart';
 import 'session.dart';
 
 class EhApiException implements Exception {
@@ -19,19 +28,138 @@ class EhApiException implements Exception {
   String toString() => 'EhApiException: $message';
 }
 
+/// 图页解析结果(移植自 JHenTai 的 GalleryImage / imagePage2GalleryImage)。
+class ImagePageInfo {
+  const ImagePageInfo({
+    required this.url,
+    this.width,
+    this.height,
+    this.imageHash,
+    this.originalUrl,
+    this.reloadKey,
+  });
+
+  /// #img 的显示图 URL(通常为 1280px 重采样)。
+  final String url;
+  final int? width;
+  final int? height;
+
+  /// 图片哈希(f_shash),可用于校验/去重。
+  final String? imageHash;
+
+  /// 「Download original」原图链接(存在时优先用于下载)。
+  final String? originalUrl;
+
+  /// 加载失败时的重载 key(return nl('...'))。
+  final String? reloadKey;
+
+  /// 实际用于下载的 URL:优先原图,缺省回退显示图。
+  String get downloadUrl => originalUrl ?? url;
+}
+
 class EhClient {
   EhClient({
     required this.session,
     required this.limiter,
+    this.connectTimeout = const Duration(seconds: 6),
+    this.receiveTimeout = const Duration(seconds: 6),
+    this.domainFronting = false,
+    HostIpProvider? ipProvider,
     Dio? dio,
-  }) : _dio = dio ?? Dio();
+  }) : ipProvider = ipProvider ?? HostIpProvider(ehHostIps) {
+    _dio = dio ??
+        Dio(BaseOptions(
+          connectTimeout: connectTimeout,
+          receiveTimeout: receiveTimeout,
+        ));
+    if (dio == null) {
+      _dio.httpClientAdapter = IOHttpClientAdapter(
+        createHttpClient: _createHttpClient,
+      );
+    }
+    if (domainFronting) {
+      _dio.interceptors.add(InterceptorsWrapper(
+        onRequest: _frontingOnRequest,
+        onError: _frontingOnError,
+      ));
+    }
+  }
+
+  static const _frontingExtraKey = 'eh2pdf_fronting';
 
   final EhSession session;
   final RateLimiter limiter;
-  final Dio _dio;
+
+  /// 域名前置开关(设置项 domain_fronting)。
+  final bool domainFronting;
+  final HostIpProvider ipProvider;
+  final Duration connectTimeout;
+  final Duration receiveTimeout;
+
+  late final Dio _dio;
+
+  /// 共享 dio(直下等复用同一代理/前置/拦截器栈)。
+  Dio get dio => _dio;
 
   /// 会话内动态收集的 cookie(nw/sk/event 等),静态账号 cookie 不在此列。
   final Map<String, String> _dynamicCookies = {};
+
+  // ------------------------------------------------------------ 网络栈
+
+  /// 每会话独立 HttpClient:代理 + 证书豁免(仅前置 IP 池)。
+  HttpClient _createHttpClient() {
+    final c = HttpClient();
+    c.connectionTimeout = connectTimeout;
+    final directive = proxyDirective(session.proxy);
+    if (directive != null) c.findProxy = (_) => directive;
+    final ips = ipProvider.allIps;
+    if (ips.isNotEmpty) {
+      // 与 JHenTai 一致:仅当连接目标是前置 IP 池时跳过证书校验
+      c.badCertificateCallback = (_, String host, __) => ips.contains(host);
+    }
+    return c;
+  }
+
+  /// 代理配置解析:'http://h:p' → 'PROXY h:p';'socks5://h:p' → 'SOCKS5 h:p';
+  /// 'direct'/空 → 'DIRECT'。未识别返回 null(不设置 findProxy)。
+  static String? proxyDirective(String? raw) {
+    final text = raw?.trim() ?? '';
+    if (text.isEmpty || text == 'direct') return 'DIRECT';
+    final uri = Uri.tryParse(text.contains('://') ? text : 'http://$text');
+    if (uri == null || uri.host.isEmpty) return null;
+    final port = uri.hasPort ? uri.port : (uri.scheme == 'socks5' ? 1080 : 8080);
+    if (uri.scheme == 'socks5') return 'SOCKS5 ${uri.host}:$port';
+    if (uri.scheme == 'http' || uri.scheme == 'https') {
+      return 'PROXY ${uri.host}:$port';
+    }
+    return null;
+  }
+
+  void _frontingOnRequest(
+      RequestOptions options, RequestInterceptorHandler handler) {
+    final host = options.uri.host;
+    if (!ipProvider.supports(host)) return handler.next(options);
+    final ip = ipProvider.nextIp(host);
+    handler.next(options.copyWith(
+      path: options.path.replaceFirst(host, ip),
+      headers: {...options.headers, 'host': host},
+      extra: {...options.extra, _frontingExtraKey: {'host': host, 'ip': ip}},
+    ));
+  }
+
+  void _frontingOnError(DioException e, ErrorInterceptorHandler handler) {
+    final extra = e.requestOptions.extra[_frontingExtraKey];
+    if (extra is Map &&
+        (e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.connectionError ||
+            e.type == DioExceptionType.badResponse)) {
+      ipProvider.addUnavailableIp(
+          extra['host'] as String, extra['ip'] as String);
+    }
+    handler.next(e);
+  }
+
+  // ------------------------------------------------------------ 请求头/工具
 
   Map<String, String> _headers() {
     final base = session.headers();
@@ -77,6 +205,87 @@ class EhClient {
         validateStatus: (s) => s != null && s >= 200 && s < 400,
       );
 
+  /// 瞬态网络错误判定(供重试的 retryIf 使用)。
+  static bool isTransientError(Object e) =>
+      e is DioException &&
+      (e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.connectionError ||
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout);
+
+  /// 是否命中 EH 域名或其前置 IP(用于 403/404 的站点错误分类)。
+  bool _isEhEndpoint(String host) =>
+      ehHostIps.containsKey(host) || ipProvider.allIps.contains(host);
+
+  /// 站点错误分类(移植自 JHenTai _emitEHExceptionIfFailed)。
+  static EHSiteException? classifySiteError(String data) {
+    if (data.isEmpty) {
+      return EHSiteException(
+        type: EHSiteExceptionType.blankBody,
+        message: '站点响应为空(疑似 sad panda 或网络问题)',
+      );
+    }
+    if (data.startsWith('Your IP address') || data.startsWith('This IP address')) {
+      return EHSiteException(
+        type: EHSiteExceptionType.banned,
+        message: 'IP 已被站点封禁,请更换网络或使用代理',
+      );
+    }
+    if (data.startsWith('You have exceeded your image')) {
+      return EHSiteException(
+        type: EHSiteExceptionType.exceedLimit,
+        message: '图片配额已用尽(You have exceeded your image limits),请等待配额重置',
+      );
+    }
+    if (data.contains('Page load has been aborted due to a fatal error')) {
+      return EHSiteException(
+        type: EHSiteExceptionType.ehServerError,
+        message: '站点服务器错误(Page load has been aborted)',
+        shouldPauseAllDownloadTasks: false,
+      );
+    }
+    return null;
+  }
+
+  /// 403/404 的站点错误转换(移植自 JHenTai _convertExceptionIfGalleryDeleted)。
+  Exception? convertHttpError(DioException e) {
+    final host = e.requestOptions.uri.host;
+    if (!_isEhEndpoint(host)) return null;
+    final status = e.response?.statusCode;
+    if (status == 404) {
+      final hint = a404Hint(e.response?.data as String? ?? '');
+      if (hint != null) {
+        return EHSiteException(
+          type: EHSiteExceptionType.galleryDeleted,
+          message: hint,
+          shouldPauseAllDownloadTasks: false,
+        );
+      }
+    }
+    if (status == 403) {
+      return EHSiteException(
+        type: EHSiteExceptionType.cloudflare,
+        message: '被站点安全防护拦截(403 Cloudflare),请稍后重试或开启代理/域名前置',
+        shouldPauseAllDownloadTasks: false,
+      );
+    }
+    return null;
+  }
+
+  /// 404 页画廊删除提示解析(移植自 JHenTai a404Page2GalleryDeletedHint)。
+  static String? a404Hint(String data) {
+    final doc = html_parser.parse(data);
+    final text = doc.querySelector('.d > p')?.text.trim() ?? '';
+    if (text.isEmpty) return null;
+    if (text.contains('This gallery has been removed')) return '该图廊已被移除';
+    final m = RegExp(r'This gallery is unavailable due to a copyright claim by (.*)\.')
+        .firstMatch(text);
+    if (m != null) return '该图廊因版权申诉不可用(申诉方:${m.group(1)})';
+    return null;
+  }
+
+  // ------------------------------------------------------------ 元数据
+
   /// 获取图廊元数据:优先 gdata API,失败回退画廊页解析。
   Future<GalleryMeta> metadata(ParsedUrl u) async {
     final galleryToken =
@@ -91,17 +300,23 @@ class EhClient {
 
   /// gtoken:由 /s/ 图页链接换回画廊 token。
   Future<String> _resolveToken(ParsedUrl u) async {
-    await limiter.acquire();
-    final resp = await _dio.post(
-      session.apiUri(u.site).toString(),
-      data: {
-        'method': 'gtoken',
-        // 官方格式:[gid, page_token, page_num](gid 在前)
-        'pagelist': [
-          [u.gid, u.token, u.pageNum ?? 1],
-        ],
+    final resp = await retry(
+      () async {
+        await limiter.acquire();
+        return _dio.post(
+          session.apiUri(u.site).toString(),
+          data: {
+            'method': 'gtoken',
+            // 官方格式:[gid, page_token, page_num](gid 在前)
+            'pagelist': [
+              [u.gid, u.token, u.pageNum ?? 1],
+            ],
+          },
+          options: _opts(type: ResponseType.plain),
+        );
       },
-      options: _opts(type: ResponseType.plain),
+      maxAttempts: 3,
+      retryIf: isTransientError,
     );
     _absorbCookies(resp);
     final body = _decodeJson(resp, 'gtoken');
@@ -123,17 +338,23 @@ class EhClient {
   /// gdata 元数据请求。
   Future<GalleryMeta> _metadataViaGdata(
       int gid, String token, EhSite site) async {
-    await limiter.acquire();
-    final resp = await _dio.post(
-      session.apiUri(site).toString(),
-      data: {
-        'method': 'gdata',
-        'gidlist': [
-          [gid, token],
-        ],
-        'namespace': 1,
+    final resp = await retry(
+      () async {
+        await limiter.acquire();
+        return _dio.post(
+          session.apiUri(site).toString(),
+          data: {
+            'method': 'gdata',
+            'gidlist': [
+              [gid, token],
+            ],
+            'namespace': 1,
+          },
+          options: _opts(type: ResponseType.plain),
+        );
       },
-      options: _opts(type: ResponseType.plain),
+      maxAttempts: 3,
+      retryIf: isTransientError,
     );
     _absorbCookies(resp);
     final body = _decodeJson(resp, 'gdata');
@@ -171,14 +392,22 @@ class EhClient {
 
   /// GET 并返回文本;手动跟随 3xx 重定向(最多 5 跳),每跳吸收 Set-Cookie。
   /// 例:内容警告的 nw=session → 302 + Set-Cookie: nw=1 → 真实图廊页。
+  /// 403/404 与响应正文按 JHenTai 规则分类为 EHSiteException。
   Future<String> _get(String url) async {
     var current = url;
     for (var hop = 0; hop < 6; hop++) {
       await limiter.acquire();
-      final resp = await _dio.get(
-        current,
-        options: _opts(type: ResponseType.plain),
-      );
+      final Response resp;
+      try {
+        resp = await _dio.get(
+          current,
+          options: _opts(type: ResponseType.plain),
+        );
+      } on DioException catch (e) {
+        final converted = convertHttpError(e);
+        if (converted != null) throw converted;
+        rethrow;
+      }
       _absorbCookies(resp);
       final status = resp.statusCode ?? 0;
       if (status >= 300 && status < 400) {
@@ -187,7 +416,10 @@ class EhClient {
         current = Uri.parse(current).resolve(loc).toString();
         continue;
       }
-      return (resp.data as String?) ?? '';
+      final body = resp.data as String? ?? '';
+      final siteError = classifySiteError(body);
+      if (siteError != null) throw siteError;
+      return body;
     }
     throw EhApiException('重定向次数过多: $current');
   }
@@ -204,6 +436,65 @@ class EhClient {
   Future<String> searchPageHtml(String term,
           {required EhSite site, int page = 0}) =>
       _get(session.searchPageUri(site, term, page: page).toString());
+
+  /// 解析图页 HTML(移植自 JHenTai EHSpiderParser.imagePage2GalleryImage):
+  /// 显示图 + 原图链接 + 图片哈希 + 重载 key + 509 配额检测。
+  ImagePageInfo extractImagePage(String html) {
+    final doc = html_parser.parse(html);
+    final img = doc.querySelector('#img');
+    if (img == null) {
+      if (doc.querySelector('#pane_images') != null) {
+        throw EHParseException(
+          type: EHParseExceptionType.unsupportedImagePageStyle,
+          message: '不支持的图页样式(多页查看器视图),请稍后重试',
+        );
+      }
+      throw EHParseException(
+        type: EHParseExceptionType.getMetaDataFailed,
+        message: '图页中未找到图片元素',
+      );
+    }
+    final style = img.attributes['style'] ?? '';
+    final url = img.attributes['src'] ?? '';
+    if (url == 'https://ehgt.org/g/509.gif' ||
+        url == 'https://exhentai.org/img/509.gif') {
+      throw EHParseException(
+        type: EHParseExceptionType.exceedLimit,
+        message: '图片配额已用尽(509),请等待配额重置或改用归档模式',
+      );
+    }
+    int? width, height;
+    final wm = RegExp(r'width:\s*(\d+)px').firstMatch(style);
+    final hm = RegExp(r'height:\s*(\d+)px').firstMatch(style);
+    width = wm == null ? null : int.tryParse(wm.group(1)!);
+    height = hm == null ? null : int.tryParse(hm.group(1)!);
+
+    String? imageHash;
+    final hashHref = doc.querySelector('#i6 div a')?.attributes['href'] ?? '';
+    final hm2 = RegExp(r'f_shash=(\w+)').firstMatch(hashHref);
+    imageHash = hm2?.group(1);
+
+    String? originalUrl;
+    final originalAnchor =
+        doc.querySelector('#i6 a[id]')?.parent?.nextElementSibling?.querySelector('a');
+    originalUrl = originalAnchor?.attributes['href'];
+
+    String? reloadKey;
+    final onclick =
+        doc.querySelector('#loadfail')?.attributes['onclick'] ?? '';
+    final rm = RegExp(r"return nl\('(.*)'\)").firstMatch(onclick);
+    reloadKey = rm?.group(1);
+
+    return ImagePageInfo(
+      url: url,
+      width: width,
+      height: height,
+      imageHash: imageHash,
+      originalUrl: originalUrl,
+      reloadKey: reloadKey,
+    );
+  }
+
 
   /// 解析列表页(收藏夹/搜索结果)中的图廊条目。
   ///

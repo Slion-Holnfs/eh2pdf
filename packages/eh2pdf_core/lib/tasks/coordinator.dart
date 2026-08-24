@@ -20,6 +20,7 @@ import 'package:pdf/widgets.dart' as pw;
 import '../client/eh.dart';
 import '../client/limiter.dart';
 import '../client/session.dart';
+import '../exceptions.dart';
 import '../config.dart';
 import '../download/cbz.dart';
 import '../download/direct.dart';
@@ -514,7 +515,14 @@ class Coordinator {
       minInterval: Duration(
           milliseconds: ((account?.throttleSeconds ?? 3.0) * 1000).round()),
     );
-    return EhClient(session: session, limiter: limiter);
+    final timeout = Duration(seconds: config.settings.timeoutSeconds);
+    return EhClient(
+      session: session,
+      limiter: limiter,
+      connectTimeout: timeout,
+      receiveTimeout: timeout,
+      domainFronting: config.settings.domainFronting,
+    );
   }
 
   // ---------------------------------------------------------------- 流水线
@@ -568,7 +576,14 @@ class Coordinator {
         minInterval:
             Duration(milliseconds: (leased.throttleSeconds * 1000).round()),
       );
-      final client = EhClient(session: session, limiter: limiter);
+      final timeout = Duration(seconds: config.settings.timeoutSeconds);
+      final client = EhClient(
+        session: session,
+        limiter: limiter,
+        connectTimeout: timeout,
+        receiveTimeout: timeout,
+        domainFronting: config.settings.domainFronting,
+      );
       final direct = DirectDownloader(
           client: client,
           concurrency: config.settings.directConcurrency.clamp(1, 8));
@@ -719,6 +734,34 @@ class Coordinator {
       } else {
         _finishCancelled(t);
       }
+    } on EHSiteException catch (e) {
+      // 站点级错误(移植自 JHenTai _pauseOnSiteError 语义)
+      if (e.shouldPauseAllDownloadTasks) _pauseOthers(t.id);
+      t.state = TaskState.failed;
+      t.stage = 'failed';
+      t.error = e.message;
+      t.message = '失败: ${e.message}';
+      _emit(t, type: 'failed');
+      _persist(force: true);
+    } on EHParseException catch (e) {
+      if (e.shouldPauseAllDownloadTasks) _pauseOthers(t.id);
+      t.state = TaskState.failed;
+      t.stage = 'failed';
+      t.error = e.message;
+      t.message = '失败: ${e.message}';
+      _emit(t, type: 'failed');
+      _persist(force: true);
+    } on EHImageException catch (e) {
+      // 图片错误页(peakHours/exceedLimit 等),按 operation 建议处理
+      if (e.operation == EHImageExceptionAfterOperation.pauseAll) {
+        _pauseOthers(t.id);
+      }
+      t.state = TaskState.failed;
+      t.stage = 'failed';
+      t.error = e.message;
+      t.message = '失败: ${e.message}';
+      _emit(t, type: 'failed');
+      _persist(force: true);
     } catch (e) {
       if (_cancelRequested.remove(t.id)) {
         _finishCancelled(t);
@@ -734,6 +777,19 @@ class Coordinator {
       }
     } finally {
       if (leased != null) _busyAccounts.remove(leased.id);
+    }
+  }
+
+  /// 暂停其他活动任务(配额类站点错误时避免继续空耗请求,
+  /// 移植自 JHenTai _pauseOnSiteError(pauseAll: true))。
+  void _pauseOthers(String exceptId) {
+    for (final other in _tasks.toList()) {
+      if (other.id == exceptId) continue;
+      if (other.state == TaskState.queued ||
+          other.state == TaskState.running ||
+          other.state == TaskState.awaitingConfirm) {
+        pause(other.id);
+      }
     }
   }
 

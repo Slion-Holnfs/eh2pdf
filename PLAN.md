@@ -303,6 +303,44 @@ eh2pdf/
 - 依赖变更:+file_picker(及平台包),-file_selector;win32 6.x 保留(仅
   Windows DPAPI 路径)。
 
+## 12.8 审计重写记录(2026-08-25,JHenTai 对齐)
+
+委托子代理完成 13 功能域审计(产物 AUDIT_JHENTAI.md 已入库),按报告
++ 人工复核重写以下部分(其余域判定已对齐/保留,理由见审计报告):
+
+- **图页解析**(client/eh.dart extractImagePage,移植 imagePage2GalleryImage):
+  显示图 + 原图(fullimg,#i6 loadfail 锚点后兄弟链)+ 图片哈希(f_shash)+
+  reloadKey + 尺寸;509 配额页抛 EHParseException(exceedLimit)。测试夹具
+  按真实 EH 图页结构构造(实抓 gid 4143087 图页核验选择器语义)。
+- **错误页分类**(download/error_page.dart,移植 EHImageExceptionMatcher):
+  peak-hours GP 不足 / 老图廊 GP / 配额耗尽 / Invalid token / Invalid
+  request / An error has occurred → pause/pauseAll/reParse;空内容 →
+  blankImage。直下在字节魔数非图片时走分类,GP 类错误自动回退 #img
+  重采样图(比 JHenTai 多一级降级,已在代码注释注明)。
+- **类型化异常**(exceptions.dart,移植 EHParse/EHSite/EHImageException):
+  _get 对空响应/封禁文案/配额文案/fatal error 分类;403→cloudflare、
+  404→画廊删除提示;coordinator 捕获后按 shouldPauseAllDownloadTasks /
+  operation==pauseAll 暂停其余任务(移植 _pauseOnSiteError 语义)。
+- **retry 工具**(client/retry.dart,移植 package:retry 模式):gdata/gtoken
+  3 次、图页抓取 5 次(与 JHenTai _maxRetryTimes 一致),仅瞬态网络错误重试。
+- **域名前置**(client/fronting.dart,移植 RoundRobinIpProvider +
+  NetworkSetting.host2IPs):设置项 domain_fronting(默认 false,同 JHenTai),
+  dio 拦截器直连 IP + Host 头,失败 IP 拉黑 5 分钟;TLS 证书仅对前置 IP 池
+  豁免(badCertificateCallback,与 JHenTai 一致)。审计报告列为低优先,但
+  考虑到本工具用户网络环境(DNS/SNI 封锁常见)与既有代理字段实为死代码,
+  按高价值实现(默认关闭,不影响既有行为)。
+- **代理接线**(EhClient IOHttpClientAdapter.createHttpClient):findProxy
+  支持 http/socks5/direct(全局或每账号),此前 proxy 字段从未生效——本轮
+  修复为真接线;直下图下载统一复用 client.dio(代理/前置/超时一致生效)。
+- **账号校验补强**(client/account.dart):追加论坛 showuser profile 页,
+  .pcen 判未登录、#profilename/.home>b>a 取昵称(镜像 profilePage2UserInfo),
+  首页文案启发式仅作兜底。
+- **超时接线**:connectTimeout/receiveTimeout = timeoutSeconds(单旋钮,
+  JHenTai 为 6s/6s 双旋钮,此处简化),此前该设置项同样未生效。
+- 未采纳(理由见审计报告):EhArBot(依赖 JHenTai 私有服务)、令牌桶限速
+  (我们每账号 3s+抖动更保守)、图片哈希服务端校验(JH2 服务器特性)、
+  getx/hive 持久化、优先级/分组队列。
+
 ## 13. 参考链接
 
 - EH 官方 API:<https://ehwiki.org/wiki/API> · 归档系统:<https://ehwiki.org/wiki/Archives>

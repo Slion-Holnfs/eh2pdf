@@ -295,6 +295,7 @@ class AppSettings {
     this.cjkFont,
     this.userAgent,
     this.globalProxy,
+    this.domainFronting = false,
   });
 
   final String processing;
@@ -319,6 +320,10 @@ class AppSettings {
   final String? userAgent;
   final String? globalProxy;
 
+  /// 域名前置(移植自 JHenTai network_setting.enableDomainFronting,
+  /// 默认 false):直连站点 IP + Host 头,绕过 DNS 污染/SNI 封锁。
+  final bool domainFronting;
+
   Map<String, Object?> toJson() => {
         'processing': processing,
         'download_dir': downloadDir,
@@ -336,7 +341,11 @@ class AppSettings {
           'jpeg_quality': jpegQuality,
           'cjk_font': cjkFont,
         },
-        'http': {'user_agent': userAgent, 'proxy': globalProxy},
+        'http': {
+          'user_agent': userAgent,
+          'proxy': globalProxy,
+          'domain_fronting': domainFronting,
+        },
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -362,6 +371,7 @@ class AppSettings {
       cjkFont: pdf['cjk_font'] as String?,
       userAgent: http['user_agent'] as String?,
       globalProxy: http['proxy'] as String?,
+      domainFronting: http['domain_fronting'] as bool? ?? false,
     );
   }
 }

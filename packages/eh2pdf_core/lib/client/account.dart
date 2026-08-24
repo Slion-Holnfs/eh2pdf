@@ -1,7 +1,11 @@
 /// 账号校验:登录有效性 + exhentai 权限探测。
+///
+/// 补强对齐 JHenTai:论坛 profile 页(showuser)用 .pcen 判未登录,
+/// #profilename / .home > b > a 取昵称与用户名(比首页文案启发式更稳)。
 library;
 
 import 'package:dio/dio.dart';
+import 'package:html/parser.dart' as html_parser;
 
 import '../models.dart';
 import 'session.dart';
@@ -41,7 +45,7 @@ class AccountChecker {
       notes.add('缺少 igneous cookie,exhentai 大概率不可用');
     }
 
-    // 1. 登录态
+    // 1. 登录态:home.php 文案启发式 + 论坛 profile 页(JHenTai 方案)
     var loggedIn = false;
     String? username;
     try {
@@ -52,12 +56,38 @@ class AccountChecker {
       loggedIn = body.contains('uconfig.php') ||
           body.contains('My Stats') ||
           body.contains('Logged in as');
-      if (loggedIn) {
+      if (!loggedIn && body.isEmpty) {
+        notes.add('e-hentai 响应为空(可能被限流或网络问题)');
+      }
+      // 论坛 profile:用户名/昵称(.pcen 存在 = 未登录,镜像 JHenTai profilePage2UserInfo)
+      final memberId = account.ipbMemberId;
+      if (memberId != null && memberId.isNotEmpty && memberId != '0') {
+        try {
+          final profResp = await _dio.get(
+              'https://forums.e-hentai.org/index.php?showuser=$memberId',
+              options: opts.copyWith(responseType: ResponseType.plain));
+          final doc = html_parser.parse(profResp.data as String? ?? '');
+          final notLoggedIn = doc.querySelector('.pcen') != null;
+          if (notLoggedIn) {
+            loggedIn = false;
+            notes.add('论坛 profile 页显示未登录(.pcen)');
+          } else {
+            final profileName =
+                doc.querySelector('#profilename')?.text.trim();
+            final homeName =
+                doc.querySelector('.home > b > a')?.text.trim();
+            username = (profileName != null && profileName.isNotEmpty)
+                ? profileName
+                : homeName;
+          }
+        } catch (_) {
+          // 论坛探测失败不影响整体判定
+        }
+      }
+      if (loggedIn && username == null) {
         final m = RegExp(r'Logged in as[^<]*<[^>]*>\s*<a[^>]*>([^<]+)</a>')
             .firstMatch(body);
         username = m?.group(1)?.trim();
-      } else if (body.isEmpty) {
-        notes.add('e-hentai 响应为空(可能被限流或网络问题)');
       } else {
         notes.add('未检测到登录态(cookie 可能已失效)');
       }

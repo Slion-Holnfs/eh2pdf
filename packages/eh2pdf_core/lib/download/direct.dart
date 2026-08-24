@@ -1,7 +1,9 @@
-/// 直下图廊:画廊页枚举 → 图页 URL 提取 → 逐图限速下载(.part 续传)。
+/// 直下图廊:画廊页枚举 → 图页解析(移植自 JHenTai:原图链接/哈希/509 检测)→
+/// 逐图限速下载(.part 续传)→ 下载字节错误页识别(EHImageExceptionMatcher)。
 library;
 
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -10,15 +12,18 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:path/path.dart' as p;
 
 import '../client/eh.dart';
+import '../client/retry.dart';
+import '../exceptions.dart';
 import '../magic.dart';
 import '../models.dart';
 import '../parser.dart';
+import 'error_page.dart';
 
 class DirectDownloader {
   DirectDownloader({
     required this.client,
     this.concurrency = 2,
-    this.retries = 3,
+    this.retries = 5, // 与 JHenTai _maxRetryTimes 一致
     this.pageDelayMs = 800,
   });
 
@@ -31,8 +36,10 @@ class DirectDownloader {
   /// 每张图页之间的随机延迟基数(ms),防风控。
   final int pageDelayMs;
 
-  final Dio _dio = Dio();
   final Random _rand = Random();
+
+  /// 统一走 client 的 dio:代理/域名前置/超时/拦截器与页面请求一致。
+  Dio get _dio => client.dio;
 
   /// 收集全部图页链接(跨画廊分页)。
   Future<List<(String, int)>> collectImagePages(
@@ -59,12 +66,15 @@ class DirectDownloader {
     return all;
   }
 
-  /// 从图页提取原图 URL(<img id="img">)。
-  Future<String?> extractImageUrl(String pagePath) async {
-    final html = await client.imagePageHtml(pagePath);
-    final doc = html_parser.parse(html);
-    final img = doc.querySelector('img#img');
-    return img?.attributes['src'];
+  /// 解析图页:显示图/原图链接/哈希(509 配额页抛 EHParseException)。
+  /// 抓取按 JHenTai 惯例重试 5 次(仅瞬态网络错误)。
+  Future<ImagePageInfo> extractImagePage(String pagePath) async {
+    final html = await retry(
+      () => client.imagePageHtml(pagePath),
+      maxAttempts: 5,
+      retryIf: EhClient.isTransientError,
+    );
+    return client.extractImagePage(html);
   }
 
   /// 下载全部图片到 cacheRoot/{gid}/,返回按页码排序的文件路径列表。
@@ -124,30 +134,56 @@ class DirectDownloader {
       }
     }
 
-    final imgUrl = await extractImageUrl(pagePath);
-    if (imgUrl == null || imgUrl.isEmpty) {
-      throw StateError('图页中未找到原图: $pagePath');
-    }
-
+    final info = await extractImagePage(pagePath);
     final part = p.join(dir, '${n.toString().padLeft(3, '0')}.part');
-    Object? lastError;
+    var candidates = <String>[
+      // 原图优先(#i6 原图锚点),缺省回退 #img 显示图
+      if (info.originalUrl != null) info.originalUrl!,
+      info.url,
+    ];
+    var lastError = <Object?>[];
     for (var attempt = 0; attempt < retries; attempt++) {
       try {
         await _dio.download(
-          imgUrl,
+          candidates.first,
           part,
           options: Options(headers: client.session.headers()),
         );
-        final ext = detectImageExt(await File(part).readAsBytes());
-        final dest = p.join(dir, '${n.toString().padLeft(3, '0')}.$ext');
-        await File(part).rename(dest);
-        return;
+        final bytes = await File(part).readAsBytes();
+        if (isImageMagic(bytes)) {
+          final ext = detectImageExt(bytes);
+          final dest = p.join(dir, '${n.toString().padLeft(3, '0')}.$ext');
+          await File(part).rename(dest);
+          return;
+        }
+        // 非图片内容 → 按 JHenTai 规则识别错误页
+        final err = EHImageExceptionMatcher.match(_bytesAsText(bytes));
+        // GP 不足(高峰/老图廊)且存在显示图回退 → 降级下载重采样图
+        if ((err.type == EHImageExceptionType.peakHours ||
+                err.type == EHImageExceptionType.oldGallery) &&
+            candidates.length > 1) {
+          candidates = candidates.sublist(1);
+          continue;
+        }
+        throw err;
+      } on EHImageException {
+        rethrow; // 类型化错误直接上抛,不进入盲重试
+      } on EHParseException {
+        rethrow;
       } catch (e) {
-        lastError = e;
-        await Future<void>.delayed(Duration(seconds: 2 << attempt)); // 2/4/8s
+        lastError.add(e);
+        await Future<void>.delayed(Duration(seconds: 2 << attempt)); // 2/4/8/16s
       }
     }
-    throw StateError('下载失败($imgUrl): $lastError');
+    throw StateError('下载失败($pagePath): $lastError');
+  }
+
+  String _bytesAsText(List<int> bytes) {
+    try {
+      return utf8.decode(bytes, allowMalformed: true);
+    } catch (_) {
+      return String.fromCharCodes(bytes);
+    }
   }
 
 }

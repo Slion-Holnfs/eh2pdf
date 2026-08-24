@@ -41,11 +41,20 @@ E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
       空白名称自动「账号 N」
 - [x] 输出/缓存目录系统路径选择器(file_picker,与 JHenTai 同款;未设置时显示当前默认路径)
 - [x] 修复:worker isolate 配置目录不一致导致「已配置账号仍报无可用账号」(Android)
+- [x] 按 JHenTai 审计重写(详见 AUDIT_JHENTAI.md):图页解析(原图链接/哈希/
+      509 配额检测/reloadKey)、下载字节错误页分类(EHImageExceptionMatcher:
+      peak-hours GP/配额/token 失效 → pause/pauseAll/reParse)、类型化异常
+      (EHSite/EHParse/EHImageException,配额错误自动暂停其余任务)、retry 工具
+      (gdata/gtoken 3 次、图页 5 次,仅瞬态错误)、域名前置(直连 IP + Host 头,
+      IP 池与失败拉黑同 JHenTai)、代理 findProxy(http/socks5/direct,此前
+      代理字段为死代码)、论坛 profile 账号校验(.pcen/#profilename)、
+      超时接线、GP 不足自动回退重采样图
 - [x] 品牌:EH To PDF、包名 org.slion.eh2pdf、根目录 icon.png 生成三端图标
 - [x] 三端安装包:Linux ✓(构建+渲染冒烟)/ Android ✓ / Windows 工程已生成(需 Windows 主机构建)
 - [ ] 断点续传/重启恢复强化、优先级调度、可选 server + Web UI(M3)
 
-完整规划见 [PLAN.md](PLAN.md)。
+完整规划见 [PLAN.md](PLAN.md);与参考实现 JHenTai 的逐功能审计见
+[AUDIT_JHENTAI.md](AUDIT_JHENTAI.md)(13 个功能域,已按优先级重写)。
 
 ## 使用(App)
 
@@ -66,7 +75,8 @@ App 功能:批量 URL 队列(每行一个)、归档/直下模式、封面/CBZ �
 转前预览(标题/标签/体积,确认后开始)、收藏夹与搜索导入、
 多账号管理(Cookie 三字段 + 剪切板导入 + 浏览器登录 + 登录校验/EX 探测)、
 AAH 密钥池(余额/冷却)、全局设置(输出/缓存目录系统路径选择器,未设置时
-显示当前默认路径)、队列管理(暂停/继续、多选批量暂停/取消/删除、清空终态/
+显示当前默认路径;全局代理 http/socks5/direct;域名前置开关)、
+队列管理(暂停/继续、多选批量暂停/取消/删除、清空终态/
 全部,破坏性操作先确认后执行),完成后系统通知;桌面端关闭=最小化到托盘,
 Android 端有 dataSync 前台服务常驻进度通知。
 

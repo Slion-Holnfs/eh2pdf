@@ -81,7 +81,14 @@ class ConvertCommand extends Command<void> {
     final limiter = RateLimiter(
       minInterval: Duration(milliseconds: (throttle * 1000).round()),
     );
-    final client = EhClient(session: session, limiter: limiter);
+    final timeout = Duration(seconds: config.settings.timeoutSeconds);
+    final client = EhClient(
+      session: session,
+      limiter: limiter,
+      connectTimeout: timeout,
+      receiveTimeout: timeout,
+      domainFronting: config.settings.domainFronting,
+    );
     final concurrency =
         int.parse(argResults!['concurrency'] as String).clamp(1, 8);
     final direct = DirectDownloader(client: client, concurrency: concurrency);

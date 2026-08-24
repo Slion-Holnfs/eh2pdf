@@ -196,6 +196,87 @@ class EhClient {
   Future<String> imagePageHtml(String pagePath) =>
       _get(session.imagePageUri(pagePath).toString());
 
+  /// 收藏夹第 n 页 HTML(0 起)。
+  Future<String> favoritesPageHtml({required EhSite site, int page = 0}) =>
+      _get(session.favoritesPageUri(site, page: page).toString());
+
+  /// 搜索结果第 n 页 HTML(0 起)。
+  Future<String> searchPageHtml(String term,
+          {required EhSite site, int page = 0}) =>
+      _get(session.searchPageUri(site, term, page: page).toString());
+
+  /// 解析列表页(收藏夹/搜索结果)中的图廊条目。
+  ///
+  /// 兼容 gld(缩略图)/itg 表格两种布局:向上找条目容器(.gtr/.gl*),
+  /// 提取标题(.glink/.glt)、分类(.cn/.cs)、页数(.gpc)、缩略图(data-src)。
+  List<GalleryEntry> parseGalleryEntries(String html, EhSite site) {
+    final doc = html_parser.parse(html);
+    final re = RegExp('https?://[^"\']+/g/(\\d+)/([0-9a-f]{10})');
+    final seen = <int>{};
+    final out = <GalleryEntry>[];
+    for (final link in doc.querySelectorAll('a[href*="/g/"]')) {
+      final href = link.attributes['href'] ?? '';
+      final m = re.firstMatch(href);
+      if (m == null) continue;
+      final gid = int.parse(m.group(1)!);
+      if (!seen.add(gid)) continue;
+
+      final container = _listItemContainer(link);
+      var title = '';
+      String? category;
+      int? pages;
+      String? thumbUrl;
+      if (container != null) {
+        title = container.querySelector('.glink')?.text.trim() ??
+            container.querySelector('.glt')?.text.trim() ??
+            '';
+        final cn = container.querySelector('.cn')?.text.trim();
+        final cs = container.querySelector('.cs')?.text.trim();
+        category = (cn != null && cn.isNotEmpty)
+            ? cn
+            : (cs != null && cs.isNotEmpty)
+                ? cs
+                : null;
+        final gpc = container.querySelector('.gpc')?.text.trim();
+        pages = int.tryParse(
+            gpc?.replaceAll(RegExp(r'[^0-9]'), '') ?? '');
+        final img = container.querySelector('img');
+        thumbUrl = img?.attributes['data-src'] ?? img?.attributes['src'];
+      }
+      out.add(GalleryEntry(
+        gid: gid,
+        token: m.group(2)!,
+        site: site,
+        title: title.isEmpty ? 'Gallery $gid' : title,
+        category: category,
+        pages: pages,
+        thumbUrl: thumbUrl,
+      ));
+    }
+    return out;
+  }
+
+  dom.Element? _listItemContainer(dom.Element link) {
+    dom.Element? gtr;
+    dom.Element? gl;
+    var el = link.parent;
+    while (el != null) {
+      if (gtr == null &&
+          (el.classes.contains('gtr') ||
+              el.classes.contains('gtr0') ||
+              el.classes.contains('gtr1') ||
+              el.classes.contains('gtr2'))) {
+        gtr = el;
+      }
+      if (gl == null && el.classes.any((c) => c.startsWith('gl'))) {
+        gl = el;
+      }
+      if (el.parent == null) break;
+      el = el.parent;
+    }
+    return gtr ?? gl ?? link.parent;
+  }
+
   /// 画廊页解析兜底:标题 / 页数 / 标签 / 缩略图链接。
   GalleryMeta parseGalleryPage(String html, ParsedUrl u, String galleryToken) {
     final doc = html_parser.parse(html);

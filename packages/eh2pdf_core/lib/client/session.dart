@@ -37,4 +37,12 @@ class EhSession {
       Uri.parse('https://${u.site.host}/g/${u.gid}/$galleryToken/?p=$page');
 
   Uri imagePageUri(String pagePath) => Uri.parse(pagePath);
+
+  /// 收藏夹列表页(需登录账号)。
+  Uri favoritesPageUri(EhSite site, {int page = 0}) =>
+      Uri.parse('https://${site.host}/favorites.php?page=$page');
+
+  /// 搜索结果页(全分类;page 从 0 起)。
+  Uri searchPageUri(EhSite site, String term, {int page = 0}) => Uri.parse(
+      'https://${site.host}/?f_search=${Uri.encodeQueryComponent(term)}&f_cats=0&page=$page');
 }

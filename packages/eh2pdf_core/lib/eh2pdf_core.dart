@@ -22,3 +22,4 @@ export 'pdf/fonts.dart';
 export 'pdf/cover.dart';
 export 'pdf/build.dart';
 export 'tasks/pools.dart';
+export 'tasks/coordinator.dart';

@@ -154,6 +154,39 @@ class Account {
       );
 }
 
+/// 列表页条目(收藏夹/搜索结果):轻量图廊引用。
+class GalleryEntry {
+  const GalleryEntry({
+    required this.gid,
+    required this.token,
+    required this.site,
+    required this.title,
+    this.category,
+    this.pages,
+    this.thumbUrl,
+  });
+
+  final int gid;
+  final String token;
+  final EhSite site;
+  final String title;
+  final String? category;
+  final int? pages;
+  final String? thumbUrl;
+
+  String get galleryUrl => 'https://${site.host}/g/$gid/$token/';
+
+  Map<String, Object?> toJson() => {
+        'gid': gid,
+        'token': token,
+        'site': site.name,
+        'title': title,
+        'category': category,
+        'pages': pages,
+        'thumb_url': thumbUrl,
+      };
+}
+
 /// Archive at Home 第三方归档密钥(M1 起使用)。
 class AahKey {
   const AahKey({

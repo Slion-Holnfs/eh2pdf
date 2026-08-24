@@ -1,0 +1,775 @@
+/// 任务编排中枢:队列 / 状态机 / 账号租约 / 进度事件广播 / 持久化恢复。
+///
+/// 运行方式:
+///  - 进程内(CLI):直接实例化 [Coordinator];
+///  - 独立 isolate(App):调用 [coordinatorWorkerEntry] 入口,命令/事件均走 JSON。
+///
+/// 并发模型:下载是 IO 密集,由本 isolate 内 async 并发完成
+/// (N 个任务槽 × 每任务 M 路图片下载);CPU 密集的转码由
+/// [PdfBuilder] 内部的 [IsolatePool] 承担。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:path/path.dart' as p;
+import 'package:pdf/widgets.dart' as pw;
+
+import '../client/eh.dart';
+import '../client/limiter.dart';
+import '../client/session.dart';
+import '../config.dart';
+import '../download/cbz.dart';
+import '../download/direct.dart';
+import '../download/keypool.dart';
+import '../download/manager.dart';
+import '../models.dart';
+import '../parser.dart';
+import '../pdf/build.dart';
+import '../pdf/cover.dart';
+import '../pdf/fonts.dart';
+import '../tags/db.dart';
+import '../tags/translate.dart';
+import 'pools.dart';
+
+/// 任务状态。
+enum TaskState { queued, running, awaitingConfirm, done, failed, cancelled }
+
+/// 单次转换任务的选项。
+class ConvertOptions {
+  const ConvertOptions({
+    this.mode = 'auto',
+    this.source = 'auto',
+    this.dltype = 'org',
+    this.quality = 95,
+    this.cover = true,
+    this.cbz = false,
+    this.requireConfirm = true,
+    this.outputDir,
+    this.accountName,
+  });
+
+  /// auto | archive | direct
+  final String mode;
+
+  /// auto | official | aah
+  final String source;
+
+  /// org | res(官方归档类型)
+  final String dltype;
+
+  /// 非 JPEG 转码质量(1-100)。
+  final int quality;
+
+  /// 是否生成封面页。
+  final bool cover;
+
+  /// 是否同时导出 CBZ。
+  final bool cbz;
+
+  /// true 时元数据解析完成后进入 awaitingConfirm,等待 UI 确认(转前预览)。
+  final bool requireConfirm;
+
+  final String? outputDir;
+  final String? accountName;
+
+  Map<String, Object?> toJson() => {
+        'mode': mode,
+        'source': source,
+        'dltype': dltype,
+        'quality': quality,
+        'cover': cover,
+        'cbz': cbz,
+        'require_confirm': requireConfirm,
+        'output_dir': outputDir,
+        'account_name': accountName,
+      };
+
+  factory ConvertOptions.fromJson(Map<String, dynamic> json) => ConvertOptions(
+        mode: json['mode'] as String? ?? 'auto',
+        source: json['source'] as String? ?? 'auto',
+        dltype: json['dltype'] as String? ?? 'org',
+        quality: (json['quality'] as num?)?.toInt() ?? 95,
+        cover: json['cover'] as bool? ?? true,
+        cbz: json['cbz'] as bool? ?? false,
+        requireConfirm: json['require_confirm'] as bool? ?? true,
+        outputDir: json['output_dir'] as String?,
+        accountName: json['account_name'] as String?,
+      );
+}
+
+/// 任务快照(可 JSON 序列化,跨 isolate 传输)。
+class ConvertTask {
+  ConvertTask({required this.id, required this.url, required this.options});
+
+  final String id;
+  final String url;
+  final ConvertOptions options;
+
+  /// 解析结果(restore 时由 url 重建)。
+  ParsedUrl? parsed;
+
+  /// 元数据(解析阶段完成后填充,不持久化到 meta 明细)。
+  GalleryMeta? meta;
+
+  TaskState state = TaskState.queued;
+
+  /// 当前阶段:queued/parsing/downloading/building/packing/done/failed/cancelled。
+  String stage = 'queued';
+
+  int pageDone = 0;
+  int pageTotal = 0;
+  String? message;
+  String? error;
+  String? provenance;
+  String? outputPath;
+  String? cbzPath;
+  DateTime createdAt = DateTime.now();
+  DateTime updatedAt = DateTime.now();
+
+  double get progress => pageTotal <= 0 ? 0.0 : pageDone / pageTotal;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'url': url,
+        'options': options.toJson(),
+        'state': state.name,
+        'stage': stage,
+        'page_done': pageDone,
+        'page_total': pageTotal,
+        'message': message,
+        'error': error,
+        'provenance': provenance,
+        'output_path': outputPath,
+        'cbz_path': cbzPath,
+        'progress': progress,
+        'created_at': createdAt.toIso8601String(),
+        'updated_at': updatedAt.toIso8601String(),
+        if (meta != null) ...{
+          'title': meta!.title,
+          'gid': meta!.gid,
+          'category': meta!.category,
+          'uploader': meta!.uploader,
+          'filecount': meta!.filecount,
+          'filesize': meta!.filesize,
+          'rating': meta!.rating,
+        },
+      };
+
+  factory ConvertTask.fromJson(Map<String, dynamic> json,
+      {bool resetActive = false}) {
+    final t = ConvertTask(
+      id: json['id'] as String,
+      url: json['url'] as String,
+      options: ConvertOptions.fromJson(
+          (json['options'] as Map?)?.cast<String, dynamic>() ?? const {}),
+    );
+    t.state = resetActive
+        ? TaskState.queued
+        : TaskState.values.firstWhere((s) => s.name == json['state'],
+            orElse: () => TaskState.queued);
+    t.stage = json['stage'] as String? ?? 'queued';
+    t.pageDone = (json['page_done'] as num?)?.toInt() ?? 0;
+    t.pageTotal = (json['page_total'] as num?)?.toInt() ?? 0;
+    t.message = json['message'] as String?;
+    t.error = json['error'] as String?;
+    t.provenance = json['provenance'] as String?;
+    t.outputPath = json['output_path'] as String?;
+    t.cbzPath = json['cbz_path'] as String?;
+    final ca = json['created_at'];
+    if (ca is String) t.createdAt = DateTime.tryParse(ca) ?? DateTime.now();
+    final ua = json['updated_at'];
+    if (ua is String) t.updatedAt = DateTime.tryParse(ua) ?? DateTime.now();
+    final parsed = parseUrl(t.url);
+    if (parsed != null) t.parsed = parsed;
+    return t;
+  }
+}
+
+/// 协调器广播事件(跨 isolate 走 JSON)。
+class CoordinatorEvent {
+  const CoordinatorEvent(this.type, {this.taskId, this.data});
+
+  /// task | preview | log | done | failed | cancelled | error | browse_result | browse_error
+  final String type;
+  final String? taskId;
+  final Map<String, dynamic>? data;
+
+  Map<String, dynamic> toJson() => {
+        'type': type,
+        if (taskId != null) 'task_id': taskId,
+        if (data != null) 'data': data,
+      };
+
+  factory CoordinatorEvent.fromJson(Map<String, dynamic> json) =>
+      CoordinatorEvent(
+        json['type'] as String,
+        taskId: json['task_id'] as String?,
+        data: (json['data'] as Map?)?.cast<String, dynamic>(),
+      );
+}
+
+class Coordinator {
+  Coordinator({
+    Config? config,
+    int? maxConcurrency,
+    bool persistJobs = true,
+    String? jobsDir,
+  })  : config = config ?? Config.load(),
+        _maxConcurrency = maxConcurrency ?? 0,
+        _persistJobs = persistJobs {
+    _maxConcurrency = _maxConcurrency > 0
+        ? _maxConcurrency
+        : this.config.settings.maxConcurrency.clamp(1, 8);
+    _jobsFile = File(p.join(jobsDir ?? Config.dataDirPath, 'jobs.json'));
+    _restore();
+    _pump();
+  }
+
+  final Config config;
+  late int _maxConcurrency;
+  final bool _persistJobs;
+  late final File _jobsFile;
+
+  final List<ConvertTask> _tasks = [];
+  final _events = StreamController<CoordinatorEvent>.broadcast();
+  final _pending = <String, Completer<bool>>{};
+  final _busyAccounts = <String>{};
+  final _cancelRequested = <String>{};
+  int _active = 0;
+  int _accountCursor = 0;
+  int _seq = 0;
+  DateTime _lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
+
+  Future<pw.Font?>? _fontFuture;
+  Future<TagDb?>? _tagDbFuture;
+
+  Stream<CoordinatorEvent> get events => _events.stream;
+
+  List<ConvertTask> get tasks => List.unmodifiable(_tasks);
+
+  ConvertTask? taskById(String id) {
+    for (final t in _tasks) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
+
+  /// 提交 URL 入队;URL 非法时任务直接进入 failed 并广播,不抛异常
+  /// (批量队列里一行坏 URL 不应打断其余行)。
+  ConvertTask submit(String url, ConvertOptions options) {
+    final t = ConvertTask(id: _newId(), url: url, options: options);
+    _tasks.insert(0, t);
+    final parsed = parseUrl(url);
+    if (parsed == null) {
+      t.state = TaskState.failed;
+      t.stage = 'failed';
+      t.error = '无法识别的 URL: $url';
+      t.message = t.error;
+      _emit(t, type: 'failed');
+    } else {
+      t.parsed = parsed;
+      _emit(t);
+    }
+    _persist(force: true);
+    _pump();
+    return t;
+  }
+
+  /// 确认转前预览,继续执行。返回 false 表示任务不在待确认状态。
+  bool confirm(String taskId) {
+    final t = taskById(taskId);
+    if (t == null || t.state != TaskState.awaitingConfirm) return false;
+    t.state = TaskState.running;
+    t.updatedAt = DateTime.now();
+    _emit(t);
+    _persist(force: true);
+    _pending.remove(taskId)?.complete(true);
+    return true;
+  }
+
+  /// 取消任务:排队/待确认立即取消;运行中的在下一阶段边界生效
+  /// (下载中的 .part 会保留,恢复任务时续传)。
+  bool cancel(String taskId) {
+    final t = taskById(taskId);
+    if (t == null) return false;
+    switch (t.state) {
+      case TaskState.queued:
+      case TaskState.awaitingConfirm:
+        _pending.remove(taskId)?.complete(false);
+        t.state = TaskState.cancelled;
+        t.stage = 'cancelled';
+        t.message = '已取消';
+        _emit(t, type: 'cancelled');
+        _persist(force: true);
+        _pump();
+        return true;
+      case TaskState.running:
+        _cancelRequested.add(taskId);
+        t.message = '取消中(阶段边界生效)...';
+        _emit(t);
+        return true;
+      case TaskState.done:
+      case TaskState.failed:
+      case TaskState.cancelled:
+        return false;
+    }
+  }
+
+  // ---------------------------------------------------------------- 浏览
+
+  /// 收藏夹解析:用账号 cookie 拉取收藏夹页并解析图廊条目列表。
+  Future<List<GalleryEntry>> browseFavorites({
+    EhSite? site,
+    int page = 0,
+    String? accountName,
+  }) async {
+    final account = config.findAccount(accountName);
+    final s = site ??
+        (account?.exhentaiOk == true ? EhSite.exhentai : EhSite.ehentai);
+    final client = _clientFor(account);
+    final html = await client.favoritesPageHtml(site: s, page: page);
+    return client.parseGalleryEntries(html, s);
+  }
+
+  /// 搜索结果解析:图廊列表页解析,供勾选入队。
+  Future<List<GalleryEntry>> browseSearch(
+    String term, {
+    EhSite? site,
+    int page = 0,
+    String? accountName,
+  }) async {
+    final account = config.findAccount(accountName);
+    final s = site ??
+        (account?.exhentaiOk == true ? EhSite.exhentai : EhSite.ehentai);
+    final client = _clientFor(account);
+    final html = await client.searchPageHtml(term, site: s, page: page);
+    return client.parseGalleryEntries(html, s);
+  }
+
+  EhClient _clientFor(Account? account) {
+    final session = EhSession(
+      account: account,
+      proxy: account?.proxy ?? config.settings.globalProxy,
+      userAgent: config.settings.userAgent ?? EhSession.defaultUserAgent,
+    );
+    final limiter = RateLimiter(
+      minInterval: Duration(
+          milliseconds: ((account?.throttleSeconds ?? 3.0) * 1000).round()),
+    );
+    return EhClient(session: session, limiter: limiter);
+  }
+
+  // ---------------------------------------------------------------- 流水线
+
+  void _pump() {
+    while (_active < _maxConcurrency) {
+      ConvertTask? next;
+      for (final t in _tasks) {
+        if (t.state == TaskState.queued) {
+          next = t;
+          break;
+        }
+      }
+      if (next == null) return;
+      _active++;
+      _run(next).whenComplete(() {
+        _active--;
+        _pump();
+      });
+    }
+  }
+
+  Future<void> _run(ConvertTask t) async {
+    Account? leased;
+    try {
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t);
+        return;
+      }
+      t.state = TaskState.running;
+      _emit(t);
+
+      final site = t.parsed!.site;
+      leased = await _leaseAccount(site, t.options.accountName);
+      final session = EhSession(
+        account: leased,
+        proxy: leased.proxy ?? config.settings.globalProxy,
+        userAgent: config.settings.userAgent ?? EhSession.defaultUserAgent,
+      );
+      final limiter = RateLimiter(
+        minInterval:
+            Duration(milliseconds: (leased.throttleSeconds * 1000).round()),
+      );
+      final client = EhClient(session: session, limiter: limiter);
+      final direct = DirectDownloader(
+          client: client,
+          concurrency: config.settings.directConcurrency.clamp(1, 8));
+      final keyPool =
+          config.aahKeys.isEmpty ? null : AahKeyPool(keys: config.aahKeys);
+      final manager = DownloadManager(
+        client: client,
+        direct: direct,
+        session: session,
+        limiter: limiter,
+        pool: keyPool,
+      );
+
+      // 1. 元数据
+      t.stage = 'parsing';
+      t.message = '解析图廊元数据...';
+      _emit(t);
+      final meta = await client.metadata(t.parsed!);
+      t.meta = meta;
+      t.pageTotal = meta.filecount ?? 0;
+      t.message = '元数据就绪';
+      _emit(t);
+
+      // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积)
+      final tagDb = await _tagDb();
+      _events.add(CoordinatorEvent(
+        'preview',
+        taskId: t.id,
+        data: {'task': t.toJson(), 'preview': _previewData(meta, tagDb)},
+      ));
+      if (t.options.requireConfirm) {
+        t.state = TaskState.awaitingConfirm;
+        t.stage = 'preview';
+        t.message = '等待确认';
+        _emit(t);
+        _persist(force: true);
+        final pending = Completer<bool>();
+        _pending[t.id] = pending;
+        final ok = await pending.future;
+        _pending.remove(t.id);
+        if (!ok) {
+          _finishCancelled(t);
+          return;
+        }
+        t.state = TaskState.running;
+        _emit(t);
+      }
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t);
+        return;
+      }
+
+      // 3. 下载
+      t.stage = 'downloading';
+      t.message = '下载中...';
+      _emit(t);
+      final result = await manager.download(
+        u: t.parsed!,
+        meta: meta,
+        cacheRoot: config.cacheRootDir,
+        mode: DownloadMode.values
+            .firstWhere((m) => m.name == t.options.mode,
+                orElse: () => DownloadMode.auto),
+        source: t.options.source,
+        dltype: t.options.dltype,
+        onProgress: (done, total) {
+          t.pageDone = done;
+          t.pageTotal = total;
+          _emit(t);
+        },
+      );
+      t.provenance = result.provenance;
+      t.message = '下载完成(${result.imagePaths.length} 张)';
+      _emit(t);
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t);
+        return;
+      }
+
+      // 4. PDF 组装
+      t.stage = 'building';
+      t.message = '组装 PDF...';
+      _emit(t);
+      pw.Page? coverPage;
+      if (t.options.cover && config.settings.pdfCover) {
+        final font = await _font();
+        if (font != null) {
+          coverPage = CoverBuilder.buildPage(meta: meta, font: font, tagDb: tagDb);
+        }
+      }
+      final outDir = t.options.outputDir ?? config.downloadDir;
+      await Directory(outDir).create(recursive: true);
+      final outFile = p.join(outDir, '${meta.gid}.pdf');
+      await PdfBuilder.build(
+        imagePaths: result.imagePaths,
+        outPath: outFile,
+        coverPage: coverPage,
+        meta: meta,
+        quality: t.options.quality,
+        pool: IsolatePool(),
+      );
+      t.outputPath = outFile;
+
+      // 5. 可选 CBZ(ComicInfo.xml 内嵌)
+      if (t.options.cbz) {
+        t.stage = 'packing';
+        t.message = '打包 CBZ...';
+        _emit(t);
+        final cbzFile = p.join(outDir, '${meta.gid}.cbz');
+        await CbzExporter.export(
+            imagePaths: result.imagePaths, outPath: cbzFile, meta: meta);
+        t.cbzPath = cbzFile;
+      }
+
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t, note: '已取消(产物已生成)');
+        return;
+      }
+      t.state = TaskState.done;
+      t.stage = 'done';
+      t.pageDone = t.pageTotal;
+      t.message = '完成';
+      _emit(t, type: 'done');
+      _persist(force: true);
+    } catch (e) {
+      if (_cancelRequested.remove(t.id)) {
+        _finishCancelled(t);
+      } else {
+        t.state = TaskState.failed;
+        t.stage = 'failed';
+        t.error = '$e';
+        t.message = '失败: $e';
+        _emit(t, type: 'failed');
+        _persist(force: true);
+      }
+    } finally {
+      if (leased != null) _busyAccounts.remove(leased.id);
+    }
+  }
+
+  void _finishCancelled(ConvertTask t, {String? note}) {
+    _cancelRequested.remove(t.id);
+    t.state = TaskState.cancelled;
+    t.stage = 'cancelled';
+    t.message = note ?? '已取消';
+    _emit(t, type: 'cancelled');
+    _persist(force: true);
+  }
+
+  // ---------------------------------------------------------------- 账号租约
+
+  /// 租借账号:按站点过滤(exhentai 需 igneous/已探明权限),轮询空闲账号;
+  /// 全部被占时等待释放(500ms 轮询,最长 5 分钟)。
+  Future<Account> _leaseAccount(EhSite site, String? name) async {
+    final deadline = DateTime.now().add(const Duration(minutes: 5));
+    while (true) {
+      final candidates = _accountCandidates(site, name);
+      if (candidates.isEmpty) {
+        throw StateError(name != null
+            ? '账号 $name 不存在或不可用于 ${site.host}'
+            : '没有可用于 ${site.host} 的启用账号');
+      }
+      for (var i = 0; i < candidates.length; i++) {
+        _accountCursor %= candidates.length;
+        final a = candidates[_accountCursor++];
+        if (!_busyAccounts.contains(a.id)) {
+          _busyAccounts.add(a.id);
+          return a;
+        }
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw StateError('所有账号均被其他任务占用,等待超时');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+  }
+
+  List<Account> _accountCandidates(EhSite site, String? name) {
+    final base = config.accounts
+        .where((a) => a.enabled && (name == null || a.name == name))
+        .toList();
+    if (site == EhSite.exhentai) {
+      return base
+          .where((a) =>
+              a.exhentaiOk == true ||
+              (a.exhentaiOk == null && (a.igneous?.isNotEmpty ?? false)))
+          .toList();
+    }
+    return base;
+  }
+
+  // ---------------------------------------------------------------- 工具
+
+  Map<String, dynamic> _previewData(GalleryMeta meta, TagDb? db) {
+    final info = db == null ? null : translateTags(meta.tags, db);
+    return {
+      'gid': meta.gid,
+      'url': meta.galleryUrl,
+      'title': meta.title,
+      'title_jpn': meta.titleJpn,
+      'category': meta.category,
+      'uploader': meta.uploader,
+      'posted': meta.posted,
+      'filecount': meta.filecount,
+      'filesize': meta.filesize,
+      'rating': meta.rating,
+      'size_human':
+          meta.filesize != null ? humanReadableSize(meta.filesize!) : null,
+      'tags': [
+        if (info != null)
+          for (final i in info)
+            {
+              'ns': i.ns,
+              'ns_zh': i.nsZh,
+              'tag': i.tag,
+              'tag_zh': i.tagZh,
+              'display': i.display,
+            }
+        else
+          for (final raw in meta.tags)
+            {'ns': '', 'ns_zh': '', 'tag': raw, 'tag_zh': raw, 'display': raw},
+      ],
+    };
+  }
+
+  Future<pw.Font?> _font() {
+    return _fontFuture ??= () async {
+      try {
+        return await FontResolver(dataDir: Config.dataDirPath)
+            .resolve(configured: config.settings.cjkFont);
+      } catch (_) {
+        return null;
+      }
+    }();
+  }
+
+  Future<TagDb?> _tagDb() {
+    return _tagDbFuture ??= () async {
+      try {
+        return await TagDb.loadOrFetch(Config.dataDirPath);
+      } catch (_) {
+        return null;
+      }
+    }();
+  }
+
+  void _emit(ConvertTask t, {String type = 'task'}) {
+    if (_disposed) return;
+    t.updatedAt = DateTime.now();
+    _events.add(CoordinatorEvent(type,
+        taskId: t.id, data: {'task': t.toJson()}));
+  }
+
+  void _persist({bool force = false}) {
+    if (!_persistJobs) return;
+    final now = DateTime.now();
+    if (!force &&
+        now.difference(_lastPersist) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastPersist = now;
+    try {
+      _jobsFile.parent.createSync(recursive: true);
+      final tmp = File('${_jobsFile.path}.tmp');
+      tmp.writeAsStringSync(jsonEncode({
+        'tasks': [for (final t in _tasks) t.toJson()],
+      }));
+      tmp.renameSync(_jobsFile.path);
+    } catch (_) {
+      // 持久化失败不致命
+    }
+  }
+
+  void _restore() {
+    if (!_jobsFile.existsSync()) return;
+    try {
+      final json =
+          jsonDecode(_jobsFile.readAsStringSync()) as Map<String, dynamic>;
+      final list = (json['tasks'] as List? ?? const [])
+          .whereType<Map>()
+          .cast<Map<String, dynamic>>();
+      for (final m in list.toList().reversed) {
+        final stateName = m['state'] as String? ?? 'queued';
+        final active = stateName == 'queued' ||
+            stateName == 'running' ||
+            stateName == 'awaitingConfirm';
+        final t = ConvertTask.fromJson(m, resetActive: active);
+        if (active) {
+          t.message = '已恢复排队';
+          t.stage = 'queued';
+        }
+        _tasks.insert(0, t);
+      }
+      if (_tasks.length > 500) _tasks.removeRange(500, _tasks.length);
+    } catch (_) {
+      // 损坏的 jobs.json 忽略
+    }
+  }
+
+  String _newId() =>
+      '${DateTime.now().millisecondsSinceEpoch}-${_seq++}';
+
+  bool _disposed = false;
+
+  Future<void> dispose() async {
+    _disposed = true;
+    await _events.close();
+  }
+}
+
+/// App 侧:在后台 isolate 运行 coordinator 的入口。
+///
+/// 主 isolate `Isolate.spawn(coordinatorWorkerEntry, replyTo)` 后:
+///  1. 收到 {'type':'ready','tasks':[...],'port':SendPort} —— port 用于发命令;
+///  2. 事件持续经 replyTo 推回(CoordinatorEvent JSON);
+///  3. 命令:{'cmd':'submit','url','options'{}} | {'cmd':'cancel','task_id'}
+///    | {'cmd':'confirm','task_id'} | {'cmd':'browse','kind':'favorites'|'search',
+///    'term','page','site','account_name'} | {'cmd':'shutdown'}。
+Future<void> coordinatorWorkerEntry(SendPort replyTo) async {
+  final coord = Coordinator();
+  final cmdPort = ReceivePort();
+  replyTo.send({
+    'type': 'ready',
+    'tasks': [for (final t in coord.tasks) t.toJson()],
+    'port': cmdPort.sendPort,
+  });
+  coord.events.listen((e) => replyTo.send(e.toJson()));
+  cmdPort.listen((msg) async {
+    if (msg is! Map) return;
+    switch (msg['cmd'] as String?) {
+      case 'submit':
+        try {
+          final options =
+              (msg['options'] as Map?)?.cast<String, dynamic>() ?? const {};
+          coord.submit(msg['url'] as String, ConvertOptions.fromJson(options));
+        } catch (e) {
+          replyTo.send({'type': 'error', 'message': '$e'});
+        }
+      case 'cancel':
+        coord.cancel(msg['task_id'] as String);
+      case 'confirm':
+        coord.confirm(msg['task_id'] as String);
+      case 'browse':
+        try {
+          final kind = msg['kind'] as String? ?? 'favorites';
+          final page = (msg['page'] as num?)?.toInt() ?? 0;
+          final accountName = msg['account_name'] as String?;
+          final siteName = msg['site'] as String?;
+          final site = siteName == null
+              ? null
+              : EhSite.values.firstWhere((s) => s.name == siteName);
+          final entries = kind == 'search'
+              ? await coord.browseSearch(msg['term'] as String? ?? '',
+                  site: site, page: page, accountName: accountName)
+              : await coord.browseFavorites(
+                  site: site, page: page, accountName: accountName);
+          replyTo.send({
+            'type': 'browse_result',
+            'entries': [for (final e in entries) e.toJson()],
+          });
+        } catch (e) {
+          replyTo.send({'type': 'browse_error', 'message': '$e'});
+        }
+      case 'shutdown':
+        await coord.dispose();
+        Isolate.exit(replyTo);
+    }
+  });
+}

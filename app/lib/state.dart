@@ -149,6 +149,39 @@ class AppState extends ChangeNotifier {
 
   void confirm(String id) => CoordinatorHost.instance.confirm(id);
 
+  void pause(String id) => CoordinatorHost.instance.pause(id);
+
+  void resume(String id) => CoordinatorHost.instance.resume(id);
+
+  void pauseAll() => CoordinatorHost.instance.pauseAll();
+
+  void resumeAll() => CoordinatorHost.instance.resumeAll();
+
+  /// 批量操作(选中的任务集合)。
+  void batchPause(Iterable<String> ids) {
+    for (final id in ids) {
+      CoordinatorHost.instance.pause(id);
+    }
+  }
+
+  void batchResume(Iterable<String> ids) {
+    for (final id in ids) {
+      CoordinatorHost.instance.resume(id);
+    }
+  }
+
+  void batchCancel(Iterable<String> ids) {
+    for (final id in ids) {
+      CoordinatorHost.instance.cancel(id);
+    }
+  }
+
+  void batchRemove(Iterable<String> ids) {
+    for (final id in ids) {
+      CoordinatorHost.instance.remove(id);
+    }
+  }
+
   void removeTask(String id) => CoordinatorHost.instance.remove(id);
 
   void clearFinished() => CoordinatorHost.instance.clearFinished();

@@ -62,6 +62,16 @@ class CoordinatorHost {
   void confirm(String taskId) =>
       _cmdPort?.send({'cmd': 'confirm', 'task_id': taskId});
 
+  void pause(String taskId) =>
+      _cmdPort?.send({'cmd': 'pause', 'task_id': taskId});
+
+  void resume(String taskId) =>
+      _cmdPort?.send({'cmd': 'resume', 'task_id': taskId});
+
+  void pauseAll() => _cmdPort?.send({'cmd': 'pause_all'});
+
+  void resumeAll() => _cmdPort?.send({'cmd': 'resume_all'});
+
   void remove(String taskId) =>
       _cmdPort?.send({'cmd': 'remove', 'task_id': taskId});
 

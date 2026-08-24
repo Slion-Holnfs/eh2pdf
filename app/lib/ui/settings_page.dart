@@ -4,7 +4,7 @@ library;
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:file_selector/file_selector.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../workers/coordinator_host.dart';
@@ -104,20 +104,30 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  /// 打开系统目录选择器设置输出路径(桌面端)。
-  Future<void> _pickOutputDir() async {
+  /// 打开系统目录选择器(与 JHenTai 同款 file_picker)。
+  /// 未设置路径时以当前默认路径作为初始目录。
+  Future<void> _pickDir(
+    TextEditingController ctrl, {
+    required String androidHint,
+    String? defaultPath,
+  }) async {
     if (Platform.isAndroid) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Android 端输出固定为应用私有目录,无需手动选择')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(androidHint)));
       return;
     }
     try {
-      final current = _downloadDir.text.trim();
-      final initial = current.isNotEmpty && Directory(current).existsSync()
-          ? current
-          : null;
-      final dir = await getDirectoryPath(initialDirectory: initial);
-      if (dir != null) setState(() => _downloadDir.text = dir);
+      final current = ctrl.text.trim();
+      String? initial;
+      if (current.isNotEmpty && Directory(current).existsSync()) {
+        initial = current;
+      } else if (defaultPath != null &&
+          defaultPath.isNotEmpty &&
+          Directory(defaultPath).existsSync()) {
+        initial = defaultPath;
+      }
+      final dir = await FilePicker.getDirectoryPath(initialDirectory: initial);
+      if (dir != null) setState(() => ctrl.text = dir);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -149,21 +159,47 @@ class _SettingsPageState extends State<SettingsPage> {
               Expanded(
                 child: TextField(
                   controller: _downloadDir,
-                  decoration:
-                      const InputDecoration(labelText: '输出目录(留空=当前目录)'),
+                  decoration: InputDecoration(
+                    labelText: '输出目录',
+                    hintText: '默认: ${Config().downloadDir}',
+                  ),
                 ),
               ),
               const SizedBox(width: 4),
               IconButton(
                 tooltip: '系统路径选择器',
                 icon: const Icon(Icons.folder_open),
-                onPressed: _pickOutputDir,
+                onPressed: () => _pickDir(
+                  _downloadDir,
+                  androidHint: 'Android 端输出固定为应用私有目录,无需手动选择',
+                  defaultPath: Config().downloadDir,
+                ),
               ),
             ],
           ),
-          TextField(
-            controller: _cacheDir,
-            decoration: const InputDecoration(labelText: '缓存目录(留空=默认)'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _cacheDir,
+                  decoration: InputDecoration(
+                    labelText: '缓存目录',
+                    hintText: '默认: ${Config().cacheRootDir}',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: '系统路径选择器',
+                icon: const Icon(Icons.folder_open),
+                onPressed: () => _pickDir(
+                  _cacheDir,
+                  androidHint: 'Android 端缓存固定为应用私有目录,无需手动选择',
+                  defaultPath: Config().cacheRootDir,
+                ),
+              ),
+            ],
           ),
           ListTile(
             contentPadding: EdgeInsets.zero,

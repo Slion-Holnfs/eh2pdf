@@ -35,7 +35,7 @@ import '../tags/translate.dart';
 import 'pools.dart';
 
 /// 任务状态。
-enum TaskState { queued, running, awaitingConfirm, done, failed, cancelled }
+enum TaskState { queued, running, awaitingConfirm, paused, done, failed, cancelled }
 
 /// 单次转换任务的选项。
 class ConvertOptions {
@@ -225,6 +225,14 @@ class CoordinatorEvent {
       );
 }
 
+/// 下载循环内部中断信号(取消/暂停),经 onProgress 回调抛出以在页面粒度生效。
+class _TaskInterrupted implements Exception {
+  const _TaskInterrupted(this.pause);
+
+  /// true=暂停,false=取消。
+  final bool pause;
+}
+
 class Coordinator {
   Coordinator({
     Config? config,
@@ -253,6 +261,7 @@ class Coordinator {
   final _busyAccounts = <String>{};
   final _cancelRequested = <String>{};
   final _removeRequested = <String>{};
+  final _pauseRequested = <String>{};
   int _active = 0;
   int _accountCursor = 0;
   int _seq = 0;
@@ -310,7 +319,7 @@ class Coordinator {
     return true;
   }
 
-  /// 取消任务:排队/待确认立即取消;运行中的在下一阶段边界生效
+  /// 取消任务:排队/待确认/已暂停立即取消;运行中的在下一阶段边界生效
   /// (下载中的 .part 会保留,恢复任务时续传)。
   bool cancel(String taskId) {
     final t = taskById(taskId);
@@ -318,6 +327,8 @@ class Coordinator {
     switch (t.state) {
       case TaskState.queued:
       case TaskState.awaitingConfirm:
+      case TaskState.paused:
+        _pauseRequested.remove(taskId);
         _pending.remove(taskId)?.complete(false);
         t.state = TaskState.cancelled;
         t.stage = 'cancelled';
@@ -338,7 +349,73 @@ class Coordinator {
     }
   }
 
-  /// 删除任务:排队/待确认/终态立即移除;运行中的先请求取消,
+  /// 暂停任务(语义参考 JHenTai):排队立即暂停;运行中在当前页面完成后生效
+  /// (已下载 .part 保留,继续时断点续传)。
+  bool pause(String taskId) {
+    final t = taskById(taskId);
+    if (t == null) return false;
+    switch (t.state) {
+      case TaskState.queued:
+        _pauseRequested.remove(taskId);
+        t.state = TaskState.paused;
+        t.stage = 'paused';
+        t.message = '已暂停';
+        _emit(t);
+        _persist(force: true);
+        _pump();
+        return true;
+      case TaskState.awaitingConfirm:
+        _pauseRequested.add(taskId);
+        _pending.remove(taskId)?.complete(false);
+        t.message = '暂停中...';
+        _emit(t);
+        return true;
+      case TaskState.running:
+        _pauseRequested.add(taskId);
+        t.message = '暂停中(当前页面完成后生效)...';
+        _emit(t);
+        return true;
+      case TaskState.paused:
+      case TaskState.done:
+      case TaskState.failed:
+      case TaskState.cancelled:
+        return false;
+    }
+  }
+
+  /// 继续已暂停任务(重新入队)。
+  bool resume(String taskId) {
+    final t = taskById(taskId);
+    if (t == null || t.state != TaskState.paused) return false;
+    _pauseRequested.remove(taskId);
+    t.state = TaskState.queued;
+    t.stage = 'queued';
+    t.message = '已恢复排队';
+    _emit(t);
+    _persist(force: true);
+    _pump();
+    return true;
+  }
+
+  /// 暂停全部活动任务(排队/运行/待确认),返回生效数量。
+  int pauseAll() {
+    var n = 0;
+    for (final t in _tasks.toList()) {
+      if (pause(t.id)) n++;
+    }
+    return n;
+  }
+
+  /// 继续全部已暂停任务,返回生效数量。
+  int resumeAll() {
+    var n = 0;
+    for (final t in _tasks.toList()) {
+      if (resume(t.id)) n++;
+    }
+    return n;
+  }
+
+  /// 删除任务:排队/待确认/暂停/终态立即移除;运行中的先请求取消,
   /// 到阶段边界结束后移除。
   bool removeTask(String taskId) {
     final t = taskById(taskId);
@@ -348,6 +425,8 @@ class Coordinator {
       cancel(taskId);
       return true;
     }
+    _pauseRequested.remove(taskId);
+    _pending.remove(taskId)?.complete(false);
     _tasks.remove(t);
     _emitRemoved(taskId);
     _persist(force: true);
@@ -471,6 +550,10 @@ class Coordinator {
         _finishCancelled(t);
         return;
       }
+      if (_pauseRequested.remove(t.id)) {
+        _setPaused(t);
+        return;
+      }
       t.state = TaskState.running;
       _emit(t);
 
@@ -527,7 +610,14 @@ class Coordinator {
         final ok = await pending.future;
         _pending.remove(t.id);
         if (!ok) {
-          _finishCancelled(t);
+          if (_tasks.contains(t)) {
+            if (_pauseRequested.remove(t.id) &&
+                t.state != TaskState.cancelled) {
+              _setPaused(t);
+            } else if (t.state != TaskState.cancelled) {
+              _finishCancelled(t);
+            }
+          }
           return;
         }
         t.state = TaskState.running;
@@ -535,6 +625,10 @@ class Coordinator {
       }
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
+        return;
+      }
+      if (_pauseRequested.remove(t.id)) {
+        _setPaused(t);
         return;
       }
 
@@ -555,6 +649,14 @@ class Coordinator {
           t.pageDone = done;
           t.pageTotal = total;
           _emit(t);
+          // 取消/暂停在页面粒度生效(参考 JHenTai 的逐图检查):抛内部信号
+          // 中断下载循环,由 catch 分支统一收尾。
+          if (_cancelRequested.contains(t.id)) {
+            throw const _TaskInterrupted(false);
+          }
+          if (_pauseRequested.contains(t.id)) {
+            throw const _TaskInterrupted(true);
+          }
         },
       );
       t.provenance = result.provenance;
@@ -610,9 +712,18 @@ class Coordinator {
       t.message = '完成';
       _emit(t, type: 'done');
       _persist(force: true);
+    } on _TaskInterrupted catch (e) {
+      // 下载循环内发出的取消/暂停信号
+      if (e.pause) {
+        _setPaused(t);
+      } else {
+        _finishCancelled(t);
+      }
     } catch (e) {
       if (_cancelRequested.remove(t.id)) {
         _finishCancelled(t);
+      } else if (_pauseRequested.remove(t.id)) {
+        _setPaused(t);
       } else {
         t.state = TaskState.failed;
         t.stage = 'failed';
@@ -626,8 +737,18 @@ class Coordinator {
     }
   }
 
+  void _setPaused(ConvertTask t) {
+    _pauseRequested.remove(t.id);
+    t.state = TaskState.paused;
+    t.stage = 'paused';
+    t.message = '已暂停(继续后断点续传)';
+    _emit(t);
+    _persist(force: true);
+  }
+
   void _finishCancelled(ConvertTask t, {String? note}) {
     _cancelRequested.remove(t.id);
+    _pauseRequested.remove(t.id);
     t.state = TaskState.cancelled;
     t.stage = 'cancelled';
     t.message = note ?? '已取消';
@@ -847,6 +968,14 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
         coord.cancel(msg['task_id'] as String);
       case 'confirm':
         coord.confirm(msg['task_id'] as String);
+      case 'pause':
+        coord.pause(msg['task_id'] as String);
+      case 'resume':
+        coord.resume(msg['task_id'] as String);
+      case 'pause_all':
+        coord.pauseAll();
+      case 'resume_all':
+        coord.resumeAll();
       case 'remove':
         coord.removeTask(msg['task_id'] as String);
       case 'clear_finished':

@@ -281,6 +281,28 @@ eh2pdf/
   `PluginRegistry.Registrar` → pub 缓存打补丁(加 namespace/compileSdk、
   删 v1 注册),README 已记录。
 
+## 12.7 M2.6 增量记录(2026-08-25,暂停/批量/AppImage)
+
+- **暂停/继续(参考 JHenTai)**:coordinator 新增 `TaskState.paused` 与
+  pause/resume/pauseAll/resumeAll;排队立即暂停,运行中任务在下载循环
+  onProgress 里抛内部中断信号,页面粒度生效(与 JHenTai 逐图检查同粒度),
+  继续后 `.part` 断点续传;待确认任务暂停后回到 paused,继续时重新排队。
+- **确认后执行(镜像 JHenTai EHDialog)**:`showEhConfirm` 统一确认框,
+  暂停/取消/删除(单任务与批量)均先确认,确认后立即执行。
+- **批量管理(参考 JHenTai MultiSelect 模式)**:任务卡复选框多选 +
+  底部批量栏(暂停/继续/取消/删除 + 全选),AppBar 队列菜单加全部暂停/继续。
+- **路径选择器对齐 JHenTai**:file_selector → file_picker(12.0.0 平台化
+  拆分版,Linux 走 XDG Desktop Portal;JHenTai 用 8.1.3,因 8.x 与
+  win32 6.x/share_plus 13 依赖冲突取同 API 的 12.x);输出与缓存目录均可
+  系统选择,未设置时 hintText 显示当前默认路径(输出=当前目录,
+  缓存=dataDir/cache)。
+- **Linux AppImage(镜像 JHenTai CI)**:scripts/build_appimage.sh +
+  linux/assets/{AppImageBuilder.yml,eh2pdf.desktop,eh2pdf.png},用
+  AppImageCrafters appimage-builder v1.1.0 --skip-tests 组装单文件包;
+  无 FUSE 环境用 APPIMAGE_EXTRACT_AND_RUN=1。
+- 依赖变更:+file_picker(及平台包),-file_selector;win32 6.x 保留(仅
+  Windows DPAPI 路径)。
+
 ## 13. 参考链接
 
 - EH 官方 API:<https://ehwiki.org/wiki/API> · 归档系统:<https://ehwiki.org/wiki/Archives>

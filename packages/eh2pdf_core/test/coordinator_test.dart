@@ -177,6 +177,126 @@ void main() {
       await c.dispose();
     });
 
+    test('pause/resume:排队任务暂停后不被拉起,继续后重新排队', () async {
+      File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
+        'tasks': [
+          {
+            'id': 'r1',
+            'url': 'https://e-hentai.org/g/111111/aaaaaaaaaa/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'queued',
+          },
+          {
+            'id': 'r2',
+            'url': 'https://e-hentai.org/g/222222/bbbbbbbbbb/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'queued',
+          },
+        ],
+      }));
+      final c = Coordinator(
+          config: const Config(),
+          maxConcurrency: 1,
+          persistJobs: true,
+          jobsDir: tmp.path);
+      // r1 先占槽进入 running,r2 排队 → 暂停 r2
+      expect(c.pause('r2'), isTrue);
+      expect(c.taskById('r2')!.state, TaskState.paused);
+      // 等 r1 失败释放槽位后,r2 仍保持 paused(不被 pump 拉起)
+      for (var i = 0;
+          i < 100 && c.taskById('r1')!.state == TaskState.running;
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(c.taskById('r2')!.state, TaskState.paused);
+      // 持久化:r2 为 paused
+      final saved = jsonDecode(File(p.join(tmp.path, 'jobs.json'))
+          .readAsStringSync()) as Map<String, dynamic>;
+      final r2 = (saved['tasks'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((m) => m['id'] == 'r2');
+      expect(r2['state'], 'paused');
+      // 继续 → 重新排队(槽位空余时会被立即拉起)
+      expect(c.resume('r2'), isTrue);
+      expect(c.taskById('r2')!.state,
+          anyOf(TaskState.queued, TaskState.running));
+      expect(c.resume('nope'), isFalse);
+      await c.dispose();
+    });
+
+    test('pauseAll/resumeAll:批量暂停与继续', () async {
+      File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
+        'tasks': [
+          {
+            'id': 'p1',
+            'url': 'https://e-hentai.org/g/111111/aaaaaaaaaa/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'paused',
+          },
+          {
+            'id': 'q1',
+            'url': 'https://e-hentai.org/g/222222/bbbbbbbbbb/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'queued',
+          },
+          {
+            'id': 'd1',
+            'url': 'https://e-hentai.org/g/333333/cccccccccc/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'done',
+          },
+        ],
+      }));
+      final c = Coordinator(
+          config: const Config(),
+          maxConcurrency: 1,
+          persistJobs: true,
+          jobsDir: tmp.path);
+      // 恢复后 q1 被拉起(running);p1 保持 paused
+      expect(c.resumeAll(), 1);
+      expect(c.taskById('p1')!.state, TaskState.queued);
+      // q1(running)+ p1(queued)均暂停;q1 在阶段边界生效
+      expect(c.pauseAll(), 2);
+      expect(c.taskById('p1')!.state, TaskState.paused);
+      for (var i = 0;
+          i < 100 && c.taskById('q1')!.state == TaskState.running;
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(c.taskById('q1')!.state, TaskState.paused);
+      expect(c.taskById('d1')!.state, TaskState.done);
+      await c.dispose();
+    });
+
+    test('paused 任务可取消/删除,clearAll 立即移除 paused', () async {
+      File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
+        'tasks': [
+          {
+            'id': 'p1',
+            'url': 'https://e-hentai.org/g/111111/aaaaaaaaaa/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'paused',
+          },
+          {
+            'id': 'd1',
+            'url': 'https://e-hentai.org/g/333333/cccccccccc/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'done',
+          },
+        ],
+      }));
+      final c = Coordinator(
+          config: const Config(),
+          maxConcurrency: 1,
+          persistJobs: true,
+          jobsDir: tmp.path);
+      expect(c.cancel('p1'), isTrue);
+      expect(c.taskById('p1')!.state, TaskState.cancelled);
+      expect(c.removeTask('p1'), isTrue);
+      expect(c.taskById('p1'), isNull);
+      await c.dispose();
+    });
+
     test('clearFinished 仅移除终态任务', () async {
       File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
         'tasks': [

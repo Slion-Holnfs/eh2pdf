@@ -31,12 +31,15 @@ E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
 - [x] 收藏夹/搜索页解析(列表导入勾选入队)
 - [x] Flutter 三端 UI:任务队列(批量 URL)/账号/密钥/设置/转前预览(M2)
 - [x] Android 前台服务(dataSync)+ 三端系统通知 + 桌面托盘(M2)
-- [x] 队列管理:单任务删除(运行中先取消)、清空终态任务、清空全部队列
+- [x] 队列管理:暂停/继续(排队立即生效,运行中页面粒度生效,参考 JHenTai 逐图检查)、
+      单任务删除、清空终态/全部、多选批量操作(暂停/继续/取消/删除)、全部暂停/继续;
+      暂停/取消/删除均先弹确认框(镜像 JHenTai EHDialog),确认后立即执行
+- [x] Linux AppImage 封装(appimage-builder,镜像 JHenTai CI 方案)
 - [x] 账号页:cookie 三字段(ipb_member_id/ipb_pass_hash/igneous)、剪切板一键导入、
       浏览器登录(Android 应用内 WebView,参考 JHenTai;桌面端读取 Chrome/Edge/
       Brave/Firefox 等浏览器 Cookie 库,Chromium v10 AES 解密 + Firefox 明文)、
       空白名称自动「账号 N」
-- [x] 输出目录系统路径选择器(桌面 file_selector)
+- [x] 输出/缓存目录系统路径选择器(file_picker,与 JHenTai 同款;未设置时显示当前默认路径)
 - [x] 修复:worker isolate 配置目录不一致导致「已配置账号仍报无可用账号」(Android)
 - [x] 品牌:EH To PDF、包名 org.slion.eh2pdf、根目录 icon.png 生成三端图标
 - [x] 三端安装包:Linux ✓(构建+渲染冒烟)/ Android ✓ / Windows 工程已生成(需 Windows 主机构建)
@@ -52,6 +55,8 @@ cd app && flutter run -d linux    # 或 -d windows
 # 打包
 flutter build linux --release     # 产物: build/linux/x64/release/bundle/
 flutter build apk --release       # Android: build/app/outputs/flutter-apk/
+# AppImage 单文件打包(镜像 JHenTai CI 方案,自动下载 appimage-builder):
+../scripts/build_appimage.sh      # 产物: app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage
 ```
 
 Android 构建前置:JDK 17 + Android SDK(含 `ndk;28.2.13676358`)+
@@ -60,8 +65,9 @@ Android 构建前置:JDK 17 + Android SDK(含 `ndk;28.2.13676358`)+
 App 功能:批量 URL 队列(每行一个)、归档/直下模式、封面/CBZ 开关、
 转前预览(标题/标签/体积,确认后开始)、收藏夹与搜索导入、
 多账号管理(Cookie 三字段 + 剪切板导入 + 浏览器登录 + 登录校验/EX 探测)、
-AAH 密钥池(余额/冷却)、全局设置(输出目录带系统路径选择器)、
-队列删除/清空管理,完成后系统通知;桌面端关闭=最小化到托盘,
+AAH 密钥池(余额/冷却)、全局设置(输出/缓存目录系统路径选择器,未设置时
+显示当前默认路径)、队列管理(暂停/继续、多选批量暂停/取消/删除、清空终态/
+全部,破坏性操作先确认后执行),完成后系统通知;桌面端关闭=最小化到托盘,
 Android 端有 dataSync 前台服务常驻进度通知。
 
 浏览器登录说明:Android 走应用内 WebView(论坛登录页 → 取 Cookie);

@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.1.0+2
+version: 1.2.0+3
 
 environment:
   sdk: ^3.13.1
@@ -45,8 +45,9 @@ dependencies:
   tray_manager: ^0.5.3
   flutter_local_notifications: ^22.3.0
   flutter_foreground_task: ^11.0.1
-  # 输出目录系统选择器(桌面)
-  file_selector: ^1.1.0
+  # 输出/缓存目录系统选择器(与 JHenTai 同款 file_picker;
+  # 12.x 平台化拆分后与 win32 6.x/share_plus 13 无依赖冲突,API 不变)
+  file_picker: ^12.0.0
   # 浏览器登录:系统浏览器打开登录页
   url_launcher: ^6.3.2
   # 浏览器 Cookie 导入:读取 Chrome/Edge/Firefox 的 sqlite cookie 库

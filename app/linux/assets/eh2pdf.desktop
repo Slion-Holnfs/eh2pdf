@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=EH To PDF
+Comment=E-Hentai / ExHentai gallery to PDF converter
+Exec=eh2pdf_app
+Icon=eh2pdf
+Categories=Network;Graphics
+Terminal=false

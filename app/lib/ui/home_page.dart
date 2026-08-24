@@ -1,4 +1,4 @@
-/// 主页:批量 URL 输入 + 任务队列。
+/// 主页:批量 URL 输入 + 任务队列(暂停/继续、多选批量管理、确认后执行)。
 library;
 
 import 'dart:io';
@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../state.dart';
 import 'accounts_page.dart';
 import 'browse_sheet.dart';
+import 'confirm_dialog.dart';
 import 'keys_page.dart';
 import 'preview_sheet.dart';
 import 'settings_page.dart';
@@ -23,6 +24,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _urlController = TextEditingController();
+  final Set<String> _selected = {};
   String _mode = 'auto';
   String _source = 'auto';
   bool _cover = true;
@@ -43,7 +45,16 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onState() {
-    if (mounted) setState(() {});
+    if (mounted) {
+      // 任务被删除后同步清理选中集
+      final ids = AppState.instance.tasks.map((t) => t.id).toSet();
+      _selected.removeWhere((id) => !ids.contains(id));
+      setState(() {});
+    }
+  }
+
+  void _snack(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   void _submit() {
@@ -53,17 +64,13 @@ class _HomePageState extends State<HomePage> {
         .where((e) => e.isNotEmpty)
         .toList();
     if (urls.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请输入至少一个图廊 URL')),
-      );
+      _snack('请输入至少一个图廊 URL');
       return;
     }
     // 无启用账号时任务必然失败,提前拦截并给出指引
     final hasAccount = Config.load().accounts.any((a) => a.enabled);
     if (!hasAccount) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('尚未配置可用的账号:请先在「账号管理」中导入 Cookie 并启用'),
-      ));
+      _snack('尚未配置可用的账号:请先在「账号管理」中导入 Cookie 并启用');
       return;
     }
     AppState.instance.submitBatch(
@@ -77,59 +84,138 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     _urlController.clear();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入 ${urls.length} 个任务')),
-    );
+    _snack('已加入 ${urls.length} 个任务');
   }
 
-  /// 队列管理:清空终态任务 / 清空全部。
+  // ------------------------------------------------------------ 队列管理菜单
+
   Future<void> _queueAction(String action) async {
     final state = AppState.instance;
-    if (state.tasks.isEmpty) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('队列为空')));
-      return;
-    }
-    if (action == 'clear_finished') {
-      final finished = state.tasks
-          .where((t) =>
-              t.state == TaskState.done ||
-              t.state == TaskState.failed ||
-              t.state == TaskState.cancelled)
-          .length;
-      if (finished == 0) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('没有已完成/失败的任务')));
-        return;
-      }
-      final ok = await _askConfirm('清空 $finished 个已完成/失败的任务?');
-      if (ok == true) state.clearFinished();
-    } else {
-      final active = state.activeCount;
-      final ok = await _askConfirm(active > 0
-          ? '将取消并移除全部 $active 个进行中任务(运行中的任务在阶段边界停止),确定?'
-          : '清空全部 ${state.tasks.length} 个任务?');
-      if (ok == true) state.clearAll();
+    switch (action) {
+      case 'pause_all':
+        final active = state.tasks
+            .where((t) =>
+                t.state == TaskState.queued ||
+                t.state == TaskState.running ||
+                t.state == TaskState.awaitingConfirm)
+            .length;
+        if (active == 0) {
+          _snack('没有进行中的任务');
+          return;
+        }
+        final ok = await showEhConfirm(context,
+            title: '全部暂停',
+            content: '暂停全部 $active 个进行中任务(运行中的任务在当前页面完成后生效)?',
+            okText: '暂停');
+        if (ok) state.pauseAll();
+      case 'resume_all':
+        final paused =
+            state.tasks.where((t) => t.state == TaskState.paused).length;
+        if (paused == 0) {
+          _snack('没有已暂停的任务');
+          return;
+        }
+        state.resumeAll();
+      case 'clear_finished':
+        final finished = state.tasks
+            .where((t) =>
+                t.state == TaskState.done ||
+                t.state == TaskState.failed ||
+                t.state == TaskState.cancelled)
+            .length;
+        if (finished == 0) {
+          _snack('没有已完成/失败的任务');
+          return;
+        }
+        final ok = await showEhConfirm(context,
+            title: '清空终态任务',
+            content: '移除 $finished 个已完成/失败的任务?',
+            okText: '清空');
+        if (ok) state.clearFinished();
+      case 'clear_all':
+        if (state.tasks.isEmpty) {
+          _snack('队列为空');
+          return;
+        }
+        final active = state.activeCount;
+        final ok = await showEhConfirm(context,
+            title: '清空全部队列',
+            content: active > 0
+                ? '将取消并移除全部任务(运行中的任务在阶段边界停止),确定?'
+                : '移除全部 ${state.tasks.length} 个任务?',
+            okText: '清空',
+            danger: true);
+        if (ok) state.clearAll();
     }
   }
 
-  Future<bool?> _askConfirm(String message) => showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('队列管理'),
-          content: Text(message),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('确定'),
-            ),
-          ],
-        ),
-      );
+  // ------------------------------------------------------------ 批量操作
+
+  void _toggleSelect(String id, bool? v) {
+    setState(() {
+      if (v == true) {
+        _selected.add(id);
+      } else {
+        _selected.remove(id);
+      }
+    });
+  }
+
+  void _selectAll() {
+    setState(() {
+      final ids = AppState.instance.tasks.map((t) => t.id).toSet();
+      if (_selected.length == ids.length && ids.isNotEmpty) {
+        _selected.clear();
+      } else {
+        _selected.addAll(ids);
+      }
+    });
+  }
+
+  Future<void> _batchAction(String op) async {
+    final ids = _selected.toList();
+    if (ids.isEmpty) {
+      _snack('请先勾选任务(任务卡左侧复选框)');
+      return;
+    }
+    final n = ids.length;
+    bool ok;
+    if (op == 'pause') {
+      ok = await showEhConfirm(context,
+          title: '批量暂停',
+          content: '暂停选中的 $n 个任务(运行中的在当前页面完成后生效)?',
+          okText: '暂停');
+    } else if (op == 'resume') {
+      ok = true; // 继续为非破坏性操作,无需确认
+    } else if (op == 'cancel') {
+      ok = await showEhConfirm(context,
+          title: '批量取消',
+          content: '取消选中的 $n 个任务?',
+          okText: '取消',
+          danger: true);
+    } else {
+      ok = await showEhConfirm(context,
+          title: '批量删除',
+          content: '删除选中的 $n 个任务(运行中的会先取消)?',
+          okText: '删除',
+          danger: true);
+    }
+    if (!ok || !mounted) return;
+    final state = AppState.instance;
+    switch (op) {
+      case 'pause':
+        state.batchPause(ids);
+      case 'resume':
+        state.batchResume(ids);
+      case 'cancel':
+        state.batchCancel(ids);
+      case 'delete':
+        state.batchRemove(ids);
+    }
+    setState(() => _selected.removeAll(ids));
+  }
+
+  // ------------------------------------------------------------ UI
 
   @override
   Widget build(BuildContext context) {
@@ -170,6 +256,24 @@ class _HomePageState extends State<HomePage> {
             onSelected: _queueAction,
             itemBuilder: (_) => const [
               PopupMenuItem(
+                value: 'pause_all',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.pause_circle_outline),
+                  title: Text('全部暂停'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'resume_all',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.play_circle_outline),
+                  title: Text('全部继续'),
+                ),
+              ),
+              PopupMenuItem(
                 value: 'clear_finished',
                 child: ListTile(
                   dense: true,
@@ -207,12 +311,64 @@ class _HomePageState extends State<HomePage> {
                 : ListView.builder(
                     padding: const EdgeInsets.all(8),
                     itemCount: state.tasks.length,
-                    itemBuilder: (_, i) =>
-                        _TaskCard(task: state.tasks[i]),
+                    itemBuilder: (_, i) {
+                      final t = state.tasks[i];
+                      return _TaskCard(
+                        task: t,
+                        selected: _selected.contains(t.id),
+                        onSelectChanged: (v) => _toggleSelect(t.id, v),
+                      );
+                    },
                   ),
           ),
         ],
       ),
+      // 批量操作栏:有选中任务时显示
+      bottomNavigationBar: _selected.isEmpty
+          ? null
+          : SafeArea(
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                child: Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: _selectAll,
+                      icon: const Icon(Icons.select_all),
+                      label: Text(_selected.length == state.tasks.length &&
+                              state.tasks.isNotEmpty
+                          ? '取消全选'
+                          : '全选'),
+                    ),
+                    const Spacer(),
+                    Text('已选 ${_selected.length} 个',
+                        style: Theme.of(context).textTheme.bodyMedium),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: '批量暂停',
+                      icon: const Icon(Icons.pause_circle_outline),
+                      onPressed: () => _batchAction('pause'),
+                    ),
+                    IconButton(
+                      tooltip: '批量继续',
+                      icon: const Icon(Icons.play_circle_outline),
+                      onPressed: () => _batchAction('resume'),
+                    ),
+                    IconButton(
+                      tooltip: '批量取消',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => _batchAction('cancel'),
+                    ),
+                    IconButton(
+                      tooltip: '批量删除',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => _batchAction('delete'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
     );
   }
 
@@ -286,14 +442,21 @@ class _HomePageState extends State<HomePage> {
 }
 
 class _TaskCard extends StatelessWidget {
-  const _TaskCard({required this.task});
+  const _TaskCard({
+    required this.task,
+    required this.selected,
+    required this.onSelectChanged,
+  });
 
   final ConvertTask task;
+  final bool selected;
+  final ValueChanged<bool?> onSelectChanged;
 
   IconData get _icon => switch (task.state) {
         TaskState.queued => Icons.hourglass_empty,
         TaskState.running => Icons.downloading,
         TaskState.awaitingConfirm => Icons.rate_review_outlined,
+        TaskState.paused => Icons.pause_circle_outline,
         TaskState.done => Icons.check_circle_outline,
         TaskState.failed => Icons.error_outline,
         TaskState.cancelled => Icons.block,
@@ -303,6 +466,7 @@ class _TaskCard extends StatelessWidget {
         TaskState.done => Colors.green,
         TaskState.failed => Colors.red,
         TaskState.cancelled => Colors.grey,
+        TaskState.paused => Colors.orange,
         _ => ThemeData().colorScheme.primary,
       };
 
@@ -319,12 +483,17 @@ class _TaskCard extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
+                Checkbox(
+                  value: selected,
+                  onChanged: onSelectChanged,
+                  visualDensity: VisualDensity.compact,
+                ),
                 Icon(_icon, color: _color, size: 20),
                 const SizedBox(width: 8),
                 Expanded(
@@ -339,26 +508,35 @@ class _TaskCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 6),
-            Text(
-              subtitle.isEmpty ? '排队中' : subtitle,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
+            Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: Text(
+                subtitle.isEmpty ? '排队中' : subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
             if (task.state == TaskState.running ||
                 task.state == TaskState.awaitingConfirm) ...[
               const SizedBox(height: 6),
-              LinearProgressIndicator(
-                value: task.progress == 0 ? null : task.progress,
+              Padding(
+                padding: const EdgeInsets.only(left: 12),
+                child: LinearProgressIndicator(
+                  value: task.progress == 0 ? null : task.progress,
+                ),
               ),
             ],
             if (task.state == TaskState.done &&
                 task.outputPath != null) ...[
               const SizedBox(height: 4),
-              SelectableText(
-                'PDF: ${task.outputPath}'
-                '${task.cbzPath != null ? '\nCBZ: ${task.cbzPath}' : ''}',
-                style: Theme.of(context).textTheme.bodySmall,
+              Padding(
+                padding: const EdgeInsets.only(left: 12),
+                child: SelectableText(
+                  'PDF: ${task.outputPath}'
+                  '${task.cbzPath != null ? '\nCBZ: ${task.cbzPath}' : ''}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ),
             ],
           ],
@@ -367,38 +545,54 @@ class _TaskCard extends StatelessWidget {
     );
   }
 
+  /// 暂停/取消/删除均先弹确认框,确认后立即执行(镜像 JHenTai 的
+  /// confirmDestructiveAction 模式)。
   Widget _buildActions(BuildContext context) {
-    final delete = IconButton(
-      tooltip: '删除任务',
-      icon: const Icon(Icons.delete_outline),
+    final pause = IconButton(
+      tooltip: '暂停',
+      icon: const Icon(Icons.pause_circle_outline),
       onPressed: () async {
-        if (task.state == TaskState.running) {
-          final ok = await showDialog<bool>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Text('删除任务'),
-              content: const Text('任务正在下载,删除将同时取消(在阶段边界生效),确定?'),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                  child: const Text('删除'),
-                ),
-              ],
-            ),
-          );
-          if (ok != true) return;
-        }
-        AppState.instance.removeTask(task.id);
+        final ok = await showEhConfirm(context,
+            title: '暂停任务',
+            content: task.state == TaskState.running
+                ? '任务正在下载,暂停将在当前页面完成后生效(已下载进度保留,可继续)。'
+                : '暂停该排队任务?',
+            okText: '暂停');
+        if (ok) AppState.instance.pause(task.id);
       },
+    );
+    final resume = IconButton(
+      tooltip: '继续',
+      icon: const Icon(Icons.play_circle_outline),
+      onPressed: () => AppState.instance.resume(task.id),
     );
     final cancel = IconButton(
       tooltip: '取消',
       icon: const Icon(Icons.close),
-      onPressed: () => AppState.instance.cancel(task.id),
+      onPressed: () async {
+        final ok = await showEhConfirm(context,
+            title: '取消任务',
+            content: task.state == TaskState.running
+                ? '任务正在下载,取消将在当前页面完成后生效(已下载 .part 保留)。'
+                : '取消该任务?',
+            okText: '取消',
+            danger: true);
+        if (ok) AppState.instance.cancel(task.id);
+      },
+    );
+    final delete = IconButton(
+      tooltip: '删除任务',
+      icon: const Icon(Icons.delete_outline),
+      onPressed: () async {
+        final ok = await showEhConfirm(context,
+            title: '删除任务',
+            content: task.state == TaskState.running
+                ? '任务正在下载,删除将同时取消(在阶段边界生效),确定?'
+                : '从队列中删除该任务?',
+            okText: '删除',
+            danger: true);
+        if (ok) AppState.instance.removeTask(task.id);
+      },
     );
     final share = IconButton(
       tooltip: '分享 PDF',
@@ -433,7 +627,11 @@ class _TaskCard extends StatelessWidget {
         ),
       TaskState.running || TaskState.queued => Row(
           mainAxisSize: MainAxisSize.min,
-          children: [cancel, delete],
+          children: [pause, cancel, delete],
+        ),
+      TaskState.paused => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [resume, cancel, delete],
         ),
       TaskState.done when task.outputPath != null && Platform.isAndroid => Row(
           mainAxisSize: MainAxisSize.min,

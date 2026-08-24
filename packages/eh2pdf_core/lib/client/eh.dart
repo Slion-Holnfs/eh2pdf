@@ -34,8 +34,9 @@ class ImagePageInfo {
     required this.url,
     this.width,
     this.height,
-    this.imageHash,
     this.originalUrl,
+    this.originalHash,
+    this.resampleHash,
     this.reloadKey,
   });
 
@@ -44,17 +45,26 @@ class ImagePageInfo {
   final int? width;
   final int? height;
 
-  /// 图片哈希(f_shash),可用于校验/去重。
-  final String? imageHash;
-
   /// 「Download original」原图链接(存在时优先用于下载)。
   final String? originalUrl;
+
+  /// 原图文件的 SHA-1 = 站点 f_shash(实测与 fullimg 下载字节的 sha1
+  /// 完全一致;EH 的图片查询哈希即原图 SHA-1)→ 原图下载完整性校验依据。
+  final String? originalHash;
+
+  /// 重采样图(1280px)的 SHA-1 = 图页「复制图片地址」的 /r/<sha1> token
+  /// (实测与 img#img 下载字节的 sha1 完全一致)→ 重采样下载校验依据。
+  final String? resampleHash;
 
   /// 加载失败时的重载 key(return nl('...'))。
   final String? reloadKey;
 
   /// 实际用于下载的 URL:优先原图,缺省回退显示图。
   String get downloadUrl => originalUrl ?? url;
+
+  /// 指定下载 URL 对应的期望 SHA-1(原图/重采样各自校验)。
+  String? expectedHashFor(String url) =>
+      url == originalUrl ? originalHash : (url == this.url ? resampleHash : null);
 }
 
 class EhClient {
@@ -469,15 +479,28 @@ class EhClient {
     width = wm == null ? null : int.tryParse(wm.group(1)!);
     height = hm == null ? null : int.tryParse(hm.group(1)!);
 
-    String? imageHash;
+    // 原图 SHA-1 = f_shash(图片查询哈希)
+    String? originalHash;
     final hashHref = doc.querySelector('#i6 div a')?.attributes['href'] ?? '';
     final hm2 = RegExp(r'f_shash=(\w+)').firstMatch(hashHref);
-    imageHash = hm2?.group(1);
+    originalHash = hm2?.group(1);
 
     String? originalUrl;
     final originalAnchor =
         doc.querySelector('#i6 a[id]')?.parent?.nextElementSibling?.querySelector('a');
     originalUrl = originalAnchor?.attributes['href'];
+
+    // 重采样 SHA-1 = 「复制图片地址」的 /r/<sha1> token(仅取 #i6 内
+    // onclick 提示里的 token,避免误取页面其他链接)
+    String? resampleHash;
+    for (final a in doc.querySelectorAll('#i6 a')) {
+      final oc = a.attributes['onclick'] ?? '';
+      final rm2 = RegExp(r'/r/([0-9a-f]{40})').firstMatch(oc);
+      if (rm2 != null) {
+        resampleHash = rm2.group(1);
+        break;
+      }
+    }
 
     String? reloadKey;
     final onclick =
@@ -489,8 +512,9 @@ class EhClient {
       url: url,
       width: width,
       height: height,
-      imageHash: imageHash,
       originalUrl: originalUrl,
+      originalHash: originalHash,
+      resampleHash: resampleHash,
       reloadKey: reloadKey,
     );
   }

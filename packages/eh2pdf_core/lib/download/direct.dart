@@ -18,6 +18,7 @@ import '../magic.dart';
 import '../models.dart';
 import '../parser.dart';
 import 'error_page.dart';
+import 'manifest.dart';
 
 class DirectDownloader {
   DirectDownloader({
@@ -78,6 +79,11 @@ class DirectDownloader {
   }
 
   /// 下载全部图片到 cacheRoot/{gid}/,返回按页码排序的文件路径列表。
+  ///
+  /// 哈希校验 + 增量复用(等价于 JHenTai 的"图片哈希服务端校验",但纯本地):
+  ///  - 原图下载后用图页 /r/<sha1> 校验字节(SHA-1 内容寻址);
+  ///  - 每页写入 {gid}/manifest.json;再次转换时清单命中且文件 sha1
+  ///    一致 → 直接复用缓存文件,不发任何请求。
   Future<List<String>> downloadAll(
     ParsedUrl u,
     GalleryMeta meta,
@@ -89,6 +95,8 @@ class DirectDownloader {
     pages.sort((a, b) => a.$2.compareTo(b.$2));
     final dir = Directory(p.join(cacheRoot, '${meta.gid}'));
     await dir.create(recursive: true);
+    final manifest =
+        GalleryManifest.load(cacheRoot, meta.gid, token: meta.token);
 
     final queue = Queue<int>.from(List.generate(pages.length, (i) => i));
     var done = 0;
@@ -98,7 +106,13 @@ class DirectDownloader {
       while (queue.isNotEmpty) {
         final i = queue.removeFirst();
         final (pagePath, n) = pages[i];
-        await _downloadOne(pagePath, dir.path, n);
+        await _downloadOne(
+          pagePath,
+          dir.path,
+          n,
+          manifest,
+          onPageDone: () => manifest.save(cacheRoot),
+        );
         done++;
         onProgress?.call(done, total);
         if (queue.isNotEmpty) {
@@ -109,6 +123,7 @@ class DirectDownloader {
     }
 
     await Future.wait(List.generate(concurrency, (_) => worker()));
+    manifest.save(cacheRoot);
 
     final out = <String>[];
     for (final (_, n) in pages) {
@@ -126,46 +141,87 @@ class DirectDownloader {
     return out;
   }
 
-  Future<void> _downloadOne(String pagePath, String dir, int n) async {
-    // 已完成(任一扩展名存在)→ 跳过,实现断点续传。
-    for (final ext in const ['jpg', 'png', 'gif', 'webp']) {
-      if (File(p.join(dir, '${n.toString().padLeft(3, '0')}.$ext')).existsSync()) {
+  Future<void> _downloadOne(
+    String pagePath,
+    String dir,
+    int n,
+    GalleryManifest manifest, {
+    required void Function() onPageDone,
+  }) async {
+    // 1. 清单命中:文件存在且 sha1 一致 → 复用,不发请求(增量更新)
+    final entry = manifest.pages[n];
+    if (entry?.file != null) {
+      final f = File(p.join(dir, entry!.file!));
+      if (f.existsSync() && sha1Hex(await f.readAsBytes()) == entry.sha1) {
         return;
       }
     }
 
+    // 2. 无清单的既有文件(旧缓存/断点)→ 视为完成并回填清单
+    for (final ext in const ['jpg', 'png', 'gif', 'webp']) {
+      final f = File(p.join(dir, '${n.toString().padLeft(3, '0')}.$ext'));
+      if (f.existsSync()) {
+        manifest.pages[n] = ManifestPage(
+          page: n,
+          sha1: sha1Hex(await f.readAsBytes()),
+          file: p.basename(f.path),
+        );
+        onPageDone();
+        return;
+      }
+    }
+
+    // 3. 图页解析 → 下载(原图优先,GP 不足回退显示图)
     final info = await extractImagePage(pagePath);
     final part = p.join(dir, '${n.toString().padLeft(3, '0')}.part');
-    var candidates = <String>[
-      // 原图优先(#i6 原图锚点),缺省回退 #img 显示图
-      if (info.originalUrl != null) info.originalUrl!,
-      info.url,
+    final candidates = <({String url, String? hash})>[
+      if (info.originalUrl != null)
+        (url: info.originalUrl!, hash: info.originalHash),
+      (url: info.url, hash: info.resampleHash),
     ];
     var lastError = <Object?>[];
     for (var attempt = 0; attempt < retries; attempt++) {
       try {
+        final cand = candidates.first;
         await _dio.download(
-          candidates.first,
+          cand.url,
           part,
           options: Options(headers: client.session.headers()),
         );
         final bytes = await File(part).readAsBytes();
-        if (isImageMagic(bytes)) {
-          final ext = detectImageExt(bytes);
-          final dest = p.join(dir, '${n.toString().padLeft(3, '0')}.$ext');
-          await File(part).rename(dest);
-          return;
+        if (!isImageMagic(bytes)) {
+          // 非图片内容 → 按 JHenTai 规则识别错误页
+          final err = EHImageExceptionMatcher.match(_bytesAsText(bytes));
+          // GP 不足(高峰/老图廊)且存在显示图回退 → 降级下载重采样图
+          if ((err.type == EHImageExceptionType.peakHours ||
+                  err.type == EHImageExceptionType.oldGallery) &&
+              candidates.length > 1) {
+            candidates.removeAt(0);
+            continue;
+          }
+          throw err;
         }
-        // 非图片内容 → 按 JHenTai 规则识别错误页
-        final err = EHImageExceptionMatcher.match(_bytesAsText(bytes));
-        // GP 不足(高峰/老图廊)且存在显示图回退 → 降级下载重采样图
-        if ((err.type == EHImageExceptionType.peakHours ||
-                err.type == EHImageExceptionType.oldGallery) &&
-            candidates.length > 1) {
-          candidates = candidates.sublist(1);
-          continue;
+        // 原图哈希校验(/r/<sha1> 内容寻址):不符 = 损坏或被替换
+        final expected = cand.hash;
+        if (expected != null && sha1Hex(bytes) != expected) {
+          await File(part).delete();
+          throw EHImageException(
+            type: EHImageExceptionType.serverError,
+            message: '图片哈希校验失败:下载内容与站点寻址 SHA-1 不一致(文件可能损坏或被替换)',
+            operation: EHImageExceptionAfterOperation.reParse,
+          );
         }
-        throw err;
+        final ext = detectImageExt(bytes);
+        final dest = p.join(dir, '${n.toString().padLeft(3, '0')}.$ext');
+        await File(part).rename(dest);
+        manifest.pages[n] = ManifestPage(
+          page: n,
+          sha1: sha1Hex(bytes),
+          file: p.basename(dest),
+          fshash: info.originalHash,
+        );
+        onPageDone();
+        return;
       } on EHImageException {
         rethrow; // 类型化错误直接上抛,不进入盲重试
       } on EHParseException {

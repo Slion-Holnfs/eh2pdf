@@ -1,0 +1,90 @@
+Flutter crash report.
+Please report a bug at https://github.com/flutter/flutter/issues.
+
+## command
+
+flutter pub get
+
+## exception
+
+FileSystemException: FileSystemException: Cannot create link, path = '/home/rumia/Code/Code/Python/eh2pdf/app/windows/flutter/ephemeral/.plugin_symlinks/flutter_local_notifications_windows' (OS Error: Operation not supported, errno = 95)
+
+```
+#0      _Link.throwIfError (dart:io/link.dart:358:7)
+#1      _Link.createSync (dart:io/link.dart:276:5)
+#2      ForwardingLink.createSync (package:file/src/forwarding/forwarding_link.dart:20:16)
+#3      ErrorHandlingLink.createSync.<anonymous closure> (package:flutter_tools/src/base/error_handling_io.dart:893:22)
+#4      _runSync (package:flutter_tools/src/base/error_handling_io.dart:1118:16)
+#5      ErrorHandlingLink.createSync (package:flutter_tools/src/base/error_handling_io.dart:892:5)
+#6      _createPlatformPluginSymlinks (package:flutter_tools/src/flutter_plugins.dart:1276:12)
+#7      createPluginSymlinks (package:flutter_tools/src/flutter_plugins.dart:1193:5)
+#8      refreshPluginsList (package:flutter_tools/src/flutter_plugins.dart:1333:5)
+<asynchronous suspension>
+#9      FlutterProject.ensureReadyForPlatformSpecificTooling (package:flutter_tools/src/project.dart:445:5)
+<asynchronous suspension>
+#10     PackagesGetCommand.runCommand.<anonymous closure> (package:flutter_tools/src/commands/packages.dart:409:11)
+<asynchronous suspension>
+#11     Pool.forEach.run (package:pool/pool.dart:183:19)
+<asynchronous suspension>
+#12     Pool.withResource (package:pool/pool.dart:127:14)
+<asynchronous suspension>
+#13     Future.wait.<anonymous closure> (dart:async/future.dart:567:21)
+<asynchronous suspension>
+#14     Pool.forEach.onListen.<anonymous closure> (package:pool/pool.dart:203:23)
+<asynchronous suspension>
+#15     _StreamController.close (dart:async/stream_controller.dart:640:3)
+<asynchronous suspension>
+#16     _nullDataHandler (dart:async/stream_impl.dart:549:1)
+<asynchronous suspension>
+```
+
+## flutter doctor
+
+```
+[✓] Flutter (Channel stable, 3.47.1, on Debian GNU/Linux 13 (trixie) 6.12.101+deb13-amd64, locale zh_CN.UTF-8) [76ms]
+    • Flutter version 3.47.1 on channel stable at /home/rumia/flutter
+    • Upstream repository https://github.com/flutter/flutter.git
+    • Framework revision 6655482ec0 (5 天前), 2026-08-19 10:07:23 -0700
+    • Engine revision 5d53178869
+    • Dart version 3.13.1
+    • DevTools version 2.60.0
+    • Feature flags: enable-web, enable-linux-desktop, enable-macos-desktop, enable-windows-desktop, enable-android, enable-ios, cli-animations, enable-native-assets, enable-record-use, enable-swift-package-manager, omit-legacy-version-file, enable-lldb-debugging, enable-uiscene-migration
+
+[✓] Android toolchain - develop for Android devices (Android SDK version 36.0.0) [3.2s]
+    • Android SDK at /home/rumia/android-sdk
+    • Emulator version unknown
+    • Platform android-36, build-tools 36.0.0
+    • ANDROID_HOME = /home/rumia/android-sdk
+    • ANDROID_SDK_ROOT = /home/rumia/android-sdk
+    • Java binary at: /home/rumia/jdk17/bin/java
+      This JDK is specified by the JAVA_HOME environment variable.
+      To manually set the JDK path, use: `flutter config --jdk-dir="path/to/jdk"`.
+    • Java version OpenJDK Runtime Environment Temurin-17.0.20.1+1 (build 17.0.20.1+1)
+    • All Android licenses accepted.
+
+[✓] Chrome - develop for the web [139ms]
+    • Chrome at google-chrome
+
+[✓] Linux toolchain - develop for Linux desktop [741ms]
+    • Debian clang version 19.1.7 (3+b1)
+    • cmake version 3.31.6
+    • ninja version 1.12.1
+    • pkg-config version 1.8.1
+    • OpenGL core renderer: llvmpipe (LLVM 19.1.7, 256 bits) (X11)
+    • OpenGL core version: 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 (X11)
+    • OpenGL core shading language version: 4.50 (X11)
+    • OpenGL ES renderer: llvmpipe (LLVM 19.1.7, 256 bits) (X11)
+    • OpenGL ES version: OpenGL ES 3.2 Mesa 25.0.7-2+deb13u1 (X11)
+    • OpenGL ES shading language version: OpenGL ES GLSL ES 3.20 (X11)
+    • GL_EXT_framebuffer_blit: yes (X11)
+    • GL_EXT_texture_format_BGRA8888: yes (X11)
+
+[✓] Connected device (2 available) [1,195ms]
+    • Linux (desktop) • linux  • linux-x64      • Debian GNU/Linux 13 (trixie) 6.12.101+deb13-amd64
+    • Chrome (web)    • chrome • web-javascript • Google Chrome 151.0.7922.173
+
+[✓] Network resources [1,757ms]
+    • All expected network resources are available.
+
+• No issues found!
+```

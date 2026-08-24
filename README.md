@@ -41,6 +41,11 @@ E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
       空白名称自动「账号 N」
 - [x] 输出/缓存目录系统路径选择器(file_picker,与 JHenTai 同款;未设置时显示当前默认路径)
 - [x] 修复:worker isolate 配置目录不一致导致「已配置账号仍报无可用账号」(Android)
+- [x] 图片哈希校验 + 增量复用(纯本地,不依赖 JHenTai 私有 HMAC 服务器):
+      实证 EH 图片服务为 SHA-1 内容寻址——f_shash = 原图文件 SHA-1,
+      /r/ token = 重采样图 SHA-1;下载后逐页校验字节,不符即报损坏;
+      {gid}/manifest.json 记录每页 sha1,再次转换时命中即复用缓存
+      (零请求增量更新,实测二次转换 29s 且文件零变动)
 - [x] 按 JHenTai 审计重写(详见 AUDIT_JHENTAI.md):图页解析(原图链接/哈希/
       509 配额检测/reloadKey)、下载字节错误页分类(EHImageExceptionMatcher:
       peak-hours GP/配额/token 失效 → pause/pauseAll/reParse)、类型化异常

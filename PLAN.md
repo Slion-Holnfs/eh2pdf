@@ -338,8 +338,30 @@ eh2pdf/
 - **超时接线**:connectTimeout/receiveTimeout = timeoutSeconds(单旋钮,
   JHenTai 为 6s/6s 双旋钮,此处简化),此前该设置项同样未生效。
 - 未采纳(理由见审计报告):EhArBot(依赖 JHenTai 私有服务)、令牌桶限速
-  (我们每账号 3s+抖动更保守)、图片哈希服务端校验(JH2 服务器特性)、
-  getx/hive 持久化、优先级/分组队列。
+  (我们每账号 3s+抖动更保守)、getx/hive 持久化、优先级/分组队列。
+
+## 12.9 图片哈希校验(本地实现,2026-08-25)
+
+审计时"图片哈希服务端校验"被列为未采纳——JHenTai 依赖其私有 HMAC 服务器
+(jhentai.top /api/gallery/fetchImageHash,APP_ID+HMAC-SHA256 签名,密钥内置
+客户端),第三方工具不应借用。但实测发现 **EH 图片服务本身是 SHA-1 内容寻址**,
+可本地实现等价且更强的校验:
+
+- 实证(实抓 gid 4143087 图页 + 下载字节比对):
+  - `f_shash`(图页 #i6 图片查询哈希)= **原图文件的 SHA-1**
+    (fullimg 下载 720952 字节,sha1 与 f_shash 逐位一致);
+  - 「复制图片地址」的 `/r/<sha1>` token = **重采样图(1280px)的 SHA-1**
+    (img#img 下载 267160 字节,sha1 与 token 逐位一致)。
+- 实现(download/manifest.dart + direct.dart + ImagePageInfo):
+  - 图页解析分别提取 originalHash(f_shash)与 resampleHash(r/ token);
+  - 下载完成后按候选层级校验 sha1,不符 → EHImageException「哈希校验失败」;
+  - 每页写入 {gid}/manifest.json(sha1 + file + fshash);再次转换时清单
+    命中且文件 sha1 一致 → 直接复用,不发任何请求(增量更新);
+  - 旧缓存无清单时回填清单(向后兼容)。
+- 实测:全新下载 6 页原图逐页校验 ALL-OK;二次转换 29s(仅画廊页请求 +
+  PDF 组装),缓存文件 mtime 零变动。
+- 注意:首次实现曾把两个哈希挂反对象导致误报"校验失败",经实抓字节比对
+  修正(测试夹具注释了该坑)。
 
 ## 13. 参考链接
 

@@ -10,8 +10,8 @@ String _pageHtml({
 <html><body>
 <img id="img" src="$imgUrl" style="height:1737px;width:1280px" onload="update_window_extents()"/>
 <div id="i6">
-<div><img class="mr"/><a href="https://e-hentai.org/?f_shash=abc123def456&amp;fs_fr=1"></a></div>
-<div><img class="mr"/><a href="#"></a></div>
+<div><img class="mr"/><a href="https://e-hentai.org/?f_shash=464449c71df205fac1423f1c7e67d25eba84abc7&amp;fs_fr=1"></a></div>
+<div><img class="mr"/><a href="#" onclick="prompt('Copy the URL below.', 'https://e-hentai.org/r/152e3ad23e4e1d83667b32aa49319815c03665a7')"></a></div>
 <div><img class="mr"/><a href="#" id="loadfail" onclick="return nl('26515-496555')"></a></div>
 <div><img class="mr"/><a href="https://e-hentai.org/fullimg/4143087/1/aaaa/01.webp"></a></div>
 </div>
@@ -27,9 +27,13 @@ void main() {
       expect(info.url, 'https://ehgt.org/g/1000/abcdef.jpg');
       expect(info.width, 1280);
       expect(info.height, 1737);
-      expect(info.imageHash, 'abc123def456');
       expect(info.originalUrl,
           'https://e-hentai.org/fullimg/4143087/1/aaaa/01.webp');
+      // f_shash = 原图 SHA-1;r/ token = 重采样 SHA-1(实抓页面实证)
+      expect(info.originalHash, '464449c71df205fac1423f1c7e67d25eba84abc7');
+      expect(info.resampleHash, '152e3ad23e4e1d83667b32aa49319815c03665a7');
+      expect(info.expectedHashFor(info.originalUrl!), info.originalHash);
+      expect(info.expectedHashFor(info.url), info.resampleHash);
       expect(info.reloadKey, '26515-496555');
       expect(info.downloadUrl, info.originalUrl);
     });

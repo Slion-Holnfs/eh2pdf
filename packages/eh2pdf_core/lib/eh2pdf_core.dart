@@ -14,6 +14,7 @@ export 'client/eh.dart';
 export 'client/account.dart';
 export 'download/direct.dart';
 export 'download/error_page.dart';
+export 'download/manifest.dart';
 export 'download/unpack.dart';
 export 'download/cbz.dart';
 export 'download/aah.dart';

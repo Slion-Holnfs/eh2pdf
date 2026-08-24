@@ -1,6 +1,46 @@
 /// 共享数据模型。
 library;
 
+/// 登录 Cookie 三要素(ipb_member_id / ipb_pass_hash / igneous)。
+///
+/// 解析与校验规则参考 JHenTai:支持 `k=v` 与 `k: v` 两种文本格式,
+/// id/hash 为 "0" 视为无效,igneous 的 "null"/"mystery"/"deleted" 视为缺失。
+class EhCookie {
+  const EhCookie({required this.ipbMemberId, this.ipbPassHash, this.igneous});
+
+  final String ipbMemberId;
+  final String? ipbPassHash;
+  final String? igneous;
+
+  /// 从任意文本(完整 Cookie 头 / 键值对 / 导出串)提取三要素;提取不到 id 时返回 null。
+  static EhCookie? parse(String text) {
+    final id = RegExp(r'ipb_member_id[=:]\s?(\w+)').firstMatch(text)?.group(1);
+    final hash =
+        RegExp(r'ipb_pass_hash[=:]\s?(\w+)').firstMatch(text)?.group(1);
+    final ign = RegExp(r'igneous[=:]\s?(\w+)').firstMatch(text)?.group(1);
+    if (id == null || id == '0') return null;
+    var hashV = hash;
+    if (hashV == '0') hashV = null;
+    var ignV = ign;
+    if (ignV != null && const {'null', 'mystery', 'deleted'}.contains(ignV)) {
+      ignV = null;
+    }
+    return EhCookie(ipbMemberId: id, ipbPassHash: hashV, igneous: ignV);
+  }
+
+  /// id 与 hash 均有效(登录态最低要求;igneous 缺省时仅限 e-hentai)。
+  bool get valid =>
+      ipbMemberId.isNotEmpty && ipbPassHash != null && ipbPassHash!.isNotEmpty;
+
+  /// 组装 Cookie 请求头。
+  String toHeader() => [
+        'ipb_member_id=$ipbMemberId',
+        if (ipbPassHash != null && ipbPassHash!.isNotEmpty)
+          'ipb_pass_hash=$ipbPassHash',
+        if (igneous != null && igneous!.isNotEmpty) 'igneous=$igneous',
+      ].join('; ');
+}
+
 /// 站点类型:E-Hentai 或 ExHentai。
 enum EhSite { ehentai, exhentai }
 

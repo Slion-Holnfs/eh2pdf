@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <application
-        android:label="eh2pdf"
+        android:label="EH To PDF"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

@@ -247,6 +247,40 @@ eh2pdf/
   「取消全部任务」经 sendDataToMain 回 UI;Android 15 的 6h/24h 限制仍在
   §8 风险表中,分块续跑待 M3。
 
+## 12.6 M2.5 增量记录(2026-08-25,按用户反馈)
+
+- **修复:worker isolate 配置目录不一致(「已配置账号仍报无可用账号」)**:
+  `Config.dirOverride` 是 isolate 本地静态量,Android 上主 isolate 设置后
+  worker 读不到 → 读 XDG 空配置 → 任务报无可用账号。现 `Isolate.spawn`
+  携带 `dir_override` 初始消息,worker 入口注入;ready 回包带 `config_dir`
+  供诊断,并有回归测试。
+- **队列管理**:coordinator 新增 removeTask(运行中先取消、阶段边界移除)/
+  clearFinished/clearAll + `removed` 事件;主页加单任务删除与「清空已完成/
+  失败」「清空全部」菜单,均带确认。
+- **账号页 cookie 三字段**:UI 拆为 ipb_member_id / ipb_pass_hash / igneous;
+  `EhCookie` 模型负责解析(`k=v` 与 `k: v` 两种格式、igneous 特殊值处理,
+  规则参考 JHenTai 的 CookieUtil);空白名称自动「账号 N」。
+- **浏览器登录(参考 JHenTai)**:Android 应用内 WebView 打开论坛登录页,
+  从 WebView CookieStore 取回三要素(webview_flutter + webview_cookie_manager);
+  桌面端无统一 WebView,改为「系统浏览器打开登录页 + 读取本机浏览器 Cookie 库」
+  (sqlite3 直读 Firefox cookies.sqlite 明文;Chromium v10 值 AES-128-CBC
+  解密,Linux 口令 keyring/"peanuts",Windows DPAPI;v11/v20 应用绑定加密
+  无法读取时提示改用剪切板导入)。另加剪切板一键导入。
+- **输出路径系统选择器**:桌面端 file_selector 原生目录选择框;Android 保持
+  应用私有目录(提示无需选择)。
+- **品牌**:显示名「EH To PDF」(窗口标题/AppBar/通知/Android label);
+  包名 org.slion.eh2pdf(applicationId/namespace/APPLICATION_ID/WM_CLASS/
+  Windows AUMID);图标取根目录 icon.png,flutter_launcher_icons 生成
+  Android mipmap + Windows ico,Linux 窗口图标由 runner C 代码从
+  flutter_assets 加载;托盘图标同步重生成。
+- 依赖新增:file_selector、url_launcher、sqlite3 + sqlite3_flutter_libs、
+  pointycastle、ffi、win32(仅 Windows DPAPI 路径)、webview_flutter +
+  webview_cookie_manager(仅 Android 登录)、flutter_launcher_icons(dev)。
+- **webview_cookie_manager 本地补丁**:2.0.6 停更,AGP8 无 namespace 且
+  v1 embedding `registerWith` 依赖已被现代 Flutter 移除的
+  `PluginRegistry.Registrar` → pub 缓存打补丁(加 namespace/compileSdk、
+  删 v1 注册),README 已记录。
+
 ## 13. 参考链接
 
 - EH 官方 API:<https://ehwiki.org/wiki/API> · 归档系统:<https://ehwiki.org/wiki/Archives>

@@ -1,10 +1,17 @@
-/// 账号管理:多账号 cookie 配置、登录校验、EX 权限探测。
+/// 账号管理:Cookie 三字段(ipb_member_id / ipb_pass_hash / igneous)、
+/// 剪切板自动导入、浏览器登录(Android 应用内 WebView;桌面读取浏览器
+/// Cookie)、空白名称默认值、登录校验与 EX 权限探测。
 library;
+
+import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../workers/coordinator_host.dart';
+import 'browser_import_sheet.dart';
+import 'login_sheet.dart';
 
 class AccountsPage extends StatefulWidget {
   const AccountsPage({super.key});
@@ -30,6 +37,12 @@ class _AccountsPageState extends State<AccountsPage> {
         .save();
     CoordinatorHost.instance.reloadConfig();
     _load();
+  }
+
+  void _snack(String msg) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
   }
 
   Future<void> _test(Account account) async {
@@ -96,9 +109,13 @@ class _AccountsPageState extends State<AccountsPage> {
     }
   }
 
+  /// 添加/编辑账号:三字段 Cookie + 剪切板/浏览器导入 + 默认名称。
   Future<void> _edit([Account? existing]) async {
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final cookieCtrl = TextEditingController(text: existing?.rawCookie ?? '');
+    final idCtrl =
+        TextEditingController(text: existing?.ipbMemberId ?? '');
+    final hashCtrl =
+        TextEditingController(text: existing?.ipbPassHash ?? '');
     final igneousCtrl = TextEditingController(text: existing?.igneous ?? '');
     final throttleCtrl =
         TextEditingController(text: '${existing?.throttleSeconds ?? 3.0}');
@@ -116,21 +133,23 @@ class _AccountsPageState extends State<AccountsPage> {
               children: [
                 TextField(
                   controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: '名称'),
+                  decoration: const InputDecoration(
+                      labelText: '名称(留空自动生成默认名称)'),
                 ),
                 TextField(
-                  controller: cookieCtrl,
-                  minLines: 2,
-                  maxLines: 4,
+                  controller: idCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Cookie(可粘贴完整串,自动拆解)',
-                    hintText: 'ipb_member_id=...; ipb_pass_hash=...; igneous=...',
-                  ),
+                      labelText: 'ipb_member_id(必填)'),
+                ),
+                TextField(
+                  controller: hashCtrl,
+                  decoration: const InputDecoration(
+                      labelText: 'ipb_pass_hash(必填)'),
                 ),
                 TextField(
                   controller: igneousCtrl,
                   decoration: const InputDecoration(
-                      labelText: 'igneous(可选;cookie 串未含时填)'),
+                      labelText: 'igneous(可选,exhentai 权限)'),
                 ),
                 TextField(
                   controller: throttleCtrl,
@@ -145,6 +164,25 @@ class _AccountsPageState extends State<AccountsPage> {
                   title: const Text('启用'),
                   value: enabled,
                   onChanged: (v) => setSt(() => enabled = v),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.content_paste_outlined),
+                      label: const Text('从剪切板导入'),
+                      onPressed: () => _pasteClipboard(
+                          idCtrl, hashCtrl, igneousCtrl, setSt),
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.public_outlined),
+                      label: const Text('浏览器登录'),
+                      onPressed: () => _browserLogin(
+                          idCtrl, hashCtrl, igneousCtrl, setSt),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -164,30 +202,38 @@ class _AccountsPageState extends State<AccountsPage> {
     );
     if (saved != true) return;
 
-    final name = nameCtrl.text.trim();
-    if (name.isEmpty) return;
-    String? ipbId, ipbHash, ign = igneousCtrl.text.trim();
-    if (ign.isEmpty) ign = null;
-    for (final part in cookieCtrl.text.split(';')) {
-      final kv = part.trim().split('=');
-      if (kv.length < 2) continue;
-      final k = kv[0].trim();
-      final v = kv.sublist(1).join('=').trim();
-      if (k == 'ipb_member_id') ipbId = v;
-      if (k == 'ipb_pass_hash') ipbHash = v;
-      if (k == 'igneous' && ign == null) ign = v;
+    final id = idCtrl.text.trim();
+    final hash = hashCtrl.text.trim();
+    if (id.isEmpty || hash.isEmpty) {
+      _snack('ipb_member_id 与 ipb_pass_hash 为必填(可用剪切板或浏览器导入)');
+      return;
     }
-    final raw = cookieCtrl.text.trim();
+    var ign = igneousCtrl.text.trim();
+    if (ign.isEmpty || const {'null', 'mystery', 'deleted'}.contains(ign)) {
+      ign = '';
+    }
+    var name = nameCtrl.text.trim();
+    if (name.isEmpty) {
+      // 空白名称 → 默认名称「账号 N」,自动跳过已占用编号
+      var n = _accounts.length + 1;
+      while (_accounts.any((a) => a.name == '账号 $n')) {
+        n++;
+      }
+      name = '账号 $n';
+    }
+    final cookie = EhCookie(
+        ipbMemberId: id,
+        ipbPassHash: hash,
+        igneous: ign.isEmpty ? null : ign);
     final account = Account(
       id: existing?.id ?? '${DateTime.now().millisecondsSinceEpoch}',
       name: name,
-      ipbMemberId: ipbId,
-      ipbPassHash: ipbHash,
-      igneous: ign,
-      rawCookie: raw.isEmpty ? null : raw,
+      ipbMemberId: cookie.ipbMemberId,
+      ipbPassHash: cookie.ipbPassHash,
+      igneous: cookie.igneous,
+      rawCookie: cookie.toHeader(),
       proxy: proxyCtrl.text.trim().isEmpty ? null : proxyCtrl.text.trim(),
-      throttleSeconds:
-          double.tryParse(throttleCtrl.text) ?? 3.0,
+      throttleSeconds: double.tryParse(throttleCtrl.text) ?? 3.0,
       enabled: enabled,
       exhentaiOk: existing?.exhentaiOk,
     );
@@ -196,6 +242,54 @@ class _AccountsPageState extends State<AccountsPage> {
         if (a.id == account.id) account else a,
       if (!_accounts.any((a) => a.id == account.id)) account,
     ]);
+  }
+
+  Future<void> _pasteClipboard(
+    TextEditingController idCtrl,
+    TextEditingController hashCtrl,
+    TextEditingController igneousCtrl,
+    StateSetter setSt,
+  ) async {
+    final text = (await Clipboard.getData('text/plain'))?.text ?? '';
+    final c = EhCookie.parse(text);
+    if (c == null) {
+      _snack('剪切板中没有找到 EH 登录 Cookie');
+      return;
+    }
+    idCtrl.text = c.ipbMemberId;
+    if (c.ipbPassHash != null) hashCtrl.text = c.ipbPassHash!;
+    if (c.igneous != null) igneousCtrl.text = c.igneous!;
+    setSt(() {});
+    _snack('已从剪切板导入 Cookie');
+  }
+
+  /// 浏览器登录:Android 应用内 WebView(参考 JHenTai);
+  /// 桌面端扫描已安装浏览器 Cookie 库或打开系统浏览器。
+  Future<void> _browserLogin(
+    TextEditingController idCtrl,
+    TextEditingController hashCtrl,
+    TextEditingController igneousCtrl,
+    StateSetter setSt,
+  ) async {
+    final EhCookie? cookie;
+    if (Platform.isAndroid) {
+      cookie = await showModalBottomSheet<EhCookie>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => const LoginSheet(),
+      );
+    } else {
+      cookie = await showModalBottomSheet<EhCookie>(
+        context: context,
+        builder: (_) => const BrowserImportSheet(),
+      );
+    }
+    if (cookie == null || !mounted) return;
+    idCtrl.text = cookie.ipbMemberId;
+    if (cookie.ipbPassHash != null) hashCtrl.text = cookie.ipbPassHash!;
+    if (cookie.igneous != null) igneousCtrl.text = cookie.igneous!;
+    setSt(() {});
+    _snack('已从浏览器导入登录 Cookie');
   }
 
   @override
@@ -207,7 +301,15 @@ class _AccountsPageState extends State<AccountsPage> {
         child: const Icon(Icons.add),
       ),
       body: _accounts.isEmpty
-          ? const Center(child: Text('尚未配置账号\nCookie 获取:浏览器登录后 F12 → 应用 → Cookie'))
+          ? const Center(
+              child: Text(
+                '尚未配置账号\n获取 Cookie 的三种方式:\n'
+                '· 剪切板导入(复制 Cookie 后一键粘贴)\n'
+                '· 浏览器登录(桌面读取浏览器 Cookie / Android 应用内登录)\n'
+                '· 手动填写 ipb_member_id / ipb_pass_hash / igneous',
+                textAlign: TextAlign.center,
+              ),
+            )
           : ListView.builder(
               itemCount: _accounts.length,
               itemBuilder: (_, i) {
@@ -261,7 +363,8 @@ class _AccountsPageState extends State<AccountsPage> {
                             ),
                           );
                           if (ok == true) {
-                            await _save(_accounts.where((x) => x.id != a.id).toList());
+                            await _save(
+                                _accounts.where((x) => x.id != a.id).toList());
                           }
                         },
                       ),

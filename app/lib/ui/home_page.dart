@@ -58,6 +58,14 @@ class _HomePageState extends State<HomePage> {
       );
       return;
     }
+    // 无启用账号时任务必然失败,提前拦截并给出指引
+    final hasAccount = Config.load().accounts.any((a) => a.enabled);
+    if (!hasAccount) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('尚未配置可用的账号:请先在「账号管理」中导入 Cookie 并启用'),
+      ));
+      return;
+    }
     AppState.instance.submitBatch(
       urls,
       ConvertOptions(
@@ -74,12 +82,61 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// 队列管理:清空终态任务 / 清空全部。
+  Future<void> _queueAction(String action) async {
+    final state = AppState.instance;
+    if (state.tasks.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('队列为空')));
+      return;
+    }
+    if (action == 'clear_finished') {
+      final finished = state.tasks
+          .where((t) =>
+              t.state == TaskState.done ||
+              t.state == TaskState.failed ||
+              t.state == TaskState.cancelled)
+          .length;
+      if (finished == 0) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('没有已完成/失败的任务')));
+        return;
+      }
+      final ok = await _askConfirm('清空 $finished 个已完成/失败的任务?');
+      if (ok == true) state.clearFinished();
+    } else {
+      final active = state.activeCount;
+      final ok = await _askConfirm(active > 0
+          ? '将取消并移除全部 $active 个进行中任务(运行中的任务在阶段边界停止),确定?'
+          : '清空全部 ${state.tasks.length} 个任务?');
+      if (ok == true) state.clearAll();
+    }
+  }
+
+  Future<bool?> _askConfirm(String message) => showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('队列管理'),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确定'),
+            ),
+          ],
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final state = AppState.instance;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('eh2pdf'),
+        title: const Text('EH To PDF'),
         actions: [
           IconButton(
             tooltip: '收藏夹/搜索导入',
@@ -107,6 +164,30 @@ class _HomePageState extends State<HomePage> {
             icon: const Icon(Icons.settings_outlined),
             onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(builder: (_) => const SettingsPage())),
+          ),
+          PopupMenuButton<String>(
+            tooltip: '队列管理',
+            onSelected: _queueAction,
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'clear_finished',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.cleaning_services_outlined),
+                  title: Text('清空已完成/失败'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'clear_all',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.delete_sweep_outlined),
+                  title: Text('清空全部队列'),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -287,6 +368,53 @@ class _TaskCard extends StatelessWidget {
   }
 
   Widget _buildActions(BuildContext context) {
+    final delete = IconButton(
+      tooltip: '删除任务',
+      icon: const Icon(Icons.delete_outline),
+      onPressed: () async {
+        if (task.state == TaskState.running) {
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('删除任务'),
+              content: const Text('任务正在下载,删除将同时取消(在阶段边界生效),确定?'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('删除'),
+                ),
+              ],
+            ),
+          );
+          if (ok != true) return;
+        }
+        AppState.instance.removeTask(task.id);
+      },
+    );
+    final cancel = IconButton(
+      tooltip: '取消',
+      icon: const Icon(Icons.close),
+      onPressed: () => AppState.instance.cancel(task.id),
+    );
+    final share = IconButton(
+      tooltip: '分享 PDF',
+      icon: const Icon(Icons.share_outlined),
+      onPressed: () async {
+        final files = <XFile>[XFile(task.outputPath!)];
+        if (task.cbzPath != null) files.add(XFile(task.cbzPath!));
+        try {
+          await SharePlus.instance.share(ShareParams(
+            files: files,
+            subject: task.meta?.title,
+            sharePositionOrigin: null,
+          ));
+        } catch (_) {}
+      },
+    );
     return switch (task.state) {
       TaskState.awaitingConfirm => Row(
           mainAxisSize: MainAxisSize.min,
@@ -299,35 +427,19 @@ class _TaskCard extends StatelessWidget {
               ),
               child: const Text('预览'),
             ),
-            IconButton(
-              tooltip: '取消',
-              icon: const Icon(Icons.close),
-              onPressed: () => AppState.instance.cancel(task.id),
-            ),
+            cancel,
+            delete,
           ],
         ),
-      TaskState.running || TaskState.queued => IconButton(
-          tooltip: '取消',
-          icon: const Icon(Icons.close),
-          onPressed: () => AppState.instance.cancel(task.id),
+      TaskState.running || TaskState.queued => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [cancel, delete],
         ),
-      TaskState.done when task.outputPath != null && Platform.isAndroid =>
-        IconButton(
-          tooltip: '分享 PDF',
-          icon: const Icon(Icons.share_outlined),
-          onPressed: () async {
-            final files = <XFile>[XFile(task.outputPath!)];
-            if (task.cbzPath != null) files.add(XFile(task.cbzPath!));
-            try {
-              await SharePlus.instance.share(ShareParams(
-                files: files,
-                subject: task.meta?.title,
-                sharePositionOrigin: null,
-              ));
-            } catch (_) {}
-          },
+      TaskState.done when task.outputPath != null && Platform.isAndroid => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [share, delete],
         ),
-      _ => const SizedBox.shrink(),
+      TaskState.done || TaskState.failed || TaskState.cancelled => delete,
     };
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:path/path.dart' as p;
@@ -132,6 +133,122 @@ void main() {
       final c = Coordinator(persistJobs: true, jobsDir: tmp.path);
       expect(c.tasks, isEmpty);
       await c.dispose();
+    });
+
+    test('removeTask:排队任务立即移除并持久化,广播 removed', () async {
+      File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
+        'tasks': [
+          {
+            'id': 'r1',
+            'url': 'https://e-hentai.org/g/111111/aaaaaaaaaa/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'queued',
+          },
+          {
+            'id': 'r2',
+            'url': 'https://e-hentai.org/g/222222/bbbbbbbbbb/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'queued',
+          },
+        ],
+      }));
+      final c = Coordinator(
+          config: const Config(),
+          maxConcurrency: 1,
+          persistJobs: true,
+          jobsDir: tmp.path);
+      final removed = <String>[];
+      c.events.listen((e) {
+        if (e.type == 'removed') removed.add(e.taskId!);
+      });
+      // r1 先占槽进入 running,r2 保持排队 → 应被立即移除
+      expect(c.removeTask('r2'), isTrue);
+      expect(c.taskById('r2'), isNull);
+      await pumpEventQueue();
+      expect(removed, ['r2']);
+      final saved = jsonDecode(File(p.join(tmp.path, 'jobs.json'))
+          .readAsStringSync()) as Map<String, dynamic>;
+      final ids = (saved['tasks'] as List)
+          .cast<Map<String, dynamic>>()
+          .map((m) => m['id'])
+          .toList();
+      expect(ids, isNot(contains('r2')));
+      expect(c.removeTask('nope'), isFalse);
+      await c.dispose();
+    });
+
+    test('clearFinished 仅移除终态任务', () async {
+      File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
+        'tasks': [
+          for (final (i, s) in [('a', 'done'), ('b', 'failed'), ('c', 'cancelled'), ('d', 'queued')].indexed)
+            {
+              'id': s.$1,
+              'url': 'https://e-hentai.org/g/1$i/abcdef1234/',
+              'options': const ConvertOptions(requireConfirm: false).toJson(),
+              'state': s.$2,
+            },
+        ],
+      }));
+      final c = Coordinator(
+          config: const Config(),
+          maxConcurrency: 1,
+          persistJobs: true,
+          jobsDir: tmp.path);
+      expect(c.clearFinished(), 3);
+      expect(c.taskById('d'), isNotNull);
+      expect(c.taskById('a'), isNull);
+      await c.dispose();
+    });
+
+    test('clearAll 清空队列并取消运行中任务', () async {
+      File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
+        'tasks': [
+          {
+            'id': 'a',
+            'url': 'https://e-hentai.org/g/100000/abcdef1234/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'queued',
+          },
+          {
+            'id': 'b',
+            'url': 'https://e-hentai.org/g/200000/abcdef1234/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'done',
+          },
+        ],
+      }));
+      final c = Coordinator(
+          config: const Config(),
+          maxConcurrency: 1,
+          persistJobs: true,
+          jobsDir: tmp.path);
+      // 构造时 'a' 可能已被 pump 拉起进入 running → 该任务在阶段边界排空
+      final draining = c.clearAll();
+      expect(draining, lessThanOrEqualTo(1));
+      for (var i = 0; i < 100 && c.tasks.isNotEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(c.tasks, isEmpty);
+      await c.dispose();
+    });
+
+    test('worker 入口:dir_override 注入配置目录(Android 账号丢失 bug 回归)', () async {
+      final base = await Directory.systemTemp.createTemp('eh2pdf_worker');
+      addTearDown(() => base.delete(recursive: true));
+      final rp = ReceivePort();
+      await Isolate.spawn(coordinatorWorkerEntry, [
+        rp.sendPort,
+        {'dir_override': base.path},
+      ]);
+      final ready = await rp
+          .firstWhere(
+              (m) => m is Map && m['type'] == 'ready',
+              orElse: () => null)
+          .timeout(const Duration(seconds: 10));
+      expect(ready, isNotNull);
+      final m = ready as Map;
+      expect(m['config_dir'], p.join(base.path, 'config'));
+      (m['port'] as SendPort).send({'cmd': 'shutdown'});
     });
   });
 }

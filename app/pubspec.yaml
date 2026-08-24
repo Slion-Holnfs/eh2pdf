@@ -1,5 +1,5 @@
 name: eh2pdf_app
-description: "eh2pdf 三端客户端(Windows/Linux/Android)"
+description: "EH To PDF 三端客户端(Windows/Linux/Android)"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ^3.13.1
@@ -45,10 +45,26 @@ dependencies:
   tray_manager: ^0.5.3
   flutter_local_notifications: ^22.3.0
   flutter_foreground_task: ^11.0.1
+  # 输出目录系统选择器(桌面)
+  file_selector: ^1.1.0
+  # 浏览器登录:系统浏览器打开登录页
+  url_launcher: ^6.3.2
+  # 浏览器 Cookie 导入:读取 Chrome/Edge/Firefox 的 sqlite cookie 库
+  sqlite3: ^2.9.0
+  sqlite3_flutter_libs: ^0.5.39
+  # Chromium v10 cookie AES-128-CBC 解密 + PBKDF2
+  pointycastle: ^4.0.0
+  ffi: ^2.2.0
+  # Windows DPAPI(v10 密钥解保护;仅 Windows 运行时调用)
+  win32: ^6.4.0
+  # Android 应用内 WebView 浏览器登录(参考 JHenTai)
+  webview_flutter: ^4.14.1
+  webview_cookie_manager: ^2.0.6
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  flutter_launcher_icons: ^0.14.4
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is
@@ -66,3 +82,12 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/tray_icon.png
+    - assets/images/app_icon.png
+
+flutter_launcher_icons:
+  image_path: "assets/images/app_icon.png"
+  android: true
+  windows:
+    generate: true
+    image_path: "assets/images/app_icon.png"
+    icon_size: 256

@@ -99,6 +99,10 @@ class AppState extends ChangeNotifier {
         browseError = m['message'] as String? ?? '浏览失败';
         browseLoading = false;
         notifyListeners();
+      case 'removed':
+        _tasks.remove(m['task_id'] as String?);
+        _syncBackground();
+        notifyListeners();
       case 'error':
         lastError = m['message'] as String?;
         notifyListeners();
@@ -125,7 +129,7 @@ class AppState extends ChangeNotifier {
       final running = tasks.where((t) => t.state == TaskState.running);
       final progress = running.isEmpty ? 0.0 : running.first.progress;
       PlatformServices.startForeground(
-        'eh2pdf: $active 个任务进行中',
+        'EH To PDF: $active 个任务进行中',
         running.isEmpty
             ? '排队中...'
             : '${running.first.stage}: ${(progress * 100).toStringAsFixed(0)}%',
@@ -144,6 +148,12 @@ class AppState extends ChangeNotifier {
   void cancel(String id) => CoordinatorHost.instance.cancel(id);
 
   void confirm(String id) => CoordinatorHost.instance.confirm(id);
+
+  void removeTask(String id) => CoordinatorHost.instance.remove(id);
+
+  void clearFinished() => CoordinatorHost.instance.clearFinished();
+
+  void clearAll() => CoordinatorHost.instance.clearAll();
 
   void browseFavorites({int page = 0, String? accountName}) {
     browseLoading = true;

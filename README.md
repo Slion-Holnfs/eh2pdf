@@ -1,6 +1,7 @@
-# eh2pdf
+# EH To PDF(eh2pdf)
 
 E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
+包名 `org.slion.eh2pdf`,图标取自仓库根目录 `icon.png`。
 
 ## 目标
 
@@ -24,13 +25,21 @@ E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
 - [x] 归档下载:官方 archiver + AAH 密钥池(余额快照/冷却/轮询切换)
 - [x] 下载编排:auto 回退链(AAH → 直下)、zip 解包校验
 - [x] WebP→JPEG isolate 池并行转码(实测 PDF 20.8MB → 5.2MB)
-- [x] 封面页:标题/链接/元信息/汉化标签(实测 31 标签全部汉化;双字体:拉丁走 Helvetica、中文走 CJK 字体,无缺字乱码)
-- [x] EhTagTranslation 汉化库(43939 标签)+ CBZ 导出(含 ComicInfo.xml 标准元数据)
+- [x] 封面页:标题/链接/元信息/汉化标签(双字体:拉丁走 Helvetica、中文走 CJK 字体,无缺字乱码)
+- [x] EhTagTranslation 汉化库 + CBZ 导出(含 ComicInfo.xml 标准元数据)
 - [x] 任务编排 coordinator:队列/状态机/账号租约/转前预览/取消/重启恢复
 - [x] 收藏夹/搜索页解析(列表导入勾选入队)
 - [x] Flutter 三端 UI:任务队列(批量 URL)/账号/密钥/设置/转前预览(M2)
 - [x] Android 前台服务(dataSync)+ 三端系统通知 + 桌面托盘(M2)
-- [x] 三端安装包:Linux ✓(构建+渲染冒烟)/ Android ✓(APK 61.8MB,清单校验)/ Windows 工程已生成(需 Windows 主机构建)
+- [x] 队列管理:单任务删除(运行中先取消)、清空终态任务、清空全部队列
+- [x] 账号页:cookie 三字段(ipb_member_id/ipb_pass_hash/igneous)、剪切板一键导入、
+      浏览器登录(Android 应用内 WebView,参考 JHenTai;桌面端读取 Chrome/Edge/
+      Brave/Firefox 等浏览器 Cookie 库,Chromium v10 AES 解密 + Firefox 明文)、
+      空白名称自动「账号 N」
+- [x] 输出目录系统路径选择器(桌面 file_selector)
+- [x] 修复:worker isolate 配置目录不一致导致「已配置账号仍报无可用账号」(Android)
+- [x] 品牌:EH To PDF、包名 org.slion.eh2pdf、根目录 icon.png 生成三端图标
+- [x] 三端安装包:Linux ✓(构建+渲染冒烟)/ Android ✓ / Windows 工程已生成(需 Windows 主机构建)
 - [ ] 断点续传/重启恢复强化、优先级调度、可选 server + Web UI(M3)
 
 完整规划见 [PLAN.md](PLAN.md)。
@@ -50,8 +59,15 @@ Android 构建前置:JDK 17 + Android SDK(含 `ndk;28.2.13676358`)+
 
 App 功能:批量 URL 队列(每行一个)、归档/直下模式、封面/CBZ 开关、
 转前预览(标题/标签/体积,确认后开始)、收藏夹与搜索导入、
-多账号管理(登录校验 + EX 探测)、AAH 密钥池(余额/冷却)、全局设置、
-完成后系统通知;桌面端关闭=最小化到托盘,Android 端有 dataSync 前台服务常驻进度通知。
+多账号管理(Cookie 三字段 + 剪切板导入 + 浏览器登录 + 登录校验/EX 探测)、
+AAH 密钥池(余额/冷却)、全局设置(输出目录带系统路径选择器)、
+队列删除/清空管理,完成后系统通知;桌面端关闭=最小化到托盘,
+Android 端有 dataSync 前台服务常驻进度通知。
+
+浏览器登录说明:Android 走应用内 WebView(论坛登录页 → 取 Cookie);
+桌面端无统一 WebView,改为「打开系统浏览器登录页 + 读取本机浏览器 Cookie 库」:
+Firefox/旧版 Chromium 可直接读取;新版 Chrome/Edge 若启用应用绑定加密
+(v11/v20)无法读取,请改用剪切板导入。
 
 ### 本机构建注意(VMware 共享目录)
 
@@ -67,8 +83,12 @@ cd ~/eh2pdf-build/app && flutter build linux --release
 ```
 
 源码仓库保留在共享目录(Windows 侧可编辑),构建镜像目录可随时删除重建。
-另:本机 tray_manager 0.5.3 Linux 插件在新版 libayatana-appindicator 下触发
-`-Werror` 废弃告警,已在 pub 缓存源码加 `#pragma GCC diagnostic ignored` 局部抑制(本地补丁)。
+本地 pub 缓存有两处插件补丁(缓存重建后需重打):
+1. tray_manager 0.5.3 Linux 插件在新版 libayatana-appindicator 下触发
+   `-Werror` 废弃告警 → 源码加 `#pragma GCC diagnostic ignored` 局部抑制;
+2. webview_cookie_manager 2.0.6(2021 年停更)→ `android/build.gradle`
+   补 `namespace` 并升级 compileSdk,Java 侧移除已废弃的 v1 embedding
+   `registerWith`(现代 Flutter 已移除 `PluginRegistry.Registrar`)。
 
 ## 使用(CLI)
 
@@ -86,13 +106,13 @@ dart run :eh2pdf convert 'https://e-hentai.org/g/<gid>/<token>/' [--cbz] [--no-c
 # 或从仓库根目录:dart run packages/eh2pdf_cli/bin/eh2pdf.dart convert <url>
 ```
 
-账号配置写在 `~/.config/eh2pdf/config.json`:
+账号配置写在 `~/.config/eh2pdf/config.json`(Android 为应用私有目录):
 
 ```json
 {
   "accounts": [{
     "id": "1", "name": "主号",
-    "ipb_member_id": "...", "ipb_pass_hash": "...",
+    "ipb_member_id": "...", "ipb_pass_hash": "...", "igneous": "...",
     "throttle_seconds": 3.0, "enabled": true
   }],
   "aah_keys": [],

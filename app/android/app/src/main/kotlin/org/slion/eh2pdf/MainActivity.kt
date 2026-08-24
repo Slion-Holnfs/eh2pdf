@@ -1,4 +1,4 @@
-package dev.eh2pdf.eh2pdf_app
+package org.slion.eh2pdf
 
 import io.flutter.embedding.android.FlutterActivity
 

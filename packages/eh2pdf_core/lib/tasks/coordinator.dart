@@ -252,6 +252,7 @@ class Coordinator {
   final _pending = <String, Completer<bool>>{};
   final _busyAccounts = <String>{};
   final _cancelRequested = <String>{};
+  final _removeRequested = <String>{};
   int _active = 0;
   int _accountCursor = 0;
   int _seq = 0;
@@ -337,6 +338,62 @@ class Coordinator {
     }
   }
 
+  /// 删除任务:排队/待确认/终态立即移除;运行中的先请求取消,
+  /// 到阶段边界结束后移除。
+  bool removeTask(String taskId) {
+    final t = taskById(taskId);
+    if (t == null) return false;
+    if (t.state == TaskState.running) {
+      _removeRequested.add(taskId);
+      cancel(taskId);
+      return true;
+    }
+    _tasks.remove(t);
+    _emitRemoved(taskId);
+    _persist(force: true);
+    _pump();
+    return true;
+  }
+
+  /// 清空所有终态任务(done/failed/cancelled),返回移除数量。
+  int clearFinished() {
+    final ids = <String>[];
+    _tasks.removeWhere((t) {
+      final terminal = t.state == TaskState.done ||
+          t.state == TaskState.failed ||
+          t.state == TaskState.cancelled;
+      if (terminal) ids.add(t.id);
+      return terminal;
+    });
+    for (final id in ids) {
+      _emitRemoved(id);
+    }
+    if (ids.isNotEmpty) _persist(force: true);
+    return ids.length;
+  }
+
+  /// 清空全部任务:非运行态立即移除,运行态取消后在阶段边界移除。
+  /// 返回仍在排空中的运行态任务数。
+  int clearAll() {
+    var draining = 0;
+    for (final t in _tasks.toList()) {
+      if (t.state == TaskState.queued ||
+          t.state == TaskState.awaitingConfirm ||
+          t.state == TaskState.running) {
+        cancel(t.id);
+      }
+      if (t.state == TaskState.running) {
+        _removeRequested.add(t.id);
+        draining++;
+      } else {
+        _tasks.remove(t);
+        _emitRemoved(t.id);
+      }
+    }
+    _persist(force: true);
+    return draining;
+  }
+
   // ---------------------------------------------------------------- 浏览
 
   /// 收藏夹解析:用账号 cookie 拉取收藏夹页并解析图廊条目列表。
@@ -393,9 +450,15 @@ class Coordinator {
         }
       }
       if (next == null) return;
+      final task = next;
       _active++;
-      _run(next).whenComplete(() {
+      _run(task).whenComplete(() {
         _active--;
+        if (_removeRequested.remove(task.id)) {
+          _tasks.remove(task);
+          _emitRemoved(task.id);
+          _persist(force: true);
+        }
         _pump();
       });
     }
@@ -582,8 +645,8 @@ class Coordinator {
       final candidates = _accountCandidates(site, name);
       if (candidates.isEmpty) {
         throw StateError(name != null
-            ? '账号 $name 不存在或不可用于 ${site.host}'
-            : '没有可用于 ${site.host} 的启用账号');
+            ? '账号 $name 不存在或不可用于 ${site.host}(请在「账号管理」中检查账号名称与启用状态)'
+            : '没有可用于 ${site.host} 的启用账号:请在「账号管理」中通过剪切板或浏览器导入 Cookie 并启用该账号');
       }
       for (var i = 0; i < candidates.length; i++) {
         _accountCursor %= candidates.length;
@@ -676,6 +739,12 @@ class Coordinator {
         taskId: t.id, data: {'task': t.toJson()}));
   }
 
+  void _emitRemoved(String taskId) {
+    if (_disposed) return;
+    _events.add(CoordinatorEvent('removed',
+        taskId: taskId, data: {'task_id': taskId}));
+  }
+
   void _persist({bool force = false}) {
     if (!_persistJobs) return;
     final now = DateTime.now();
@@ -735,18 +804,31 @@ class Coordinator {
 
 /// App 侧:在后台 isolate 运行 coordinator 的入口。
 ///
-/// 主 isolate `Isolate.spawn(coordinatorWorkerEntry, replyTo)` 后:
-///  1. 收到 {'type':'ready','tasks':[...],'port':SendPort} —— port 用于发命令;
-///  2. 事件持续经 replyTo 推回(CoordinatorEvent JSON);
-///  3. 命令:{'cmd':'submit','url','options'{}} | {'cmd':'cancel','task_id'}
-///    | {'cmd':'confirm','task_id'} | {'cmd':'browse','kind':'favorites'|'search',
-///    'term','page','site','account_name'} | {'cmd':'shutdown'}。
-Future<void> coordinatorWorkerEntry(SendPort replyTo) async {
+/// 主 isolate `Isolate.spawn(coordinatorWorkerEntry, [replyTo, init])` 后:
+///  1. `init['dir_override']`(可选)注入 Config.dirOverride —— 静态字段
+///     不跨 isolate,Android 等场景必须显式传递,否则 worker 会读错配置目录
+///     (表现为"已配置账号但任务报无可用账号");
+///  2. 收到 {'type':'ready','tasks':[...],'config_dir':...,'port':SendPort}
+///     —— port 用于发命令;
+///  3. 事件持续经 replyTo 推回(CoordinatorEvent JSON);
+///  4. 命令:{'cmd':'submit','url','options'{}} | {'cmd':'cancel','task_id'}
+///    | {'cmd':'confirm','task_id'} | {'cmd':'remove','task_id'}
+///    | {'cmd':'clear_finished'} | {'cmd':'clear_all'}
+///    | {'cmd':'browse','kind':'favorites'|'search','term','page','site',
+///    'account_name'} | {'cmd':'shutdown'}。
+Future<void> coordinatorWorkerEntry(List<Object?> args) async {
+  final replyTo = args[0] as SendPort;
+  final init = (args.length > 1 && args[1] is Map)
+      ? (args[1] as Map).cast<String, dynamic>()
+      : const <String, dynamic>{};
+  final dirOverride = init['dir_override'] as String?;
+  if (dirOverride != null) Config.dirOverride = dirOverride;
   final coord = Coordinator();
   final cmdPort = ReceivePort();
   replyTo.send({
     'type': 'ready',
     'tasks': [for (final t in coord.tasks) t.toJson()],
+    'config_dir': Config.configDirPath,
     'port': cmdPort.sendPort,
   });
   coord.events.listen((e) => replyTo.send(e.toJson()));
@@ -765,6 +847,12 @@ Future<void> coordinatorWorkerEntry(SendPort replyTo) async {
         coord.cancel(msg['task_id'] as String);
       case 'confirm':
         coord.confirm(msg['task_id'] as String);
+      case 'remove':
+        coord.removeTask(msg['task_id'] as String);
+      case 'clear_finished':
+        coord.clearFinished();
+      case 'clear_all':
+        coord.clearAll();
       case 'reload_config':
         coord.reloadConfig();
       case 'browse':

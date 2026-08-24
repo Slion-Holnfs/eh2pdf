@@ -34,7 +34,7 @@ class Eh2pdfApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'eh2pdf',
+      title: 'EH To PDF',
       theme: ThemeData(
         colorSchemeSeed: const Color(0xFF3F51B5),
         useMaterial3: true,

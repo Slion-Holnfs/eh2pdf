@@ -1,7 +1,10 @@
 /// 全局设置:下载/归档/PDF/HTTP。
 library;
 
+import 'dart:io';
+
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
 import '../workers/coordinator_host.dart';
@@ -101,6 +104,28 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// 打开系统目录选择器设置输出路径(桌面端)。
+  Future<void> _pickOutputDir() async {
+    if (Platform.isAndroid) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Android 端输出固定为应用私有目录,无需手动选择')));
+      return;
+    }
+    try {
+      final current = _downloadDir.text.trim();
+      final initial = current.isNotEmpty && Directory(current).existsSync()
+          ? current
+          : null;
+      final dir = await getDirectoryPath(initialDirectory: initial);
+      if (dir != null) setState(() => _downloadDir.text = dir);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('无法打开系统目录选择器($e),可直接在上方输入路径')));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -118,9 +143,23 @@ class _SettingsPageState extends State<SettingsPage> {
         padding: const EdgeInsets.all(16),
         children: [
           _section('下载'),
-          TextField(
-            controller: _downloadDir,
-            decoration: const InputDecoration(labelText: '输出目录(留空=当前目录)'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _downloadDir,
+                  decoration:
+                      const InputDecoration(labelText: '输出目录(留空=当前目录)'),
+                ),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: '系统路径选择器',
+                icon: const Icon(Icons.folder_open),
+                onPressed: _pickOutputDir,
+              ),
+            ],
           ),
           TextField(
             controller: _cacheDir,

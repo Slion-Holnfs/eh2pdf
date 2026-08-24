@@ -25,7 +25,12 @@ class CoordinatorHost {
   Future<void> start() async {
     if (_isolate != null) return;
     final rp = ReceivePort();
-    _isolate = await Isolate.spawn(coordinatorWorkerEntry, rp.sendPort);
+    // Config.dirOverride 是 isolate 本地静态量,必须显式传给 worker,
+    // 否则 Android 上 worker 会去 XDG 路径读配置(账号丢失 bug 的根源)。
+    _isolate = await Isolate.spawn(coordinatorWorkerEntry, [
+      rp.sendPort,
+      {'dir_override': Config.dirOverride},
+    ]);
     rp.listen((msg) {
       if (msg is! Map) return;
       final m = msg.cast<String, dynamic>();
@@ -56,6 +61,13 @@ class CoordinatorHost {
 
   void confirm(String taskId) =>
       _cmdPort?.send({'cmd': 'confirm', 'task_id': taskId});
+
+  void remove(String taskId) =>
+      _cmdPort?.send({'cmd': 'remove', 'task_id': taskId});
+
+  void clearFinished() => _cmdPort?.send({'cmd': 'clear_finished'});
+
+  void clearAll() => _cmdPort?.send({'cmd': 'clear_all'});
 
   void browse({
     required String kind,

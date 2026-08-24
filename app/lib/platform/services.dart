@@ -36,8 +36,8 @@ class PlatformServices {
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
       linux: LinuxInitializationSettings(defaultActionName: '打开'),
       windows: WindowsInitializationSettings(
-        appName: 'eh2pdf',
-        appUserModelId: 'dev.eh2pdf.eh2pdf_app',
+        appName: 'EH To PDF',
+        appUserModelId: 'org.slion.eh2pdf',
         guid: '6f6e8b9a-4f3e-4c2f-9f6a-2c5f3b7d8a91',
       ),
     );
@@ -142,7 +142,7 @@ class PlatformServices {
       size: Size(980, 680),
       minimumSize: Size(720, 480),
       center: true,
-      title: 'eh2pdf',
+      title: 'EH To PDF',
     );
     windowManager.waitUntilReadyToShow(options, () async {
       await windowManager.show();

@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.eh2pdf.eh2pdf_app"
+    namespace = "org.slion.eh2pdf"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -18,7 +18,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "dev.eh2pdf.eh2pdf_app"
+        applicationId = "org.slion.eh2pdf"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

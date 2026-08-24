@@ -1,11 +1,30 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <gio/gio.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
+
+// 应用窗口图标:从 bundle 的 flutter_assets 加载 assets/images/app_icon.png。
+static void set_default_window_icon(void) {
+  g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
+  if (exe_path == nullptr) {
+    return;
+  }
+  g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
+  g_autofree gchar* icon_path = g_build_filename(
+      exe_dir, "data", "flutter_assets", "assets", "images", "app_icon.png",
+      nullptr);
+  GError* error = nullptr;
+  if (!gtk_window_set_default_icon_from_file(icon_path, &error)) {
+    g_warning("Failed to load app icon %s: %s", icon_path,
+              error != nullptr ? error->message : "unknown");
+    g_clear_error(&error);
+  }
+}
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -24,6 +43,8 @@ static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+
+  set_default_window_icon();
 
   // Use a header bar when running in GNOME as this is the common style used
   // by applications and is the setup most users will be using (e.g. Ubuntu
@@ -45,11 +66,11 @@ static void my_application_activate(GApplication* application) {
   if (use_header_bar) {
     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
     gtk_widget_show(GTK_WIDGET(header_bar));
-    gtk_header_bar_set_title(header_bar, "eh2pdf_app");
+    gtk_header_bar_set_title(header_bar, "EH To PDF");
     gtk_header_bar_set_show_close_button(header_bar, TRUE);
     gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
   } else {
-    gtk_window_set_title(window, "eh2pdf_app");
+    gtk_window_set_title(window, "EH To PDF");
   }
 
   gtk_window_set_default_size(window, 1280, 720);

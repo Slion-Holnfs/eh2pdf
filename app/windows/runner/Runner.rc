@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "dev.eh2pdf" "\0"
-            VALUE "FileDescription", "eh2pdf_app" "\0"
+            VALUE "CompanyName", "slion" "\0"
+            VALUE "FileDescription", "EH To PDF" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "eh2pdf_app" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 dev.eh2pdf. All rights reserved." "\0"
+            VALUE "InternalName", "eh2pdf" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 slion. All rights reserved." "\0"
             VALUE "OriginalFilename", "eh2pdf_app.exe" "\0"
-            VALUE "ProductName", "eh2pdf_app" "\0"
+            VALUE "ProductName", "EH To PDF" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

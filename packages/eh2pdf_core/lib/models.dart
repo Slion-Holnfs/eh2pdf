@@ -1,0 +1,296 @@
+/// 共享数据模型。
+library;
+
+/// 站点类型:E-Hentai 或 ExHentai。
+enum EhSite { ehentai, exhentai }
+
+extension EhSiteExt on EhSite {
+  String get host =>
+      this == EhSite.ehentai ? 'e-hentai.org' : 'exhentai.org';
+
+  String get apiUrl => this == EhSite.ehentai
+      ? 'https://api.e-hentai.org/api.php'
+      : 'https://exhentai.org/api.php';
+}
+
+/// 图廊元数据(gdata API 或画廊页解析结果)。
+class GalleryMeta {
+  const GalleryMeta({
+    required this.gid,
+    required this.token,
+    required this.site,
+    required this.title,
+    this.titleJpn,
+    this.category,
+    this.uploader,
+    this.posted,
+    this.filecount,
+    this.filesize,
+    this.rating,
+    this.tags = const [],
+  });
+
+  final int gid;
+  final String token;
+  final EhSite site;
+  final String title;
+  final String? titleJpn;
+  final String? category;
+  final String? uploader;
+  final int? posted;
+  final int? filecount;
+  final int? filesize;
+  final double? rating;
+  final List<String> tags;
+
+  String get galleryUrl => 'https://${site.host}/g/$gid/$token/';
+
+  /// 从 gdata 响应条目构造。
+  factory GalleryMeta.fromGdata(Map<String, dynamic> json, EhSite site) {
+    final rating = json['rating'];
+    return GalleryMeta(
+      gid: json['gid'] as int,
+      token: json['token'] as String,
+      site: site,
+      title: json['title'] as String? ?? '',
+      titleJpn: json['title_jpn'] as String?,
+      category: json['category'] as String?,
+      uploader: json['uploader'] as String?,
+      posted: json['posted'] is String
+          ? int.tryParse(json['posted'] as String)
+          : json['posted'] as int?,
+      filecount: json['filecount'] is String
+          ? int.tryParse(json['filecount'] as String)
+          : json['filecount'] as int?,
+      filesize: json['filesize'] is num
+          ? (json['filesize'] as num).toInt()
+          : int.tryParse(json['filesize'] as String? ?? ''),
+      rating: rating is num ? rating.toDouble() : double.tryParse('$rating'),
+      tags: (json['tags'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+    );
+  }
+
+  @override
+  String toString() =>
+      'GalleryMeta(gid: $gid, title: $title, filecount: $filecount, tags: ${tags.length})';
+}
+
+/// E-Hentai 账号(登录 cookie)。
+class Account {
+  const Account({
+    required this.id,
+    required this.name,
+    this.ipbMemberId,
+    this.ipbPassHash,
+    this.igneous,
+    this.rawCookie,
+    this.proxy,
+    this.throttleSeconds = 3.0,
+    this.enabled = true,
+    this.exhentaiOk,
+  });
+
+  final String id;
+  final String name;
+  final String? ipbMemberId;
+  final String? ipbPassHash;
+
+  /// exhentai 访问关键 cookie(IPFS 网关标识)。
+  final String? igneous;
+
+  /// 完整 Cookie 串(优先于 ipb 两个字段使用)。
+  final String? rawCookie;
+
+  /// 每账号独立代理(http/socks)。
+  final String? proxy;
+
+  /// 每账号请求最小间隔(秒),EH 风控防线。
+  final double throttleSeconds;
+  final bool enabled;
+
+  /// 缓存:最近一次 exhentai 权限探测结果(null=未知)。
+  final bool? exhentaiOk;
+
+  /// 组装 Cookie 请求头。
+  String? get cookieHeader {
+    if (rawCookie != null && rawCookie!.isNotEmpty) return rawCookie;
+    if (ipbMemberId != null && ipbPassHash != null) {
+      final parts = [
+        'ipb_member_id=$ipbMemberId',
+        'ipb_pass_hash=$ipbPassHash',
+        if (igneous != null && igneous!.isNotEmpty) 'igneous=$igneous',
+      ];
+      return parts.join('; ');
+    }
+    return null;
+  }
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        'ipb_member_id': ipbMemberId,
+        'ipb_pass_hash': ipbPassHash,
+        'igneous': igneous,
+        'raw_cookie': rawCookie,
+        'proxy': proxy,
+        'throttle_seconds': throttleSeconds,
+        'enabled': enabled,
+        'exhentai_ok': exhentaiOk,
+      };
+
+  factory Account.fromJson(Map<String, dynamic> json) => Account(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        ipbMemberId: json['ipb_member_id'] as String?,
+        ipbPassHash: json['ipb_pass_hash'] as String?,
+        igneous: json['igneous'] as String?,
+        rawCookie: json['raw_cookie'] as String?,
+        proxy: json['proxy'] as String?,
+        throttleSeconds: (json['throttle_seconds'] as num?)?.toDouble() ?? 3.0,
+        enabled: json['enabled'] as bool? ?? true,
+        exhentaiOk: json['exhentai_ok'] as bool?,
+      );
+}
+
+/// Archive at Home 第三方归档密钥(M1 起使用)。
+class AahKey {
+  const AahKey({
+    required this.id,
+    required this.label,
+    required this.key,
+    this.balance,
+    this.cooldownUntil,
+    this.enabled = true,
+  });
+
+  final String id;
+  final String label;
+  final String key;
+  final int? balance;
+  final DateTime? cooldownUntil;
+  final bool enabled;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'label': label,
+        'key': key,
+        'balance': balance,
+        'cooldown_until': cooldownUntil?.toIso8601String(),
+        'enabled': enabled,
+      };
+
+  factory AahKey.fromJson(Map<String, dynamic> json) => AahKey(
+        id: json['id'] as String,
+        label: json['label'] as String,
+        key: json['key'] as String,
+        balance: json['balance'] as int?,
+        cooldownUntil: json['cooldown_until'] != null
+            ? DateTime.tryParse(json['cooldown_until'] as String)
+            : null,
+        enabled: json['enabled'] as bool? ?? true,
+      );
+}
+
+/// 全局设置。
+class AppSettings {
+  const AppSettings({
+    this.processing = 'local',
+    this.downloadDir,
+    this.cacheDir,
+    this.maxConcurrency = 2,
+    this.retry = 3,
+    this.timeoutSeconds = 30,
+    this.archiveSource = 'auto',
+    this.archiveDltype = 'org',
+    this.directConcurrency = 2,
+    this.delayJitter = const [1.0, 4.0],
+    this.pdfCover = true,
+    this.jpegQuality = 95,
+    this.cjkFont,
+    this.userAgent,
+    this.globalProxy,
+  });
+
+  final String processing;
+  final String? downloadDir;
+  final String? cacheDir;
+  final int maxConcurrency;
+  final int retry;
+  final int timeoutSeconds;
+  final String archiveSource;
+  final String archiveDltype;
+  final int directConcurrency;
+  final List<double> delayJitter;
+
+  /// 是否生成封面页。
+  final bool pdfCover;
+
+  /// 非 JPEG 图片转 JPEG 的质量(1-100)。
+  final int jpegQuality;
+
+  /// 用户指定的 CJK 字体文件路径。
+  final String? cjkFont;
+  final String? userAgent;
+  final String? globalProxy;
+
+  Map<String, Object?> toJson() => {
+        'processing': processing,
+        'download_dir': downloadDir,
+        'cache_dir': cacheDir,
+        'max_concurrency': maxConcurrency,
+        'retry': retry,
+        'timeout_seconds': timeoutSeconds,
+        'archive': {'source': archiveSource, 'dltype': archiveDltype},
+        'direct': {
+          'image_concurrency': directConcurrency,
+          'delay_jitter_s': delayJitter,
+        },
+        'pdf': {
+          'cover': pdfCover,
+          'jpeg_quality': jpegQuality,
+          'cjk_font': cjkFont,
+        },
+        'http': {'user_agent': userAgent, 'proxy': globalProxy},
+      };
+
+  factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final archive = json['archive'] as Map<String, dynamic>? ?? const {};
+    final direct = json['direct'] as Map<String, dynamic>? ?? const {};
+    final pdf = json['pdf'] as Map<String, dynamic>? ?? const {};
+    final http = json['http'] as Map<String, dynamic>? ?? const {};
+    return AppSettings(
+      processing: json['processing'] as String? ?? 'local',
+      downloadDir: json['download_dir'] as String?,
+      cacheDir: json['cache_dir'] as String?,
+      maxConcurrency: json['max_concurrency'] as int? ?? 2,
+      retry: json['retry'] as int? ?? 3,
+      timeoutSeconds: json['timeout_seconds'] as int? ?? 30,
+      archiveSource: archive['source'] as String? ?? 'auto',
+      archiveDltype: archive['dltype'] as String? ?? 'org',
+      directConcurrency: direct['image_concurrency'] as int? ?? 2,
+      delayJitter: (direct['delay_jitter_s'] as List? ?? const [1.0, 4.0])
+          .map((e) => (e as num).toDouble())
+          .toList(growable: false),
+      pdfCover: pdf['cover'] as bool? ?? true,
+      jpegQuality: (pdf['jpeg_quality'] as num?)?.toInt() ?? 95,
+      cjkFont: pdf['cjk_font'] as String?,
+      userAgent: http['user_agent'] as String?,
+      globalProxy: http['proxy'] as String?,
+    );
+  }
+}
+
+/// 进度事件(阶段/当前/总数/消息)。
+class ProgressEvent {
+  const ProgressEvent(this.phase, this.done, this.total, this.message);
+
+  final String phase;
+  final int done;
+  final int total;
+  final String message;
+
+  @override
+  String toString() => '[$phase] $done/$total $message';
+}

@@ -1,0 +1,434 @@
+/// eh2pdf 命令行工具。
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:args/command_runner.dart';
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:path/path.dart' as p;
+import 'package:pdf/widgets.dart' as pw;
+
+Future<void> main(List<String> args) async {
+  final runner = CommandRunner<void>(
+    'eh2pdf',
+    'E-Hentai 图廊转 PDF 工具',
+  )
+    ..addCommand(ConvertCommand())
+    ..addCommand(AccountsCommand())
+    ..addCommand(KeysCommand())
+    ..addCommand(TagsCommand());
+  try {
+    await runner.run(args);
+  } on UsageException catch (e) {
+    stderr.writeln(e);
+    exit(64);
+  }
+}
+
+void _log(String msg) => stderr.writeln(msg);
+
+class ConvertCommand extends Command<void> {
+  @override
+  final name = 'convert';
+  @override
+  final description = '把图廊 URL 转换为 PDF(归档或直下图廊)';
+
+  ConvertCommand() {
+    argParser
+      ..addOption('out', abbr: 'o', help: '输出目录(默认当前目录)')
+      ..addOption('account', abbr: 'a', help: '使用的账号名(默认第一个启用的账号)')
+      ..addOption('concurrency',
+          abbr: 'c', defaultsTo: '2', help: '图片下载并发路数')
+      ..addOption('mode',
+          defaultsTo: 'auto',
+          allowed: ['auto', 'archive', 'direct'],
+          help: '下载模式(默认 auto:有 AAH 密钥则归档,否则直下)')
+      ..addOption('source',
+          defaultsTo: 'auto',
+          allowed: ['auto', 'official', 'aah'],
+          help: '归档来源;official 会消耗 GP,请谨慎')
+      ..addOption('dltype',
+          defaultsTo: 'org',
+          allowed: ['org', 'res'],
+          help: '官方归档类型(org=原图,res=1280px 重采样)')
+      ..addOption('quality', defaultsTo: '95', help: '非 JPEG 转码质量(1-100)')
+      ..addFlag('no-cover', help: '不生成封面页', negatable: false)
+      ..addFlag('cbz', help: '同时导出 CBZ', negatable: false)
+      ..addFlag('json', help: '以 JSON 输出结果', negatable: false);
+  }
+
+  @override
+  Future<void> run() async {
+    final rest = argResults!.rest;
+    if (rest.isEmpty) usageException('缺少 URL 参数:eh2pdf convert <url>');
+    final parsed = parseUrl(rest.first);
+    if (parsed == null) usageException('无法识别的 URL: ${rest.first}');
+
+    final config = Config.load();
+    final accountName = argResults!['account'] as String?;
+    final account = config.findAccount(accountName);
+    if (accountName != null && account == null) {
+      usageException('账号不存在或未启用: $accountName');
+    }
+
+    final session = EhSession(
+      account: account,
+      proxy: account?.proxy ?? config.settings.globalProxy,
+      userAgent: config.settings.userAgent ?? EhSession.defaultUserAgent,
+    );
+    final throttle = account?.throttleSeconds ?? 3.0;
+    final limiter = RateLimiter(
+      minInterval: Duration(milliseconds: (throttle * 1000).round()),
+    );
+    final client = EhClient(session: session, limiter: limiter);
+    final concurrency =
+        int.parse(argResults!['concurrency'] as String).clamp(1, 8);
+    final direct = DirectDownloader(client: client, concurrency: concurrency);
+    final pool =
+        config.aahKeys.isEmpty ? null : AahKeyPool(keys: config.aahKeys);
+    final manager = DownloadManager(
+      client: client,
+      direct: direct,
+      session: session,
+      limiter: limiter,
+      pool: pool,
+    );
+
+    _log('解析图廊 ${parsed.gid}(${parsed.site.host})...');
+    final meta = await client.metadata(parsed);
+    _log('标题: ${meta.title}');
+    _log('页数: ${meta.filecount ?? '未知'}  标签: ${meta.tags.length}');
+
+    final mode = DownloadMode.values
+        .firstWhere((m) => m.name == argResults!['mode']);
+    final source = argResults!['source'] as String;
+    final dltype = argResults!['dltype'] as String;
+
+    final result = await manager.download(
+      u: parsed,
+      meta: meta,
+      cacheRoot: config.cacheRootDir,
+      mode: mode,
+      source: source,
+      dltype: dltype,
+      onProgress: (done, total) {
+        if (done % 5 == 0 || done == total) _log('下载 $done/$total');
+      },
+    );
+    _log('下载完成: ${result.imagePaths.length} 张(通道: ${result.provenance})');
+
+    // 封面(可选):CJK 字体解析链 + 汉化标签库
+    pw.Page? coverPage;
+    final wantCover = !(argResults!['no-cover'] as bool) &&
+        config.settings.pdfCover;
+    if (wantCover) {
+      final font = await FontResolver(dataDir: Config.dataDirPath)
+          .resolve(configured: config.settings.cjkFont);
+      if (font == null) {
+        _log('(未找到 CJK 字体,跳过封面)');
+      } else {
+        TagDb? tagDb;
+        try {
+          tagDb = await TagDb.loadOrFetch(Config.dataDirPath);
+        } catch (_) {
+          tagDb = null;
+        }
+        coverPage = CoverBuilder.buildPage(meta: meta, font: font, tagDb: tagDb);
+        if (tagDb == null) _log('(标签汉化库不可用,封面标签显示原文)');
+      }
+    }
+
+    final quality = int.parse(argResults!['quality'] as String).clamp(1, 100);
+    final outDir = argResults!['out'] as String? ?? config.downloadDir;
+    final outFile = p.join(outDir, '${meta.gid}.pdf');
+    _log('组装 PDF(转码 isolate 池: ${IsolatePool().size} 线程)...');
+    await PdfBuilder.build(
+      imagePaths: result.imagePaths,
+      outPath: outFile,
+      coverPage: coverPage,
+      meta: meta,
+      quality: quality,
+      pool: IsolatePool(),
+    );
+    _log('完成: $outFile');
+
+    String? cbzFile;
+    if (argResults!['cbz'] as bool) {
+      cbzFile = p.join(outDir, '${meta.gid}.cbz');
+      await CbzExporter.export(
+          imagePaths: result.imagePaths, outPath: cbzFile, meta: meta);
+      _log('CBZ: $cbzFile');
+    }
+
+    if (argResults!['json'] as bool) {
+      stdout.writeln(jsonEncode({
+        'ok': true,
+        'gid': parsed.gid,
+        'title': meta.title,
+        'pages': result.imagePaths.length,
+        'provenance': result.provenance,
+        'file': outFile,
+        if (cbzFile != null) 'cbz': cbzFile,
+      }));
+    }
+  }
+}
+
+class AccountsCommand extends Command<void> {
+  @override
+  final name = 'accounts';
+  @override
+  final description = '列出已配置的 E-Hentai 账号(与网页端同源)';
+
+  AccountsCommand() {
+    argParser.addFlag('json', help: '以 JSON 输出', negatable: false);
+    addSubcommand(AccountsTestCommand());
+  }
+
+  @override
+  Future<void> run() async {
+    final config = Config.load();
+    if (config.accounts.isEmpty) {
+      stdout.writeln('(无账号) 在 ${Config.configDirPath}/config.json 中配置账号');
+      return;
+    }
+    if (argResults!['json'] as bool) {
+      stdout.writeln(jsonEncode({
+        'accounts': [
+          for (final a in config.accounts)
+            {
+              'name': a.name,
+              'enabled': a.enabled,
+              'throttle_seconds': a.throttleSeconds,
+              'exhentai_ok': a.exhentaiOk,
+            }
+        ]
+      }));
+      return;
+    }
+    for (final a in config.accounts) {
+      stdout.writeln(
+          '${a.enabled ? '[启用]' : '[禁用]'} ${a.name}  限速 ${a.throttleSeconds}s/请求'
+          '${a.exhentaiOk == null ? '' : '  EX权限=${a.exhentaiOk}'}');
+    }
+  }
+}
+
+class AccountsTestCommand extends Command<void> {
+  @override
+  final name = 'test';
+  @override
+  final description = '校验账号:登录态 + exhentai 权限探测';
+
+  @override
+  Future<void> run() async {
+    final config = Config.load();
+    final name = argResults!.rest.isEmpty ? null : argResults!.rest.first;
+    final account = config.findAccount(name);
+    if (account == null) {
+      usageException(name == null ? '没有可用的启用账号' : '账号不存在或未启用: $name');
+    }
+    stdout.writeln('校验账号 ${account.name} ...');
+    final result = await AccountChecker().check(account);
+    stdout.writeln('登录态: ${result.loggedIn ? '有效' : '无效'}'
+        '${result.username != null ? '(${result.username})' : ''}');
+    stdout.writeln('exhentai 权限: ${result.exhentaiOk ? '可用' : '不可用'}');
+    for (final n in result.notes) {
+      stdout.writeln('  · $n');
+    }
+    if (!result.loggedIn) exitCode = 1;
+  }
+}
+
+class KeysCommand extends Command<void> {
+  @override
+  final name = 'keys';
+  @override
+  final description = '管理 Archive at Home 第三方归档密钥(多密钥自动切换)';
+
+  KeysCommand() {
+    addSubcommand(KeysListCommand());
+    addSubcommand(KeysAddCommand());
+    addSubcommand(KeysRemoveCommand());
+    addSubcommand(KeysRefreshCommand());
+  }
+
+  @override
+  Future<void> run() async {
+    await KeysListCommand().run();
+  }
+}
+
+class KeysListCommand extends Command<void> {
+  @override
+  final name = 'list';
+  @override
+  final description = '列出密钥';
+
+  @override
+  Future<void> run() async {
+    final config = Config.load();
+    if (config.aahKeys.isEmpty) {
+      stdout.writeln('(无密钥) 用 `eh2pdf keys add --label 名称 --key sk-...` 添加;'
+          '密钥在 https://archive-at-home.org 用 Telegram 登录获取');
+      return;
+    }
+    for (final k in config.aahKeys) {
+      final masked = k.key.length <= 8 ? '***' : '${k.key.substring(0, 5)}...';
+      stdout.writeln(
+          '${k.enabled ? '[启用]' : '[禁用]'} ${k.label}  $masked'
+          '${k.balance != null ? '  余额=${k.balance}' : ''}');
+    }
+  }
+}
+
+class KeysAddCommand extends Command<void> {
+  @override
+  final name = 'add';
+  @override
+  final description = '添加密钥';
+
+  KeysAddCommand() {
+    argParser
+      ..addOption('label', help: '密钥名称')
+      ..addOption('key', help: 'API Key(sk-...)');
+  }
+
+  @override
+  Future<void> run() async {
+    final label = argResults!['label'] as String?;
+    final key = argResults!['key'] as String?;
+    if (label == null || label.isEmpty) usageException('需要 --label');
+    if (key == null || key.isEmpty) usageException('需要 --key');
+    final config = Config.load();
+    final updated = Config(
+      accounts: config.accounts,
+      aahKeys: [
+        ...config.aahKeys,
+        AahKey(
+          id: '${DateTime.now().millisecondsSinceEpoch}',
+          label: label,
+          key: key,
+        ),
+      ],
+      settings: config.settings,
+    );
+    await updated.save();
+    stdout.writeln('已添加密钥: $label');
+  }
+}
+
+class KeysRemoveCommand extends Command<void> {
+  @override
+  final name = 'remove';
+  @override
+  final description = '删除密钥(按名称或 id)';
+
+  @override
+  Future<void> run() async {
+    final target = argResults!.rest.isEmpty ? null : argResults!.rest.first;
+    if (target == null) usageException('需要密钥名称或 id');
+    final config = Config.load();
+    final updated = Config(
+      accounts: config.accounts,
+      aahKeys: config.aahKeys
+          .where((k) => k.label != target && k.id != target)
+          .toList(),
+      settings: config.settings,
+    );
+    await updated.save();
+    stdout.writeln('已删除: $target');
+  }
+}
+
+class KeysRefreshCommand extends Command<void> {
+  @override
+  final name = 'refresh';
+  @override
+  final description = '查询并保存全部密钥余额';
+
+  @override
+  Future<void> run() async {
+    final config = Config.load();
+    if (config.aahKeys.isEmpty) {
+      stdout.writeln('(无密钥)');
+      return;
+    }
+    final pool = AahKeyPool(keys: config.aahKeys);
+    final balances = await pool.refreshAll();
+    final updated = Config(
+      accounts: config.accounts,
+      aahKeys: [
+        for (final k in config.aahKeys)
+          AahKey(
+            id: k.id,
+            label: k.label,
+            key: k.key,
+            balance: balances[k.id],
+            enabled: k.enabled,
+          ),
+      ],
+      settings: config.settings,
+    );
+    await updated.save();
+    for (final e in balances.entries) {
+      stdout.writeln('${e.key}: 余额 ${e.value}');
+    }
+  }
+}
+
+class TagsCommand extends Command<void> {
+  @override
+  final name = 'tags';
+  @override
+  final description = 'EhTagTranslation 汉化库管理';
+
+  TagsCommand() {
+    addSubcommand(TagsUpdateCommand());
+    addSubcommand(TagsStatusCommand());
+  }
+
+  @override
+  Future<void> run() async {
+    await TagsStatusCommand().run();
+  }
+}
+
+class TagsUpdateCommand extends Command<void> {
+  @override
+  final name = 'update';
+  @override
+  final description = '下载最新汉化库(db.text.json.gz)';
+
+  @override
+  Future<void> run() async {
+    _log('下载 EhTagTranslation 数据库...');
+    final db = await TagDb.fetch(Config.dataDirPath);
+    stdout.writeln(
+        '已更新: 版本 ${db.version},命名空间 ${db.namespaceCount},标签 ${db.tagCount}');
+    stdout.writeln('缓存: ${Config.dataDirPath}/tagdb.json');
+  }
+}
+
+class TagsStatusCommand extends Command<void> {
+  @override
+  final name = 'status';
+  @override
+  final description = '查看本地汉化库状态';
+
+  @override
+  Future<void> run() async {
+    final db = await TagDb.loadOrNull(Config.dataDirPath);
+    if (db == null) {
+      stdout.writeln('未安装本地汉化库。运行 `eh2pdf tags update` 下载。');
+      return;
+    }
+    stdout.writeln(
+        '版本 ${db.version} · 命名空间 ${db.namespaceCount} · 标签 ${db.tagCount}');
+    stdout.writeln('示例: female:tanlines → '
+        '${translateTag('female:tanlines', db).display}');
+    stdout.writeln('示例: language:chinese → '
+        '${translateTag('language:chinese', db).display}');
+  }
+}

@@ -1,0 +1,17 @@
+name: eh2pdf_core
+description: eh2pdf 核心库:E-Hentai 图廊解析/下载/PDF 组装(与 UI 无关)。
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: ^3.6.0
+resolution: workspace
+dependencies:
+  archive: ^4.0.0
+  dio: ^5.7.0
+  html: ^0.15.4
+  image: ^4.2.0
+  path: ^1.9.0
+  pdf: ^3.11.0
+dev_dependencies:
+  lints: ^4.0.0
+  test: ^1.25.0

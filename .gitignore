@@ -1,0 +1,9 @@
+.dart_tool/
+build/
+.packages
+*.part
+.idea/
+.vscode/
+test_cookie.txt
+*.cookie
+e2e/

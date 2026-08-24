@@ -1,0 +1,135 @@
+/// CBZ 导出:把已下载的图片页打包成 CBZ(store 压缩,顺序保持),
+/// 并写入 ComicRack 标准的 ComicInfo.xml 元数据。
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:archive/archive.dart' as ar;
+import 'package:path/path.dart' as p;
+
+import '../models.dart';
+
+/// XML 文本转义。
+String escapeXml(String s) => s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+
+/// 常用 EH 语言标签 → ISO 639-1。
+String? _languageIso(Iterable<String> tags) {
+  const map = {
+    'chinese': 'zh', 'english': 'en', 'japanese': 'ja', 'korean': 'ko',
+    'french': 'fr', 'german': 'de', 'spanish': 'es', 'italian': 'it',
+    'russian': 'ru', 'portuguese': 'pt', 'polish': 'pl', 'dutch': 'nl',
+    'danish': 'da', 'finnish': 'fi', 'norwegian': 'no', 'swedish': 'sv',
+    'turkish': 'tr', 'indonesian': 'id', 'arabic': 'ar', 'czech': 'cs',
+    'greek': 'el', 'hebrew': 'he', 'romanian': 'ro', 'ukrainian': 'uk',
+    'thai': 'th', 'vietnamese': 'vi', 'hungarian': 'hu', 'malay': 'ms',
+    'hindi': 'hi', 'bengali': 'bn', 'urdu': 'ur', 'persian': 'fa',
+  };
+  for (final t in tags) {
+    if (t.startsWith('language:')) {
+      final iso = map[t.substring(9).trim()];
+      if (iso != null) return iso;
+    }
+  }
+  return null;
+}
+
+/// 生成 ComicInfo.xml 内容(ComicRack 标准)。
+String buildComicInfoXml({
+  required GalleryMeta meta,
+  required int pageCount,
+}) {
+  final artist = <String>[];
+  final group = <String>[];
+  for (final t in meta.tags) {
+    if (t.startsWith('artist:')) artist.add(t.substring(7).trim());
+    if (t.startsWith('group:')) group.add(t.substring(6).trim());
+  }
+  final category = meta.category ?? '';
+  final isWestern =
+      category.toLowerCase().contains('western') || category == 'Non-H';
+  final manga = isWestern ? 'No' : 'YesAndRightToLeft';
+
+  final posted = meta.posted;
+  final dt = (posted == null || posted <= 0)
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(posted * 1000, isUtc: true)
+          .toLocal();
+  final iso = _languageIso(meta.tags);
+
+  final b = StringBuffer()
+    ..writeln('<?xml version="1.0" encoding="utf-8"?>')
+    ..writeln(
+        '<ComicInfo xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">')
+    ..writeln('  <Title>${escapeXml(meta.title)}</Title>')
+    ..writeln('  <Series>${escapeXml(meta.title)}</Series>');
+  if (artist.isNotEmpty) {
+    b.writeln('  <Writer>${escapeXml(artist.join(', '))}</Writer>');
+  }
+  if (group.isNotEmpty) {
+    b.writeln('  <Publisher>${escapeXml(group.join(', '))}</Publisher>');
+  }
+  if (meta.uploader != null && meta.uploader!.isNotEmpty) {
+    b.writeln('  <Editor>${escapeXml(meta.uploader!)}</Editor>');
+  }
+  if (category.isNotEmpty) {
+    b.writeln('  <Genre>${escapeXml(category)}</Genre>');
+  }
+  if (dt != null) {
+    b.writeln('  <Year>${dt.year}</Year>');
+    b.writeln('  <Month>${dt.month}</Month>');
+    b.writeln('  <Day>${dt.day}</Day>');
+  }
+  if (meta.rating != null) {
+    b.writeln('  <CommunityRating>${meta.rating}</CommunityRating>');
+  }
+  if (iso != null) b.writeln('  <LanguageISO>$iso</LanguageISO>');
+  b
+    ..writeln('  <Manga>$manga</Manga>')
+    ..writeln('  <PageCount>$pageCount</PageCount>')
+    ..writeln('  <Web>${escapeXml(meta.galleryUrl)}</Web>')
+    ..writeln('  <Tags>${escapeXml(meta.tags.join(', '))}</Tags>')
+    ..writeln('</ComicInfo>');
+  return b.toString();
+}
+
+class CbzExporter {
+  const CbzExporter._();
+
+  /// [imagePaths] 按页序;输出 {outPath}(.cbz)。
+  ///
+  /// [meta] 提供时,在包内写入 ComicInfo.xml(ComicRack 标准元数据)。
+  static Future<File> export({
+    required List<String> imagePaths,
+    required String outPath,
+    GalleryMeta? meta,
+  }) async {
+    final archive = ar.Archive();
+
+    if (meta != null) {
+      final xml = utf8.encode(
+          buildComicInfoXml(meta: meta, pageCount: imagePaths.length));
+      final f = ar.ArchiveFile('ComicInfo.xml', xml.length, xml);
+      f.compression = ar.CompressionType.none;
+      archive.addFile(f);
+    }
+
+    for (final path in imagePaths) {
+      final bytes = await File(path).readAsBytes();
+      final f = ar.ArchiveFile(p.basename(path), bytes.length, bytes);
+      f.compression = ar.CompressionType.none; // 图片已压缩,store 即可
+      archive.addFile(f);
+    }
+
+    final data = ar.ZipEncoder().encode(archive);
+    final out = File(outPath);
+    await out.parent.create(recursive: true);
+    await out.writeAsBytes(data, flush: true);
+    return out;
+  }
+}

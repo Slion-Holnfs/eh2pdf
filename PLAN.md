@@ -1,0 +1,239 @@
+# eh2pdf v2 — 多端客户端工程规划(E-Hentai 图廊转 PDF)
+
+> 状态:v2 重写版(2026-08-24) · 相对 v1 的重大变更:编程语言、产品形态、并发模型。
+> 外部事实沿用 v1 调研并已再次核实,引用见文末。
+
+---
+
+## 0. 重写决策摘要(v1 → v2)
+
+| 维度 | v1(旧) | v2(新) | 变更理由 |
+|---|---|---|---|
+| 编程语言 | Python | **Dart**(Flutter 3.x / Dart 3) | 三端客户端需求;真多线程;生态可借鉴 |
+| 产品形态 | 网站 + CLI | **Windows / Linux / Android 三端原生应用** + Dart CLI + 可选 headless server(带 Web UI) | 原生客户端为主,原"网页"降级为可选服务器形态 |
+| 并发模型 | asyncio | **isolate 真多线程(CPU)+ async(IO)** | 显式多线程,无 GIL |
+| 前端 | 浏览器 Jinja2 | Flutter 原生 UI(一套代码三端) | 见下 |
+
+**为什么选 Dart/Flutter(备选已评估):**
+
+1. **一套代码三端**:`flutter build windows | linux | apk` 直接产出三端安装包,正好命中新需求;
+2. **生态直接可借鉴**:参考项目 [JHenTai](https://github.com/jiangtian616/JHenTai) 本身就是 Flutter 应用——EH 登录 cookie、画廊/图页解析、官方归档表单、AAH 集成全是现成 Dart 代码,它甚至维护了带断点续传(append 模式)的 dio fork,并已在用 drift(sqlite)与 executor(isolate)——我们的核心模块可大量借鉴,风险极低;
+3. **真多线程**:CPU 密集(图像解码/转码/EXIF/封面渲染/PDF 组装)用 isolate 池并行,IO 密集(下载)用 async 并发,没有 Python GIL 的约束;
+4. **打包分发成熟**:Windows(MSIX/exe/便携版)、Linux(AppImage/deb)、Android(apk/aab)均有成熟工具链。
+
+**被否掉的备选**:Kotlin Compose Multiplatform(PDF 生态弱、桌面分发杂);Rust + Tauri 2(三端可行但移动端是 WebView、PDF 轮子要自己造、工具链重);保留 Python(BeeWare/Kivy 移动端体验差)。将来若 CPU 性能成为瓶颈,可把核心下沉 Rust 经 flutter_rust_bridge 接入,**无需重写 UI**——这是预留升级口,不预先实现。
+
+**原需求保留情况**:网页功能 → 保留为可选 `eh2pdf_server`(shelf 服务 + 简单 Web UI,用于 NAS/远程场景,即原需求 9 的"服务器处理");命令行 → 保留为 Dart CLI;其余 8 条需求全部保留,见 §1。
+
+## 1. 需求 → 方案映射(v2)
+
+| # | 需求 | 落地方案 |
+|---|------|----------|
+| 1 | (原)Python | 已获授权改为 Dart;核心库纯 Dart,不依赖 Flutter |
+| 2 | 网页 + 命令行 | Dart CLI(`eh2pdf_cli`)+ 可选服务器(`eh2pdf_server`,shelf + Web UI);原生 app 为主 |
+| 3 | 多账号配置 | 账号管理页(三端通用 UI):cookie 粘贴、登录校验、EX 权限探测、每账号限速/代理 |
+| 4 | 自动识别 EH/EX | parser:主机名判定;EX 走 `exhentai.org/api.php` + 自动选有 EX 权限的账号 |
+| 5 | 混合页面方向 | PDF 每页尺寸 = 该图片宽高(横向图→横页);JPEG 经 `PdfImage.jpeg` 直嵌不重压缩 |
+| 6 | 归档 or 直下 | 任务选项 `archive \| direct`;默认归档(AAH 优先,风控小) |
+| 7 | 官方+第三方归档、多密钥自动切换 | 官方 `archiver.php`;AAH `/api/v1/parse`;密钥池余额快照 + 429 冷却 + 轮询 |
+| 8 | 封面:标题/链接/汉化标签 | pdf 包文本页渲染封面(真文本、可选中、自动换行;无需 Canvas/isolate 渲染),双字体方案:CJK 字体 + Helvetica 回退链 + 字符净化(CJK 回退字体通常不含拉丁字形,pw.Text 会静默丢弃不支持的字符,已修复并有回归测试);EhTagTranslation 汉化库本地 JSON 缓存 |
+| 9 | 本地/服务器处理(默认本地) | 默认本地处理(app 内);可选提交给 `eh2pdf_server`(局域网/NAS)执行,任务 API 相同 |
+| ★ | **多线程(新)** | 见 §3:下载池 / CPU 池 / PDF 构建 isolate / 数据库单写 |
+| ★ | **Windows/Linux/Android 客户端(新)** | 见 §6 平台矩阵 |
+
+## 2. 事实基线(沿用 v1 调研,摘要)
+
+- **官方 API**:`POST api.e-hentai.org/api.php` `{"method":"gdata","gidlist":[[gid,token]],"namespace":1}` → 全量元数据;**25 条目/请求、约 5 连发后停 5s**;图页链接用 `gtoken` 换 token;EX 站 API 端点为 `exhentai.org/api.php`;登录态 = `ipb_member_id` + `ipb_pass_hash` cookie(支持粘贴完整 Cookie 串)。
+- **官方归档**:`POST archiver.php?gid=&token=` 表单 `dltype=org|res`、`dlcheck="Download Original Archive"/"Download Resample Archive"`;20 GP/MiB(重建 ×3),免费配额/奖励账户可免;链接 1 周过期,最多 4 路流。
+- **AAH 第三方归档**:`Authorization: Bearer sk-…`;`POST /api/v1/parse {gallery_id,gallery_key,force}` → `{cached, gp_cost?, archive_url}`;7 天缓存命中免 GP;`GET /api/v1/me/balance`;余额不足返回 `rate limited`;`X-Client` 标记来源。
+- **汉化库**:`db.text.json.gz`(Release 资产,~1.3MB,直链 latest/download),13 命名空间含 `rows`;CC BY-NC-SA 3.0(个人非商业 OK,README 署名)。
+- **直下图廊**:画廊页 `?p={n}`(每页约 40 缩略图)→ 图页 `/s/{key}/{gid}-{n}` → `<img id="img">`(hath.network);风控严格须限速。
+- **Android 平台约束(新调研)**:Android 14+ 长任务须声明前台服务类型 `dataSync`;Android 15 起 dataSync 前台服务**每 24h 限 6 小时** → 超长任务必须分块 + 持久化续跑;导出文件用 SAF/`share_plus`(app 私有目录外人不可见)。
+- **Dart PDF 能力**:`pdf` 包(v3.13)提供 `PdfImage.jpeg`(JPEG 以 DCTDecode 直嵌、不重压缩);后备方案:自写最小 PDF writer(JPEG 页结构简单)。
+
+## 3. 多线程设计(核心新增)
+
+### 3.1 并发模型说明
+- **isolate = Dart 的真并行线程**(独立内存堆,消息传递通信,天然免锁);
+- **async/await = 单线程事件循环上的 IO 并发**(适合网络等待,不是 CPU 并行);
+- 原则:**CPU 密集进 isolate 池,IO 密集用 async 并发,共享可变状态集中到 coordinator**,UI 线程永不阻塞。
+
+### 3.2 线程拓扑
+
+```
+┌─ UI isolate(Flutter,每端各一)
+│    只做界面:任务列表/进度渲染/设置表单
+│    │ 命令(Stream)
+│    ▼
+┌─ Coordinator isolate(任务编排中枢)
+│    · 任务状态机(queued→parsing→downloading→building→packing→done|failed|cancelled)
+│    · 账号限速仲裁 + 账号分配(一个账号同一时刻只租给一个下载 isolate → 限速器无需跨线程锁)
+│    · 进度事件汇总 → 广播(UI/通知/CLI)
+│    · 密钥池状态(AAH 余额快照/冷却)
+│    ├──▶ Download Pool:N 个下载 isolate(N=min(可用账号数,可配上限))
+│    │       每个 isolate 内部 async 并发 M 路(默认 2~4),.part 断点续传
+│    ├──▶ CPU Pool:Isolate.run 任务池(池大小 = 物理核数 − 1)
+│    │       EXIF 校正 / WebP·PNG·GIF→JPEG / 封面渲染 / 缩略图
+│    ├──▶ PDF Builder isolate:流式逐页写(JPEG 直通,页面尺寸=图片宽高)
+│    └──▶ DB isolate:drift + SQLite(WAL 模式),全部读写经消息队列串行 → 单写防锁
+└─ (Android)前台服务承载 Coordinator,桌面端为进程内 isolate,CLI 直接复用 core
+```
+
+### 3.3 各环节的"多线程"落点(必要的地方才加)
+
+| 环节 | 并行方式 | 说明 |
+|---|---|---|
+| 逐图下载 | 下载池 + async 并发 | 瓶颈是网络与站点风控,受每账号限速约束,async 比堆线程更高效可控 |
+| 图像转码/EXIF | CPU 池 | 解码 JPEG/WebP 是纯 CPU 活,核数级并行;JPEG 直通时零 CPU 成本 |
+| PDF 组装 | 单构建 isolate | 逐页流式写,避免 UI/下载抖动;页面尺寸按图宽高 → 混合方向天然正确 |
+| 封面渲染 | CPU 池一次性任务 | Canvas 渲染 + 文字排版放后台线程 |
+| 标签库更新 | 后台 isolate | 下载 1.3MB JSON → 解析 → 写 drift,不阻塞主流程 |
+| 多任务并发 | 全局调度(默认 2,可配) | coordinator 排队 + 优先级,防风控、保证单任务速率 |
+| 数据库 | 单写 isolate | SQLite WAL + 消息队列串行写,重启恢复靠 jobs 表 |
+
+### 3.4 线程安全与协调要点
+- **账号与下载 isolate 绑定**:每账号的令牌桶限速器只被一个 isolate 持有,杜绝跨线程共享;coordinator 按"账号空闲/冷却"分配租约,账号被限速(429/封禁页)→ 回收租约、换号重试。
+- **取消与恢复**:取消令牌经消息广播到所有池;每张图 `.part` + 完成标记落盘,任务级持久化 → 进程/设备重启后 coordinator 扫描恢复,只补缺失页。
+- **Android 长任务**:前台服务(`foregroundServiceType="dataSync"`)+ 常驻进度通知;接近 Android 15 的 6h/24h 上限时自动"分块收尾",剩余部分下次续跑。
+
+## 4. 工程结构(Dart monorepo)
+
+```
+eh2pdf/
+├── pubspec.yaml                    # workspace(可选 melos 编排)
+├── packages/
+│   ├── eh2pdf_core/                # ★ 纯 Dart 核心库(不依赖 Flutter,CLI/server/app 共用)
+│   │   ├── lib/
+│   │   │   ├── config.dart         # 配置模型:账号/密钥/全局设置(JSON,权限 0600)
+│   │   │   ├── models.dart         # Gallery/ImageRef/Task/Account/AahKey/进度事件
+│   │   │   ├── parser.dart         # URL 识别:E-H/EX 画廊页、/s/ 图页、gid/token 提取
+│   │   │   ├── client/             # session.dart(cookie/代理/UA/重试)、limiter.dart(令牌桶)
+│   │   │   │                      # eh.dart(gdata/gtoken + 页面解析兜底)、account.dart(校验/EX探测)
+│   │   │   ├── download/           # direct.dart、official_archive.dart、aah.dart、
+│   │   │   │                      # keypool.dart(余额快照+冷却+轮询)、unpack.dart(zip校验)
+│   │   │   ├── tags/               # db.dart(db.text.json.gz→drift)、translate.dart
+│   │   │   ├── pdf/                # build.dart(流式逐页+PdfImage.jpeg直通)、cover.dart、
+│   │   │   │                      # fonts.dart(Noto Sans SC 子集)、meta.dart(pdf元数据)
+│   │   │   └── tasks/              # coordinator.dart、pools.dart(下载/CPU/PDF/DB isolate)
+│   │   └── test/                   # 单元 + PDF 尺寸断言 + fixture 回放
+│   ├── eh2pdf_cli/                 # Dart CLI:convert/accounts/keys/tags/serve/config
+│   └── eh2pdf_server/              # 可选:shelf 服务 + 简单 Web UI(远程/NAS 场景,需求9)
+├── app/                            # ★ Flutter 应用(android / linux / windows)
+│   ├── lib/
+│   │   ├── main.dart
+│   │   ├── ui/                     # 任务 / 账号 / 密钥 / 设置 / 图廊预览 页面
+│   │   ├── platform/               # 平台差异封装:前台服务/托盘/通知/分享/文件对话框
+│   │   └── workers/                # isolate 池启动与生命周期管理
+│   └── android/ · linux/ · windows/
+├── assets/fonts/                   # Noto Sans SC 子集(封面中文)
+└── .github/workflows/              # 三端 CI:build apk / AppImage / MSIX
+```
+
+## 5. 核心库模块设计(`eh2pdf_core`,与 v1 同思路按 Dart 重写)
+
+- **parser**:正则匹配 `/(g|s)/(\d+)/([0-9a-f]+)(?:-(\d+))?/`,主机判 EH/EX;`/s/` 链接先 `gtoken`。
+- **client**:每账号一个会话(注入 cookie/代理/UA)+ 令牌桶限速(默认 ≥3s/请求,可配);元数据 gdata 优先、画廊页 HTML 兜底;账号校验(登录有效、EX 权限 sad-panda 探测、免费配额查询)。
+- **download/direct**:画廊页枚举 → 图页 URL → 逐图限速下载(`cache/{gid}/{n:03d}.jpg`,`.part` 续传、随机抖动、指数退避);按 `filecount` 核对补缺。
+- **download/archive**:回退链 `AAH 密钥池 → 官方 archiver(有免费配额或用户确认)→ 直下`;AAH 用 `force=false` 吃 7 天缓存;密钥池:余额快照(TTL)+ `rate limited`/401 → 冷却切换 + UI 展示余额;zip 解包校验(文件数/命名重排/防炸弹)。
+- **tags**:下载 `db.text.json.gz` → 本地 JSON 缓存(整表载入内存 O(1) 查询);`"female:tanlines"` → `{ns:女性, tag:晒痕}`,未命中保留原文;断网不阻塞。**偏差**:数据集只读约 1.3MB,JSON 替代原计划 drift/SQLite,免原生依赖、三端一致。
+- **pdf/build**:逐页流式:JPEG 直通(`PdfImage.jpeg`,无损)、其它格式转 JPEG(CPU 池、EXIF 校正、动图取首帧);每页尺寸 = 图片宽高 → 混合方向自动正确;`downscale_max_edge` 可选;最后写 PDF 元数据(Title)。
+- **pdf/cover**:Flutter Canvas 在 CPU isolate 渲染封面 PNG(A4 @150dpi):标题自动换行/截断、画廊链接、元信息、按命名空间分组的多列标签区(`命名空间(汉化): 标签(汉化)`);字体解析链:内置 Noto Sans SC 子集 → 系统字体。
+- **tasks**:状态机 + 进度事件流(UI 订阅、CLI 进度条、系统通知三路复用);SQLite(drift)持久化 jobs;重启恢复;全局调度与优先级。
+
+## 6. 平台实现矩阵
+
+| 能力 | Windows | Linux | Android |
+|---|---|---|---|
+| 运行形态 | 桌面应用(可最小化到托盘、可选开机自启) | 同左 | 前台服务(dataSync)+ 常驻进度通知 |
+| 输出目录 | 用户下载/自选目录(文件对话框) | 同左 | app 私有目录 → 完成后 `share_plus` 导出/SAF 存到公共目录 |
+| 打包分发 | MSIX / 便携 exe | AppImage / deb | apk / aab |
+| 多线程 | isolate 全可用 | 同左 | 同左(FGS 承载 coordinator;注意 6h/24h 上限→分块续跑) |
+| 通知 | 系统通知(完成/失败) | 同左 | FGS 常驻通知 + 完成通知 |
+| 网络 | 直连/代理(每账号可配) | 同左 | 同左(Wi-Fi/蜂窝均可) |
+
+## 7. 主流程时序(标注执行线程)
+
+```
+1. UI/CLI 提交 URL ──▶ [coordinator] parser 识别 gid/token/site(E-H/EX)
+2. [coordinator 租借账号] gdata 元数据(失败回退页面解析)
+3. 下载策略:
+   ├─ archive+auto: [coordinator→下载 isolate] AAH parse(缓存免 GP)
+   │    失败/余额不足 → 密钥池切键 → 全挂 → 官方 archiver(免费配额确认)
+   │    → 再挂 → 降级直下
+   └─ direct: [下载池] 页枚举 → [下载池 async M 路] 逐图限速下载(.part 续传)
+4. [下载 isolate] zip 解包校验 / 数量核对补缺
+5. [CPU 池] 非 JPEG 转码 + EXIF 校正;[CPU 池] 封面渲染(汉化标签)
+6. [PDF isolate] 流式逐页组装(混合方向)+ 元数据
+7. [coordinator] 完成事件 → UI/通知/CLI;文件落盘或 Android 导出分享
+```
+
+## 8. 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| EH 风控封号/封 IP | 每账号令牌桶 + 随机抖动;多账号池轮换;代理;归档优先;失败指数退避 |
+| 官方归档耗 GP | auto 优先 AAH;官方仅在有免费配额或用户确认时;`res` 省量 |
+| 官方 API 年久失修 | gdata + 页面解析双路;fixture 锁行为 |
+| AAH 余额/限流 | 密钥池自动切换 + UI 余额展示 |
+| **Android 15 FGS 6h/24h 上限** | 任务分块 + 持久化续跑;长图廊自动分段 |
+| Android 导出限制 | 私有目录 + share_plus/SAF;文档说明 |
+| isolate 通信开销 | 大对象(图片字节)走 Transferable/文件路径传递,不经消息复制 |
+| SQLite 并发 | 单写 isolate + WAL;所有模块经队列访问 |
+| 三端差异维护 | `platform/` 接口封装;CI 三端同时构建防漂移 |
+| 封面中文乱码 | 内置字体子集 + 系统字体解析链 |
+| 超大图廊 | 流式逐页、不解码 JPEG 直通;可选降采样/res 归档 |
+| 标签库许可 | CC BY-NC-SA:个人非商业合规;README 署名 |
+| Dart `pdf` 直嵌行为不符预期 | 后备:自写最小 JPEG PDF writer(百行级),或 Rust `pdf-writer` FFI |
+
+## 9. 测试策略
+
+- **core 单元**(dart test):parser 矩阵;HTML fixture 解析;密钥池切换/冷却;标签翻译;限速器行为。
+- **PDF 断言**:每页宽高比 == 对应图片宽高比(直接验证混合方向需求);JPEG 直通字节不变。
+- **并发测试**:下载池租约/账号回收;取消广播;断点续传(中断后只补缺页)。
+- **集成**:录制真实 EH/AAH 响应 fixture 离线回放;2~3 页迷你图廊端到端(直下 + 归档双路径)。
+- **三端冒烟**:integration_test + CI 构建产物安装冒烟。
+
+## 10. 里程碑
+
+| 里程碑 | 内容 | 验收 |
+|---|---|---|
+| **M0 核心闭环** ✅ 完成 | Dart workspace 骨架;parser/EH 客户端/元数据;账号校验;直下图廊(断点续传);Content Warning 跳过;pdf/build;Dart CLI | 11 项单测 + analyze 全绿;真实图廊端到端验证通过(画廊 URL + /s/ 图页链接,含 exhentai 账号) |
+| **M1 多线程与归档** ✅ 完成 | isolate 池(转码多线程)+ 官方归档 + AAH 密钥池(余额快照/冷却/轮询)+ zip 解包 + 封面(纯文本页,CJK 字体解析链)+ 标签汉化(43939 条)+ CBZ 导出 | 24 项单测全绿;实测:封面 31 标签全汉化、WebP 转码后 PDF 20.8MB→5.2MB;待实网验证:AAH 密钥池与官方归档(需你的密钥/确认消耗 GP) |
+| **M2 三端应用** | Flutter UI(任务/账号/密钥/设置);Android 前台服务;托盘/通知;平台封装 | 三端安装包可用;Android 后台任务可续跑;完整流程走通 |
+| **M3 加固发布** | 断点续传/重启恢复;调度优先级;可选 server + Web UI;三端 CI;测试补齐 | 任务中断可恢复;CI 三端产物;关键路径测试覆盖 ≥80% |
+
+## 11. 依赖清单(草案)
+
+- **core**:`dio`(支持 append 续传的 fork 或自带实现)、`html`、`drift`+`sqlite3`、`pdf`、`image`(转码/EXIF)、`archive`(zip 解包)、`retry`、`logging`、`crypto`
+- **app**:Flutter SDK、`path_provider`、`share_plus`、`file_picker`、`flutter_local_notifications`、`permission_handler`(Android 通知)、`window_manager`(桌面托盘)、`sqlite3_flutter_libs`
+- **CLI**:`args`、`mason_logger` 或 `cli_completion`
+- **server(可选)**:`shelf`、`shelf_router`
+- **dev**:`test`、`mocktail`、`integration_test`、`very_good_analysis`(lint)
+
+## 12. 扩展功能建议(已与用户确认,2026-08-24)
+
+以下功能经确认纳入规划,按里程碑排布;均设计为**可选开关**,不侵入核心流程:
+
+| 功能 | 设计要点 | 里程碑 |
+|---|---|---|
+| 批量队列 | 输入框支持多 URL(每行一个);任务列表按队列展示;全局调度器排队执行 | M2 |
+| 收藏夹/搜索页解析 | 用账号 cookie 请求收藏夹页/搜索结果页,解析出图廊列表供勾选入队(复用画廊页解析器) | M2 |
+| 增量更新 | 按 gid 缓存上次转换的页清单(manifest),ongoing 图廊重转时只下载缺失页;输出选项:追加为新 PDF 或生成增量卷 | M3 |
+| 双格式导出 CBZ/ZIP | 下载阶段原图已落盘,导出 PDF 时按开关顺手打包 CBZ(零额外下载);动图保留原始 GIF/APNG 进 CBZ;写入 ComicRack 标准 ComicInfo.xml(Title/Writer/Genre/Tags/LanguageISO/Manga/PageCount 等) | M1 |
+| 转前预览 | 元数据解析完成后、开始下载前展示:封面缩略图、标题、页数、体积、标签(汉化)、预计 GP 消耗(官方归档时),用户确认后才进入下载 | M2 |
+| PDF 元数据 | pypdf 等价物:写入 Title/Author(上传者)/Subject(标签)/Keywords;阅读器可检索 | M1 |
+| 通知/托盘/开机自启 | 三端完成/失败系统通知;桌面端最小化到托盘(window_manager);开机自启为桌面端可选开关 | M2/M3 |
+| 统计面板 | 记录每次任务的下载量、归档来源、AAH 密钥消耗(parse gp_cost)、官方 GP 消耗;本地图表展示(fl_chart) | M3 |
+| 动图保留(CBZ) | PDF 路径:动图取首帧;CBZ 路径:保留原 GIF/APNG 原文件;清单中注明 | M1 |
+
+未采纳(按用户选择):PDF 书签/缩略图索引(8)、局域网遥控(9,可由 server 形态后续自然覆盖)、OCR 文字层(12)。
+
+## 13. 参考链接
+
+- EH 官方 API:<https://ehwiki.org/wiki/API> · 归档系统:<https://ehwiki.org/wiki/Archives>
+- JHenTai(Flutter 参考实现):<https://github.com/jiangtian616/JHenTai>
+- Archive at Home API:<https://archive-at-home.org/api/>
+- EhTagTranslation Database:<https://github.com/EhTagTranslation/Database>
+- Dart pdf 包(PdfImage.jpeg 直嵌):<https://pub.dev/documentation/pdf/latest/pdf/PdfImage/PdfImage.jpeg.html>
+- Android 前台服务类型(dataSync 限制):<https://developer.android.com/develop/background-work/services/fgs/service-types>
+- Stirling-PDF(可选后处理参考):<https://github.com/Stirling-Tools/stirling-pdf>

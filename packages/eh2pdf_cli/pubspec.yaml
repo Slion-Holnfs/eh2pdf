@@ -1,0 +1,16 @@
+name: eh2pdf_cli
+description: eh2pdf 命令行工具。
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: ^3.6.0
+resolution: workspace
+executables:
+  eh2pdf: eh2pdf
+dependencies:
+  args: ^2.5.0
+  pdf: ^3.11.0
+  eh2pdf_core:
+    path: ../eh2pdf_core
+dev_dependencies:
+  lints: ^4.0.0

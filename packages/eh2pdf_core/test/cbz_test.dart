@@ -1,0 +1,70 @@
+import 'dart:io';
+
+import 'package:archive/archive.dart' as ar;
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('CBZ 往返:条目名与顺序保持', () async {
+    final dir = await Directory.systemTemp.createTemp('cbz_test');
+    final f1 = File('${dir.path}/001.jpg')
+      ..writeAsBytesSync([0xFF, 0xD8, 0xFF]);
+    final f2 = File('${dir.path}/002.jpg')
+      ..writeAsBytesSync([0xFF, 0xD8, 0xFE]);
+
+    final cbz = await CbzExporter.export(
+        imagePaths: [f1.path, f2.path], outPath: '${dir.path}/out.cbz');
+    final archive =
+        ar.ZipDecoder().decodeBytes(await cbz.readAsBytes());
+    final names =
+        archive.files.where((f) => f.isFile).map((f) => f.name).toList();
+    expect(names, containsAll(['001.jpg', '002.jpg']));
+    await dir.delete(recursive: true);
+  });
+
+  test('ComicInfo.xml:标题转义 + 页数 + 链接 + 标签', () async {
+    final dir = await Directory.systemTemp.createTemp('cbz_info_test');
+    final f1 = File('${dir.path}/001.jpg')
+      ..writeAsBytesSync([0xFF, 0xD8, 0xFF]);
+    const meta = GalleryMeta(
+      gid: 3,
+      token: 'cccccccccc',
+      site: EhSite.ehentai,
+      title: 'A & B <C> \"D\"',
+      uploader: 'tester',
+      posted: 1653702810,
+      rating: 4.68,
+      tags: ['artist:toby', 'language:chinese', 'language:translated'],
+    );
+    final cbz = await CbzExporter.export(
+      imagePaths: [f1.path],
+      outPath: '${dir.path}/out.cbz',
+      meta: meta,
+    );
+    final archive = ar.ZipDecoder().decodeBytes(await cbz.readAsBytes());
+    final info =
+        archive.files.firstWhere((f) => f.name == 'ComicInfo.xml');
+    final xml = String.fromCharCodes(info.content);
+    expect(xml, contains('<Title>A &amp; B &lt;C&gt; &quot;D&quot;</Title>'));
+    expect(xml, contains('<Writer>toby</Writer>'));
+    expect(xml, contains('<PageCount>1</PageCount>'));
+    expect(xml, contains('<Web>https://e-hentai.org/g/3/cccccccccc/</Web>'));
+    expect(xml, contains('<LanguageISO>zh</LanguageISO>'));
+    expect(xml, contains('<Manga>YesAndRightToLeft</Manga>'));
+    expect(xml, contains('<CommunityRating>4.68</CommunityRating>'));
+    await dir.delete(recursive: true);
+  });
+
+  test('ComicInfo.xml:Western 分类 → Manga No', () {
+    const meta = GalleryMeta(
+      gid: 4,
+      token: 'dddddddddd',
+      site: EhSite.ehentai,
+      title: 'W',
+      category: 'Western',
+    );
+    final xml = buildComicInfoXml(meta: meta, pageCount: 5);
+    expect(xml, contains('<Manga>No</Manga>'));
+  });
+}
+

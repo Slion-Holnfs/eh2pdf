@@ -1,0 +1,68 @@
+/// URL 识别:E-H/EX 画廊页(/g/)与图页(/s/)链接。
+library;
+
+import 'models.dart';
+
+/// 解析结果。
+class ParsedUrl {
+  const ParsedUrl({
+    required this.site,
+    required this.gid,
+    required this.token,
+    this.pageNum,
+    this.isImagePage = false,
+  });
+
+  final EhSite site;
+  final int gid;
+
+  /// 画廊 token;对图页链接而言是"图页 token"(需经 gtoken 换画廊 token)。
+  final String token;
+  final int? pageNum;
+
+  /// 是否为 /s/ 图页链接(不含画廊 token)。
+  final bool isImagePage;
+
+  @override
+  String toString() =>
+      'ParsedUrl(site: $site, gid: $gid, token: $token, pageNum: $pageNum, isImagePage: $isImagePage)';
+}
+
+/// 画廊页:/g/{gid}/{gallery_token}/
+final RegExp _galleryRe = RegExp(
+  r'^https?://(?:www\.)?(e-hentai|exhentai)\.org/g/(\d+)/([0-9a-f]{10})',
+  caseSensitive: false,
+);
+
+/// 图页:/s/{page_token}/{gid}-{n}
+final RegExp _pageRe = RegExp(
+  r'^https?://(?:www\.)?(e-hentai|exhentai)\.org/s/([0-9a-f]{10})/(\d+)(?:-(\d+))?',
+  caseSensitive: false,
+);
+
+/// 解析用户输入;无法识别时返回 null。
+ParsedUrl? parseUrl(String input) {
+  final text = input.trim();
+
+  final g = _galleryRe.firstMatch(text);
+  if (g != null) {
+    return ParsedUrl(
+      site: g.group(1) == 'exhentai' ? EhSite.exhentai : EhSite.ehentai,
+      gid: int.parse(g.group(2)!),
+      token: g.group(3)!,
+    );
+  }
+
+  final s = _pageRe.firstMatch(text);
+  if (s != null) {
+    return ParsedUrl(
+      site: s.group(1) == 'exhentai' ? EhSite.exhentai : EhSite.ehentai,
+      gid: int.parse(s.group(3)!),
+      token: s.group(2)!,
+      pageNum: s.group(4) != null ? int.parse(s.group(4)!) : null,
+      isImagePage: true,
+    );
+  }
+
+  return null;
+}

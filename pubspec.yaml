@@ -1,0 +1,7 @@
+name: eh2pdf_workspace
+publish_to: none
+environment:
+  sdk: ^3.6.0
+workspace:
+  - packages/eh2pdf_core
+  - packages/eh2pdf_cli

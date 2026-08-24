@@ -398,6 +398,33 @@ eh2pdf/
 解析/TagDb 时间戳等),app 4 项测试全绿,analyze 零问题;Linux/Android 构建
 与产物冒烟见发布说明。
 
+## 12.11 M2.8 搜索 tag 联想 / 列表标签 / My Tags 高亮(2026-08-25,4 项)
+
+均按 JHenTai 方案审计(AUDIT_JHENTAI.md §19):
+
+- **搜索 tag 联想(支持中文)**:`TagDb.searchTags`(移植 tag_translation_service.searchTags
+  语义,裁剪为末 token):操作符 -/~、`ns:key`、引号与 `$` 后缀解析;命名空间缩写直通,
+  官方 rows 中文译名 + JHenTai `EHNamespace.chineseDesc` 别名表(作者/画师/艺术家→artist 等)
+  反查;键/汉化名按 前缀键<前缀汉化<包含键<包含汉化 打分,limit 50;
+  点选按 JHenTai 同款格式插入 `ns:"key$" `(EH 精确匹配)。UI 300ms 防抖
+  (waitAndSearchTags 同款)+ 联想面板(命名空间中文名·键 + 汉化名)。
+  实测本地 43,943 标签库:画师:/作者:/小樱/-female:big 均正确联想。
+- **收藏夹/搜索结果显示封面和 Tag**:`parseGalleryEntries` 提取条目容器内 `.gt`
+  (title=ns:key,移植 _parseCompactGalleryTags)+ 深链选择器兜底
+  (_parseExtendedGalleryTags);`GalleryEntry.tags/tagStyles` JSON 化;
+  BrowseSheet 列表项显示封面(上轮)+ 前 6 个标签 chip(汉化 + 高亮),超出 +N。
+- **My Tags 高亮**:EH 对「我的标签」注入内联样式(列表页 `.gt` style、
+  画廊页 `#taglist` 的 `td_` div);移植 JHenTai 的 `color:#...` /
+  `background:radial-gradient(#…,#…)` 正则 + 锚点 class tup/tdn 投票 →
+  `GalleryTagStyle{color,background,vote}`;coordinator 在元数据阶段顺带
+  解析画廊页样式注入 preview → PreviewSheet chip 按颜色/背景/▲▼ 高亮。
+- **添加账号/添加密钥对话框固定大小**:内容 SizedBox 宽 400(镜像 JHenTai
+  UIConfig 固定尺寸对话框),输入文本长短不再影响对话框尺寸。
+
+验证:core 105 项测试全绿(新增 searchTags×8/列表标签样式/extractTagStyles/
+GalleryEntry JSON 等 11 项),app 4 项全绿,analyze 零问题;
+Linux/Android/AppImage 构建与产物见发布说明。
+
 ## 13. 参考链接
 
 - EH 官方 API:<https://ehwiki.org/wiki/API> · 归档系统:<https://ehwiki.org/wiki/Archives>

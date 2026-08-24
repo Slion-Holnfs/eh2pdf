@@ -50,4 +50,69 @@ void main() {
     expect(entries.single.title, 'Thumb Layout Title');
     expect(entries.single.gid, 333333);
   });
+
+  test('列表标签解析:title=ns:key + My Tags 内联样式(JHenTai 对齐)', () {
+    const fixture = '''
+<html><body>
+<table class="itg gltc"><tr class="gtr0">
+  <td class="gl1c"><div class="cn">Doujinshi</div></td>
+  <td class="gl2c"><div class="glink"><a href="https://e-hentai.org/g/444444/aaaaaaaaaa/">T</a></div>
+    <div class="gt" title="language:english"><a href="/tag/language:english">english</a></div>
+    <div class="gt" title="artist:someone" style="color:#ffffff;background:radial-gradient(#4a148c,#2b0a4a)"><a href="/tag/artist:someone">someone</a></div>
+    <div class="gt" title="male:yaoi"><a href="/tag/male:yaoi">yaoi</a></div>
+  </td>
+</tr></table>
+</body></html>
+''';
+    final entries =
+        client.parseGalleryEntries(fixture, EhSite.ehentai);
+    final e = entries.single;
+    expect(e.gid, 444444);
+    expect(e.tags,
+        ['language:english', 'artist:someone', 'male:yaoi']);
+    expect(e.tagStyles['artist:someone']?.color, '#ffffff');
+    expect(e.tagStyles['artist:someone']?.background, '#2b0a4a');
+    // 无内联样式的普通标签不进 tagStyles
+    expect(e.tagStyles.containsKey('language:english'), isFalse);
+  });
+
+  test('GalleryEntry JSON round-trip 保留 tags/tagStyles', () {
+    const e = GalleryEntry(
+      gid: 1,
+      token: 'aaaaaaaaaa',
+      site: EhSite.ehentai,
+      title: 'T',
+      tags: ['artist:someone'],
+      tagStyles: {
+        'artist:someone': GalleryTagStyle(
+            color: '#ffffff', background: '#2b0a4a', vote: 'up'),
+      },
+    );
+    final r = GalleryEntry.fromJson(
+        e.toJson().cast<String, dynamic>());
+    expect(r.tags, ['artist:someone']);
+    expect(r.tagStyles['artist:someone']?.background, '#2b0a4a');
+    expect(r.tagStyles['artist:someone']?.vote, 'up');
+  });
+
+  test('extractTagStyles:画廊页 #taglist(My Tags 高亮/投票)', () {
+    const fixture = '''
+<html><body>
+<table id="taglist"><tbody><tr>
+  <td class="tc">artist:</td>
+  <td><div id="td_artist:someone" class="gt" style="color:#ffffff;background:radial-gradient(#4a148c,#2b0a4a)"><a class="tup" href="/tag/artist:someone">someone</a></div>
+      <div id="td_artist:another" class="gt"><a href="/tag/artist:another">another</a></div>
+      <div id="td_language:english" class="gt"><a class="tdn" href="/tag/language:english">english</a></div>
+  </td>
+</tr></tbody></table>
+</body></html>
+''';
+    final styles = EhClient.extractTagStyles(fixture);
+    expect(styles['artist:someone']?.color, '#ffffff');
+    expect(styles['artist:someone']?.background, '#2b0a4a');
+    expect(styles['artist:someone']?.vote, 'up');
+    expect(styles['language:english']?.vote, 'down');
+    // 普通标签无样式/无投票 → 不收录
+    expect(styles.containsKey('artist:another'), isFalse);
+  });
 }

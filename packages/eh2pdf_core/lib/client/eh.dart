@@ -583,7 +583,9 @@ class EhClient {
   /// 解析列表页(收藏夹/搜索结果)中的图廊条目。
   ///
   /// 兼容 gld(缩略图)/itg 表格两种布局:向上找条目容器(.gtr/.gl*),
-  /// 提取标题(.glink/.glt)、分类(.cn/.cs)、页数(.gpc)、缩略图(data-src)。
+  /// 提取标题(.glink/.glt)、分类(.cn/.cs)、页数(.gpc)、缩略图(data-src)、
+  /// 标签(.gt,含 My Tags 内联样式,移植自 JHenTai
+  /// _parseCompactGalleryTags/_parseExtendedGalleryTags)。
   List<GalleryEntry> parseGalleryEntries(String html, EhSite site) {
     final doc = html_parser.parse(html);
     final re = RegExp('https?://[^"\']+/g/(\\d+)/([0-9a-f]{10})');
@@ -601,6 +603,8 @@ class EhClient {
       String? category;
       int? pages;
       String? thumbUrl;
+      final tags = <String>[];
+      final tagStyles = <String, GalleryTagStyle>{};
       if (container != null) {
         title = container.querySelector('.glink')?.text.trim() ??
             container.querySelector('.glt')?.text.trim() ??
@@ -617,6 +621,24 @@ class EhClient {
             gpc?.replaceAll(RegExp(r'[^0-9]'), '') ?? '');
         final img = container.querySelector('img');
         thumbUrl = img?.attributes['data-src'] ?? img?.attributes['src'];
+        // 标签:紧凑布局 .gt(title=ns:key + style);扩展布局深链选择器
+        // (JHenTai _parseExtendedGalleryTags 同款路径)
+        var tagDivs = container.querySelectorAll('.gt');
+        if (tagDivs.isEmpty) {
+          tagDivs = container.querySelectorAll(
+              '.gl2e > div > a > div > div:nth-child(1) > table > tbody > tr > td > div');
+        }
+        for (final div in tagDivs) {
+          final pair = div.attributes['title'] ?? '';
+          if (pair.isEmpty) continue;
+          final tag = _tagFromPair(pair);
+          if (tag == null || tags.contains(tag)) continue;
+          tags.add(tag);
+          final st = _tagStyleFrom(div);
+          if (st.color != null || st.background != null || st.vote != null) {
+            tagStyles[tag] = st;
+          }
+        }
       }
       out.add(GalleryEntry(
         gid: gid,
@@ -626,7 +648,67 @@ class EhClient {
         category: category,
         pages: pages,
         thumbUrl: thumbUrl,
+        tags: tags,
+        tagStyles: tagStyles,
       ));
+    }
+    return out;
+  }
+
+  /// `ns:key` 或裸 key → 规范 'ns:key'(无命名空间按 JHenTai 归入 temp)。
+  static String? _tagFromPair(String pair) {
+    final idx = pair.indexOf(':');
+    if (idx < 0) return pair.isEmpty ? null : 'temp:$pair';
+    final ns = pair.substring(0, idx);
+    final key = pair.substring(idx + 1);
+    if (ns.isEmpty || key.isEmpty) return null;
+    return '$ns:$key';
+  }
+
+  /// 标签 div 的内联样式 → GalleryTagStyle(移植自 JHenTai
+  /// `color:#(.*?);` 与 `background:radial-gradient(#.*,#(.*))` 正则
+  /// + 锚点 class tup/tdn 投票状态)。
+  static GalleryTagStyle _tagStyleFrom(dom.Element div) {
+    final style = div.attributes['style'] ?? '';
+    final color =
+        RegExp(r'color:\s*#([0-9a-fA-F]{3,8})').firstMatch(style)?.group(1);
+    final bg = RegExp(r'radial-gradient\(\s*#[0-9a-fA-F]{3,8}\s*,\s*#([0-9a-fA-F]{3,8})')
+        .firstMatch(style)
+        ?.group(1);
+    final aClass = div.querySelector('a')?.attributes['class'] ?? '';
+    String? vote;
+    if (aClass == 'tup') {
+      vote = 'up';
+    } else if (aClass == 'tdn') {
+      vote = 'down';
+    }
+    return GalleryTagStyle(
+      color: color != null ? '#$color' : null,
+      background: bg != null ? '#$bg' : null,
+      vote: vote,
+    );
+  }
+
+  /// 画廊页标签样式(My Tags 高亮):解析 #taglist 表格
+  /// (移植自 JHenTai _detailPageDocument2Tags 的 id/class 解析,
+  /// 叠加列表页同款 style 正则提取颜色;选择器放宽为任意 td 下的
+  /// td_ div,兼容新旧版 taglist 布局)。
+  /// 返回 'ns:key' → GalleryTagStyle。
+  static Map<String, GalleryTagStyle> extractTagStyles(String html) {
+    final doc = html_parser.parse(html);
+    final out = <String, GalleryTagStyle>{};
+    for (final div in doc.querySelectorAll('#taglist div[id^="td_"]')) {
+      final id = div.attributes['id'] ?? '';
+      if (id.isEmpty || !id.startsWith('td_')) continue;
+      final body = id.substring(3); // artist:xxx
+      final idx = body.indexOf(':');
+      final ns = idx < 0 ? 'temp' : body.substring(0, idx);
+      final key = (idx < 0 ? body : body.substring(idx + 1)).replaceAll('_', ' ');
+      final st = _tagStyleFrom(div);
+      if (st.color == null && st.background == null && st.vote == null) {
+        continue;
+      }
+      out['$ns:$key'] = st;
     }
     return out;
   }

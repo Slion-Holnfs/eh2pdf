@@ -143,4 +143,181 @@ class TagDb {
     };
     await File(_dbPath(dataDir)).writeAsString(jsonEncode(json), flush: true);
   }
+
+  // ------------------------------------------------------------ 搜索联想
+
+  /// 标签联想候选(移植自 JHenTai TagAutoCompletionMatch,裁剪)。
+  /// [matchStart]/[matchEnd] 为待替换 token 在输入串中的区间。
+  List<TagAutocomplete> searchTags(String input, {int limit = 50}) {
+    final token = _lastToken(input);
+    if (token == null || token.key.isEmpty) return const [];
+    final nsKey = token.ns == null ? null : _resolveNamespace(token.ns!);
+    // 键名未知的 namespace(拼写错误等)→ 不联想
+    if (token.ns != null && nsKey == null) return const [];
+
+    final part = token.key.toLowerCase();
+    final nsZhReverse = <String, String>{};
+    for (final e in namespaces.entries) {
+      if (e.key != 'rows' && e.value != e.key) nsZhReverse[e.value] = e.key;
+    }
+
+    final matches = <TagAutocomplete>[];
+    for (final e in tags.entries) {
+      // e.key = 'ns:tag'
+      final sep = e.key.indexOf(':');
+      if (sep <= 0) continue;
+      final ns = e.key.substring(0, sep);
+      if (nsKey != null && ns != nsKey) continue;
+      final key = e.key.substring(sep + 1);
+      final zh = e.value;
+      final lowerKey = key.toLowerCase();
+      final lowerZh = zh.toLowerCase();
+      int score;
+      if (lowerKey.startsWith(part)) {
+        score = 0;
+      } else if (lowerZh.startsWith(part)) {
+        score = 1;
+      } else if (lowerKey.contains(part)) {
+        score = 2;
+      } else if (lowerZh.contains(part)) {
+        score = 3;
+      } else {
+        continue;
+      }
+      matches.add(TagAutocomplete(
+        namespace: ns,
+        key: key,
+        nsZh: namespaces[ns] ?? ns,
+        zh: zh,
+        operator: token.operator,
+        matchStart: token.start,
+        matchEnd: token.end,
+        score: score,
+      ));
+    }
+    matches.sort((a, b) {
+      final byScore = a.score.compareTo(b.score);
+      if (byScore != 0) return byScore;
+      final byLen = a.key.length.compareTo(b.key.length);
+      if (byLen != 0) return byLen;
+      return a.key.compareTo(b.key);
+    });
+    return matches.take(limit).toList(growable: false);
+  }
+
+  /// 解析末 token(操作符/命名空间/键),与 JHenTai 的
+  /// `[-~]?(\S+?):"([^"]+)"?|[-~]?(\S+?)` 语义对齐(只取最后一个);
+  /// 兼容插入后再编辑的 `ns:"key$"` 形式。
+  ({int start, int end, String? operator, String? ns, String key})? _lastToken(
+      String input) {
+    final m = RegExp(r'\S+').allMatches(input).toList();
+    if (m.isEmpty) return null;
+    final last = m.last;
+    var text = input.substring(last.start, last.end);
+    String? op;
+    if (text.startsWith('-') || text.startsWith('~')) {
+      op = text[0];
+      text = text.substring(1);
+    }
+    if (text.startsWith('"')) text = text.substring(1);
+    if (text.endsWith('"')) text = text.substring(0, text.length - 1);
+
+    String strip(String s) {
+      var v = s;
+      if (v.startsWith('"')) v = v.substring(1);
+      if (v.endsWith(r'$')) v = v.substring(0, v.length - 1);
+      if (v.endsWith('"')) v = v.substring(0, v.length - 1);
+      return v;
+    }
+
+    final idx = text.indexOf(':');
+    if (idx > 0) {
+      return (
+        start: last.start,
+        end: last.end,
+        operator: op,
+        ns: text.substring(0, idx),
+        key: strip(text.substring(idx + 1)),
+      );
+    }
+    return (
+      start: last.start,
+      end: last.end,
+      operator: op,
+      ns: null,
+      key: strip(text),
+    );
+  }
+
+  /// 命名空间中文别名(移植自 JHenTai EHNamespace.chineseDesc,
+  /// 补充社区常用叫法):联想时中文命名空间输入可反查缩写。
+  static const Map<String, List<String>> namespaceAliases = {
+    'language': ['语言'],
+    'artist': ['作者', '画师', '艺术家'],
+    'character': ['角色'],
+    'female': ['女性'],
+    'male': ['男性'],
+    'parody': ['原作', '作品'],
+    'group': ['团队', '社团'],
+    'mixed': ['混合'],
+    'cosplayer': ['角色扮演者'],
+    'reclass': ['重新分类'],
+    'temp': ['临时'],
+    'other': ['其他'],
+    'location': ['地点'],
+  };
+
+  /// namespace 解析:EH 缩写直通;中文名(官方 rows 译名,如「艺术家」,
+  /// 或 JHenTai 别名「作者/画师」等)反查缩写
+  /// (镜像 JHenTai EHNamespace.findNameSpaceFromDescOrAbbr)。
+  String? _resolveNamespace(String input) {
+    if (namespaces.containsKey(input)) return input;
+    for (final e in namespaces.entries) {
+      if (e.key != 'rows' && e.value == input) return e.key;
+    }
+    for (final e in namespaceAliases.entries) {
+      if (e.value.contains(input)) return e.key;
+    }
+    return null;
+  }
+}
+
+/// 标签联想候选。
+class TagAutocomplete {
+  const TagAutocomplete({
+    required this.namespace,
+    required this.key,
+    required this.nsZh,
+    required this.zh,
+    this.operator,
+    required this.matchStart,
+    required this.matchEnd,
+    this.score = 0,
+  });
+
+  /// EH 命名空间缩写(artist/character/...)。
+  final String namespace;
+
+  /// 标签键。
+  final String key;
+
+  /// 命名空间中文名。
+  final String nsZh;
+
+  /// 标签中文名(未收录时等于 key)。
+  final String zh;
+
+  /// 输入中的前置操作符(- 排除 / ~ 弱匹配)。
+  final String? operator;
+
+  /// 待替换 token 区间。
+  final int matchStart;
+  final int matchEnd;
+
+  /// 匹配得分(0 前缀键 < 1 前缀汉化 < 2 包含键 < 3 包含汉化)。
+  final int score;
+
+  /// 插入搜索框的完整文本(镜像 JHenTai:`ns:"key$"`,精确匹配语法)。
+  String get insert =>
+      '${operator ?? ''}$namespace:"$key\$" ';
 }

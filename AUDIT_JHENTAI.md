@@ -248,6 +248,35 @@ A = `/tmp/jhentai-app`(Flutter + GetX);B = `/home/rumia/Code/Code/Python/eh2pdf`
 
 ---
 
+## 19. 搜索 tag 联想 / 列表标签 / My Tags 高亮(2025 第二轮)
+
+**JHenTai 关键实现**
+- 联想:`search_page_logic_mixin.waitAndSearchTags`(300ms 防抖)+ `tag_translation_service.searchTags`
+  (token 化正则 `[-~]?(\S+?):"([^"]+)"?|[-~]?"([^"]+)"?|...`,按命名空间/键/汉化名打分,limit 100);
+  点选插入 `ns:"key$" `(EH 精确匹配语法);中文命名空间经 `EHNamespace.findNameSpaceFromDescOrAbbr`
+  反查(`chineseDesc`:作者/角色/原作/团队/…)。
+- 列表标签:`_parseCompactGalleryTags`(`.gt` div,`title=ns:key`)与 `_parseExtendedGalleryTags`
+  (`.gl2e > …` 深链选择器),从内联 style 提取 `color:#...` 与 `background:radial-gradient(#…,#…)`。
+- 画廊页标签:`_detailPageDocument2Tags`(`#taglist` 的 `td_` div:namespace/key、
+  class gt/gtl/gtw 置信度、锚点 class tup/tdn 投票状态)。
+- 固定尺寸对话框:`eh_app_password_setting_dialog` 等用 UIConfig 固定 SizedBox 尺寸。
+
+**我们实现(已对齐)**
+- `tags/db.dart` `TagDb.searchTags`:末 token 解析(操作符/引号/`ns:key`/`$` 后缀),
+  命名空间缩写直通 + 官方 rows 中文反查 + JHenTai `chineseDesc` 别名表(作者/画师/艺术家→artist…),
+  键/汉化名前缀、包含四级打分,limit 50;`TagAutocomplete.insert` = `ns:"key$" `。
+- `browse_sheet.dart`:搜索框 300ms 防抖联想面板(命名空间中文名·键 + 汉化名),点选按 token 区间
+  替换插入;列表项显示封面 + 前 6 个标签 chip(汉化 + My Tags 颜色/▲▼投票),超出显示 +N。
+- `eh.dart`:`parseGalleryEntries` 从条目容器提取 `.gt`(title=ns:key)标签与内联样式
+  (JHenTai 同款正则),深链选择器兜底;`extractTagStyles` 解析画廊页 `#taglist` 的 `td_` div
+  (颜色/背景/投票)→ preview 事件注入 → PreviewSheet chip 高亮。
+- 添加账号/添加密钥对话框内容固定宽 400(JHenTai UIConfig 固定尺寸风格),
+  输入文本长短不再影响对话框大小。
+- 说明:JHenTai 联想走 SQLite LIKE + 搜索词频排序(tag_count 表);我们用内存 Map 四级打分
+  (前缀优先),39k 标签实测 <1ms/次,足够本工具使用,不引入 SQLite 查询依赖。
+
+---
+
 ## 总体重写优先级清单
 
 ### 高(建议本轮落地)

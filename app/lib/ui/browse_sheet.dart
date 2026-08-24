@@ -1,5 +1,11 @@
-/// 收藏夹/搜索导入:解析列表页,勾选图廊批量入队(列表项带封面缩略图)。
+/// 收藏夹/搜索导入:解析列表页,勾选图廊批量入队。
+///
+/// - 列表项显示封面缩略图与标签(汉化 + My Tags 高亮颜色/投票标记);
+/// - 搜索支持 tag 联想:300ms 防抖,中文/命名空间缩写均可输入,
+///   点选后按 JHenTai 同款格式插入 `ns:"key$" `(EH 精确匹配语法)。
 library;
+
+import 'dart:async';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
@@ -21,7 +27,14 @@ class _BrowseSheetState extends State<BrowseSheet> {
   final _termController = TextEditingController();
   final _selected = <int>{};
 
-  List<Account> get _accounts => Config.load().accounts.where((a) => a.enabled).toList();
+  // tag 联想(镜像 JHenTai search_page_logic_mixin:300ms 防抖 + searchTags)
+  TagDb? _tagDb;
+  List<TagAutocomplete> _suggestions = const [];
+  Timer? _debounce;
+  final FocusNode _searchFocus = FocusNode();
+
+  List<Account> get _accounts =>
+      Config.load().accounts.where((a) => a.enabled).toList();
 
   @override
   void initState() {
@@ -29,17 +42,33 @@ class _BrowseSheetState extends State<BrowseSheet> {
     AppState.instance.addListener(_onState);
     _account = _accounts.isEmpty ? null : _accounts.first.name;
     _fetch();
+    _loadTagDb();
   }
 
   @override
   void dispose() {
     AppState.instance.removeListener(_onState);
     _termController.dispose();
+    _debounce?.cancel();
+    _searchFocus.dispose();
     super.dispose();
   }
 
   void _onState() {
     if (mounted) setState(() {});
+  }
+
+  /// 载入 EhTagTranslation 汉化库(标签翻译 + 联想);缺失时后台下载。
+  Future<void> _loadTagDb() async {
+    try {
+      final s = Config.load().settings;
+      var db = await TagDb.loadOrNull(Config.dataDirPath);
+      db ??= await TagDb.fetch(Config.dataDirPath,
+          proxy: s.globalProxy, userAgent: s.userAgent);
+      if (mounted) setState(() => _tagDb = db);
+    } catch (_) {
+      // 无网络时仅无汉化/联想,列表仍可用
+    }
   }
 
   void _fetch() {
@@ -50,6 +79,113 @@ class _BrowseSheetState extends State<BrowseSheet> {
     } else {
       AppState.instance.browseFavorites(page: _page, accountName: _account);
     }
+  }
+
+  // ------------------------------------------------------------ tag 联想
+
+  void _onSearchChanged(String text) {
+    _debounce?.cancel();
+    if (text.trim().isEmpty) {
+      setState(() => _suggestions = const []);
+      return;
+    }
+    // 仅搜索未在防抖窗口内的输入(与 JHenTai waitAndSearchTags 一致)
+    _debounce = Timer(const Duration(milliseconds: 300), () {
+      final db = _tagDb;
+      if (db == null || !mounted) return;
+      setState(() => _suggestions = db.searchTags(text, limit: 50));
+    });
+  }
+
+  void _applySuggestion(TagAutocomplete s) {
+    final text = _termController.text;
+    _termController.text = text.substring(0, s.matchStart) + s.insert;
+    _termController.selection =
+        TextSelection.collapsed(offset: _termController.text.length);
+    _searchFocus.requestFocus();
+    setState(() => _suggestions = const []);
+  }
+
+  // ------------------------------------------------------------ 列表项
+
+  Widget _tagChip(String raw, GalleryTagStyle? st) {
+    final info = _tagDb == null ? null : translateTag(raw, _tagDb!);
+    final text = info?.display ?? raw;
+    final vote = st?.vote;
+    final prefix = vote == 'up' ? '▲' : (vote == 'down' ? '▼' : '');
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: _hexColor(st?.background) ??
+            theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        '$prefix$text',
+        style: TextStyle(
+          fontSize: 11,
+          color: _hexColor(st?.color) ?? theme.textTheme.bodySmall?.color,
+        ),
+      ),
+    );
+  }
+
+  Color? _hexColor(String? hex) {
+    if (hex == null) return null;
+    final h = hex.replaceFirst('#', '');
+    final v = int.tryParse(h, radix: 16);
+    if (v == null) return null;
+    return Color(h.length == 6 ? 0xFF000000 | v : v);
+  }
+
+  Widget _entryTile(GalleryEntry e) {
+    final cover = ehCoverParams(_account);
+    final meta = '${e.category ?? ''} ${e.pages != null ? '${e.pages} 页' : ''}'
+        .trim();
+    return CheckboxListTile(
+      dense: true,
+      value: _selected.contains(e.gid),
+      secondary: e.thumbUrl == null
+          ? null
+          : EhCoverImage(
+              url: e.thumbUrl!,
+              cookie: cover.cookie,
+              proxy: cover.proxy,
+              userAgent: cover.userAgent,
+              domainFronting: cover.fronting,
+              width: 56,
+              height: 56,
+            ),
+      title: Text(e.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (meta.isNotEmpty) Text(meta),
+          if (e.tags.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 2,
+                children: [
+                  for (final t in e.tags.take(6)) _tagChip(t, e.tagStyles[t]),
+                  if (e.tags.length > 6)
+                    Text('+${e.tags.length - 6}',
+                        style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ),
+            ),
+        ],
+      ),
+      onChanged: (v) => setState(() {
+        if (v == true) {
+          _selected.add(e.gid);
+        } else {
+          _selected.remove(e.gid);
+        }
+      }),
+    );
   }
 
   void _enqueueSelected() {
@@ -82,7 +218,8 @@ class _BrowseSheetState extends State<BrowseSheet> {
               child: Row(
                 children: [
                   const Text('从站点导入',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
                   const Spacer(),
                   if (_accounts.isNotEmpty)
                     DropdownButton<String>(
@@ -118,6 +255,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
                         _kind = s.first;
                         _page = 0;
                         _selected.clear();
+                        _suggestions = const [];
                       });
                       _fetch();
                     },
@@ -127,11 +265,13 @@ class _BrowseSheetState extends State<BrowseSheet> {
                     Expanded(
                       child: TextField(
                         controller: _termController,
+                        focusNode: _searchFocus,
                         decoration: const InputDecoration(
                           isDense: true,
-                          hintText: '搜索关键词',
+                          hintText: '搜索关键词(支持 tag 联想,可输入中文)',
                           border: OutlineInputBorder(),
                         ),
+                        onChanged: _onSearchChanged,
                         onSubmitted: (_) {
                           _page = 0;
                           _fetch();
@@ -151,6 +291,42 @@ class _BrowseSheetState extends State<BrowseSheet> {
                 ],
               ),
             ),
+            if (_suggestions.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                child: Container(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                        color: Theme.of(context).colorScheme.outlineVariant),
+                  ),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    itemCount: _suggestions.length,
+                    itemBuilder: (_, i) {
+                      final s = _suggestions[i];
+                      final nsText =
+                          s.nsZh == s.namespace ? s.namespace : s.nsZh;
+                      return ListTile(
+                        dense: true,
+                        visualDensity: const VisualDensity(vertical: -2),
+                        leading:
+                            const Icon(Icons.sell_outlined, size: 18),
+                        title: Text('$nsText · ${s.key}',
+                            style: const TextStyle(fontSize: 13)),
+                        subtitle: s.zh == s.key
+                            ? null
+                            : Text(s.zh,
+                                style: const TextStyle(fontSize: 12)),
+                        onTap: () => _applySuggestion(s),
+                      );
+                    },
+                  ),
+                ),
+              ),
             if (_accounts.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(12),
@@ -172,39 +348,8 @@ class _BrowseSheetState extends State<BrowseSheet> {
                           ? const Center(child: Text('(无结果)'))
                           : ListView.builder(
                               itemCount: state.browseEntries.length,
-                              itemBuilder: (_, i) {
-                                final e = state.browseEntries[i];
-                                final thumb = e.thumbUrl;
-                                final cover = ehCoverParams(_account);
-                                return CheckboxListTile(
-                                  dense: true,
-                                  value: _selected.contains(e.gid),
-                                  secondary: thumb == null
-                                      ? null
-                                      : EhCoverImage(
-                                          url: thumb,
-                                          cookie: cover.cookie,
-                                          proxy: cover.proxy,
-                                          userAgent: cover.userAgent,
-                                          domainFronting: cover.fronting,
-                                          width: 48,
-                                          height: 48,
-                                        ),
-                                  title: Text(e.title,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis),
-                                  subtitle: Text(
-                                      '${e.category ?? ''} ${e.pages != null ? '${e.pages} 页' : ''}'
-                                          .trim()),
-                                  onChanged: (v) => setState(() {
-                                    if (v == true) {
-                                      _selected.add(e.gid);
-                                    } else {
-                                      _selected.remove(e.gid);
-                                    }
-                                  }),
-                                );
-                              },
+                              itemBuilder: (_, i) =>
+                                  _entryTile(state.browseEntries[i]),
                             ),
             ),
             Padding(

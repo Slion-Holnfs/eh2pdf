@@ -629,12 +629,15 @@ class Coordinator {
       t.message = '元数据就绪';
       _emit(t);
 
-      // 1.5 画廊封面(确认窗口展示;失败静默,封面非必需)
+      // 1.5 画廊页:封面(确认窗口展示)+ My Tags 样式(高亮);
+      // 失败静默,均非必需。
       String? coverUrl;
+      var tagStyles = <String, GalleryTagStyle>{};
       try {
         final coverHtml =
             await client.galleryPageHtml(t.parsed!, meta.token, page: 0);
         coverUrl = EhClient.extractCoverUrl(coverHtml);
+        tagStyles = EhClient.extractTagStyles(coverHtml);
       } catch (_) {}
 
       // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积/封面)
@@ -644,7 +647,8 @@ class Coordinator {
         taskId: t.id,
         data: {
           'task': t.toJson(),
-          'preview': _previewData(meta, tagDb, coverUrl: coverUrl),
+          'preview': _previewData(meta, tagDb,
+              coverUrl: coverUrl, tagStyles: tagStyles),
         },
       ));
       if (t.options.requireConfirm && !t.confirmed) {
@@ -892,7 +896,7 @@ class Coordinator {
   // ---------------------------------------------------------------- 工具
 
   Map<String, dynamic> _previewData(GalleryMeta meta, TagDb? db,
-      {String? coverUrl}) {
+      {String? coverUrl, Map<String, GalleryTagStyle> tagStyles = const {}}) {
     final info = db == null ? null : translateTags(meta.tags, db);
     return {
       'gid': meta.gid,
@@ -921,13 +925,28 @@ class Coordinator {
               'tag': i.tag,
               'tag_zh': i.tagZh,
               'display': i.display,
+              ..._tagStyleJson(tagStyles[i.raw]),
             }
         else
           for (final raw in meta.tags)
-            {'ns': '', 'ns_zh': '', 'tag': raw, 'tag_zh': raw, 'display': raw},
+            {
+              'ns': '',
+              'ns_zh': '',
+              'tag': raw,
+              'tag_zh': raw,
+              'display': raw,
+              ..._tagStyleJson(tagStyles[raw]),
+            },
       ],
     };
   }
+
+  /// My Tags 样式(颜色/背景/投票)→ JSON 片段。
+  Map<String, Object?> _tagStyleJson(GalleryTagStyle? st) => {
+        if (st?.color != null) 'color': st!.color,
+        if (st?.background != null) 'background': st!.background,
+        if (st?.vote != null) 'vote': st!.vote,
+      };
 
   /// 删除任务已下载文件:缓存图片目录 cache/{gid} 与 PDF/CBZ 产物
   /// (镜像 JHenTai deleteTaskAndImages)。失败静默,不阻塞队列。

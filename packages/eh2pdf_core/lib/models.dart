@@ -215,6 +215,35 @@ class Account {
       );
 }
 
+/// 标签的站点样式(移植自 JHenTai GalleryTag 的 color/backgroundColor/voteStatus):
+/// E-Hentai 对「我的标签」(My Tags)在列表/画廊页注入内联样式,
+/// 据此实现高亮。
+class GalleryTagStyle {
+  const GalleryTagStyle({this.color, this.background, this.vote});
+
+  /// 文本色 '#rrggbb'(style `color:#...`)。
+  final String? color;
+
+  /// 背景色 '#rrggbb'(style `background:radial-gradient(#...,#...)` 中心色)。
+  final String? background;
+
+  /// 投票状态:up(点赞)/down(踩),来自锚点 class tup/tdn。
+  final String? vote;
+
+  Map<String, Object?> toJson() => {
+        if (color != null) 'color': color,
+        if (background != null) 'background': background,
+        if (vote != null) 'vote': vote,
+      };
+
+  factory GalleryTagStyle.fromJson(Map<String, dynamic> json) =>
+      GalleryTagStyle(
+        color: json['color'] as String?,
+        background: json['background'] as String?,
+        vote: json['vote'] as String?,
+      );
+}
+
 /// 列表页条目(收藏夹/搜索结果):轻量图廊引用。
 class GalleryEntry {
   const GalleryEntry({
@@ -225,6 +254,8 @@ class GalleryEntry {
     this.category,
     this.pages,
     this.thumbUrl,
+    this.tags = const [],
+    this.tagStyles = const {},
   });
 
   final int gid;
@@ -234,6 +265,12 @@ class GalleryEntry {
   final String? category;
   final int? pages;
   final String? thumbUrl;
+
+  /// 列表页展示的标签(原始 'ns:key',与 JHenTai 列表解析一致)。
+  final List<String> tags;
+
+  /// 'ns:key' → 站点样式(My Tags 高亮颜色/投票)。
+  final Map<String, GalleryTagStyle> tagStyles;
 
   String get galleryUrl => 'https://${site.host}/g/$gid/$token/';
 
@@ -245,6 +282,10 @@ class GalleryEntry {
         'category': category,
         'pages': pages,
         'thumb_url': thumbUrl,
+        'tags': tags,
+        'tag_styles': {
+          for (final e in tagStyles.entries) e.key: e.value.toJson(),
+        },
       };
 
   factory GalleryEntry.fromJson(Map<String, dynamic> json) => GalleryEntry(
@@ -256,6 +297,15 @@ class GalleryEntry {
         category: json['category'] as String?,
         pages: (json['pages'] as num?)?.toInt(),
         thumbUrl: json['thumb_url'] as String?,
+        tags: (json['tags'] as List? ?? const [])
+            .map((e) => e.toString())
+            .toList(growable: false),
+        tagStyles: {
+          for (final e
+              in (json['tag_styles'] as Map?)?.entries ?? const <MapEntry>[])
+            e.key as String:
+                GalleryTagStyle.fromJson((e.value as Map).cast<String, dynamic>()),
+        },
       );
 }
 

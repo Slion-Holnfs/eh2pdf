@@ -40,19 +40,23 @@ class _KeysPageState extends State<KeysPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('添加 AAH 密钥'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: labelCtrl,
-              decoration: const InputDecoration(labelText: '名称'),
-            ),
-            TextField(
-              controller: keyCtrl,
-              decoration: const InputDecoration(
-                  labelText: 'API Key', hintText: 'sk-...'),
-            ),
-          ],
+        // 固定宽度:输入文本长短不影响对话框尺寸(与添加账号对话框一致)
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: labelCtrl,
+                decoration: const InputDecoration(labelText: '名称'),
+              ),
+              TextField(
+                controller: keyCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'API Key', hintText: 'sk-...'),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(

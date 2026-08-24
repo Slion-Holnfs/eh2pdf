@@ -126,11 +126,15 @@ class _AccountsPageState extends State<AccountsPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(existing == null ? '添加账号' : '编辑账号'),
-        content: StatefulBuilder(
-          builder: (ctx, setSt) => SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+        // 固定宽度:输入文本长短不影响对话框尺寸(镜像 JHenTai
+        // UIConfig 固定 SizedBox 的对话框风格)
+        content: SizedBox(
+          width: 400,
+          child: StatefulBuilder(
+            builder: (ctx, setSt) => SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
                 TextField(
                   controller: nameCtrl,
                   decoration: const InputDecoration(
@@ -188,6 +192,7 @@ class _AccountsPageState extends State<AccountsPage> {
             ),
           ),
         ),
+          ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),

@@ -95,13 +95,7 @@ class PreviewSheet extends StatelessWidget {
                   spacing: 6,
                   runSpacing: 4,
                   children: [
-                    for (final t in tags.take(maxTags))
-                      Chip(
-                        label: Text(t['display'] as String? ?? ''),
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize:
-                            MaterialTapTargetSize.shrinkWrap,
-                      ),
+                    for (final t in tags.take(maxTags)) _tagChip(t),
                     if (tags.length > maxTags)
                       Chip(label: Text('+${tags.length - maxTags}')),
                   ],
@@ -149,5 +143,30 @@ class PreviewSheet extends StatelessWidget {
       visualDensity: VisualDensity.compact,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
+  }
+
+  /// 标签 chip:应用 My Tags 高亮(颜色/背景/投票标记,
+  /// 数据来自画廊页内联样式,与 JHenTai GalleryTag 语义一致)。
+  Widget _tagChip(Map t) {
+    final bg = _hex(t['background'] as String?);
+    final fg = _hex(t['color'] as String?);
+    final vote = t['vote'] as String?;
+    final prefix = vote == 'up' ? '▲' : (vote == 'down' ? '▼' : '');
+    return Chip(
+      label: Text('$prefix${t['display'] as String? ?? ''}'),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      backgroundColor: bg,
+      labelStyle: fg != null ? TextStyle(color: fg) : null,
+      side: BorderSide.none,
+    );
+  }
+
+  Color? _hex(String? hex) {
+    if (hex == null) return null;
+    final h = hex.replaceFirst('#', '');
+    final v = int.tryParse(h, radix: 16);
+    if (v == null) return null;
+    return Color(h.length == 6 ? 0xFF000000 | v : v);
   }
 }

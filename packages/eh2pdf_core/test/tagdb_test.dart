@@ -49,4 +49,94 @@ void main() {
     await File('${tmp.path}/tagdb.json').writeAsString('{broken');
     expect(await TagDb.loadOrNull(tmp.path), isNull);
   });
+
+  group('searchTags(移植自 JHenTai tag_translation_service.searchTags)', () {
+    final db = TagDb.fromReleaseJson(const {
+      'version': 'v',
+      'data': [
+        {
+          'namespace': 'rows',
+          'frontMatters': {'name': '内容'},
+          'data': {
+            'artist': {'name': '画师'},
+            'character': {'name': '角色'},
+          },
+        },
+        {
+          'namespace': 'artist',
+          'frontMatters': {'name': '画师'},
+          'data': {
+            'somebody': {'name': '某人'},
+            'somebody else': {'name': '另一个人'},
+          },
+        },
+        {
+          'namespace': 'character',
+          'frontMatters': {'name': '角色'},
+          'data': {
+            'sakura': {'name': '小樱'},
+          },
+        },
+      ],
+    });
+
+    test('命名空间缩写 + 键前缀联想', () {
+      final r = db.searchTags('artist:some');
+      expect(r, isNotEmpty);
+      expect(r.first.namespace, 'artist');
+      expect(r.first.key, 'somebody');
+      expect(r.first.nsZh, '画师');
+      expect(r.first.zh, '某人');
+      expect(r.first.matchStart, 0);
+      // 插入格式:ns:"key$"(EH 精确匹配,与 JHenTai 一致)
+      expect(r.first.insert, 'artist:"somebody\$" ');
+    });
+
+    test('中文命名空间(画师:)反查缩写', () {
+      final r = db.searchTags('画师:some');
+      expect(r, isNotEmpty);
+      expect(r.first.namespace, 'artist');
+      expect(r.first.nsZh, '画师');
+    });
+
+    test('JHenTai 中文别名(作者:)也可反查命名空间', () {
+      final r = db.searchTags('作者:some');
+      expect(r, isNotEmpty);
+      expect(r.first.namespace, 'artist');
+    });
+
+    test('中文标签名联想(支持中文)', () {
+      final r = db.searchTags('某人');
+      expect(r, isNotEmpty);
+      expect(r.first.namespace, 'artist');
+      expect(r.first.key, 'somebody');
+      // 中文前缀命中排在键前缀之后、包含匹配之前
+      final r2 = db.searchTags('小樱');
+      expect(r2.first.key, 'sakura');
+      expect(r2.first.nsZh, '角色');
+    });
+
+    test('操作符 -/~ 与 token 区间', () {
+      final r = db.searchTags('female:loli -artist:some');
+      expect(r, isNotEmpty);
+      expect(r.first.operator, '-');
+      expect(r.first.matchStart, 12); // '-artist:some' 起点
+      expect(r.first.insert, '-artist:"somebody\$" ');
+      final r2 = db.searchTags('~character:sak');
+      expect(r2.first.operator, '~');
+      expect(r2.first.key, 'sakura');
+    });
+
+    test('未知命名空间/空输入 → 空', () {
+      expect(db.searchTags('nosuchns:x'), isEmpty);
+      expect(db.searchTags(''), isEmpty);
+      expect(db.searchTags('   '), isEmpty);
+    });
+
+    test('带引号与 \$ 后缀的 token(插入后再编辑场景)', () {
+      final r = db.searchTags(r'artist:"some$"');
+      expect(r, isNotEmpty);
+      expect(r.first.key, 'somebody');
+    });
+  });
 }

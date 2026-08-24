@@ -199,7 +199,7 @@ eh2pdf/
 |---|---|---|
 | **M0 核心闭环** ✅ 完成 | Dart workspace 骨架;parser/EH 客户端/元数据;账号校验;直下图廊(断点续传);Content Warning 跳过;pdf/build;Dart CLI | 11 项单测 + analyze 全绿;真实图廊端到端验证通过(画廊 URL + /s/ 图页链接,含 exhentai 账号) |
 | **M1 多线程与归档** ✅ 完成 | isolate 池(转码多线程)+ 官方归档 + AAH 密钥池(余额快照/冷却/轮询)+ zip 解包 + 封面(纯文本页,CJK 字体解析链)+ 标签汉化(43939 条)+ CBZ 导出 | 24 项单测全绿;实测:封面 31 标签全汉化、WebP 转码后 PDF 20.8MB→5.2MB;待实网验证:AAH 密钥池与官方归档(需你的密钥/确认消耗 GP) |
-| **M2 三端应用** ✅ 进行中 | Flutter UI(任务队列/账号/密钥/设置/转前预览/收藏夹搜索导入);coordinator 任务编排(队列/状态机/账号租约/取消/重启恢复);Android 前台服务(dataSync);托盘/通知 | Linux 桌面端构建+渲染冒烟通过;Android APK 构建验证中;Windows 工程已生成待 Windows 主机构建;Android 真机续跑待设备 |
+| **M2 三端应用** ✅ 完成 | Flutter UI(任务队列/账号/密钥/设置/转前预览/收藏夹搜索导入);coordinator 任务编排(队列/状态机/账号租约/取消/重启恢复);Android 前台服务(dataSync);托盘/通知;Android 完成分享(share_plus) | Linux 构建+渲染冒烟 ✓;Android APK 构建+清单校验 ✓(minSdk24/compileSdk36/dataSync 服务);Windows 工程已生成待 Windows 主机构建;Android 真机 FGS 续跑待设备验证(M3) |
 | **M3 加固发布** | 断点续传/重启恢复;调度优先级;可选 server + Web UI;三端 CI;测试补齐 | 任务中断可恢复;CI 三端产物;关键路径测试覆盖 ≥80% |
 
 ## 11. 依赖清单(草案)

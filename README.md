@@ -30,7 +30,7 @@ E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
 - [x] 收藏夹/搜索页解析(列表导入勾选入队)
 - [x] Flutter 三端 UI:任务队列(批量 URL)/账号/密钥/设置/转前预览(M2)
 - [x] Android 前台服务(dataSync)+ 三端系统通知 + 桌面托盘(M2)
-- [ ] 三端安装包验证(进行中:Linux ✓ / Android 构建中 / Windows 需 Windows 主机)
+- [x] 三端安装包:Linux ✓(构建+渲染冒烟)/ Android ✓(APK 61.8MB,清单校验)/ Windows 工程已生成(需 Windows 主机构建)
 - [ ] 断点续传/重启恢复强化、优先级调度、可选 server + Web UI(M3)
 
 完整规划见 [PLAN.md](PLAN.md)。
@@ -44,6 +44,9 @@ cd app && flutter run -d linux    # 或 -d windows
 flutter build linux --release     # 产物: build/linux/x64/release/bundle/
 flutter build apk --release       # Android: build/app/outputs/flutter-apk/
 ```
+
+Android 构建前置:JDK 17 + Android SDK(含 `ndk;28.2.13676358`)+
+`build.gradle.kts` 已启用 core library desugaring(flutter_local_notifications 要求)。
 
 App 功能:批量 URL 队列(每行一个)、归档/直下模式、封面/CBZ 开关、
 转前预览(标题/标签/体积,确认后开始)、收藏夹与搜索导入、

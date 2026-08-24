@@ -1,8 +1,11 @@
 /// 主页:批量 URL 输入 + 任务队列。
 library;
 
+import 'dart:io';
+
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../state.dart';
 import 'accounts_page.dart';
@@ -307,6 +310,22 @@ class _TaskCard extends StatelessWidget {
           tooltip: '取消',
           icon: const Icon(Icons.close),
           onPressed: () => AppState.instance.cancel(task.id),
+        ),
+      TaskState.done when task.outputPath != null && Platform.isAndroid =>
+        IconButton(
+          tooltip: '分享 PDF',
+          icon: const Icon(Icons.share_outlined),
+          onPressed: () async {
+            final files = <XFile>[XFile(task.outputPath!)];
+            if (task.cbzPath != null) files.add(XFile(task.cbzPath!));
+            try {
+              await SharePlus.instance.share(ShareParams(
+                files: files,
+                subject: task.meta?.title,
+                sharePositionOrigin: null,
+              ));
+            } catch (_) {}
+          },
         ),
       _ => const SizedBox.shrink(),
     };

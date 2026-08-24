@@ -2,6 +2,10 @@
 ///
 /// 存储选择说明:该数据集只读、约 1.3MB(压缩),本地以 JSON 文件缓存并整表载入
 /// 内存做 O(1) 查询,不引入 SQLite 原生依赖(相对 PLAN 的 drift 方案是简化,收益相同)。
+///
+/// 版本/更新时间:缓存 JSON 记录 upstream release 版本号与本地更新时间,
+/// 供设置页展示与自动更新间隔判断(对齐 JHenTai tag_translation_service
+/// 的 timeStamp 展示 + 启动检查逻辑)。
 library;
 
 import 'dart:convert';
@@ -12,11 +16,14 @@ import 'package:archive/archive.dart' as ar;
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 
+import '../client/eh.dart';
+
 class TagDb {
   const TagDb({
     required this.namespaces,
     required this.tags,
     required this.version,
+    this.updatedAt,
   });
 
   /// 命名空间 key → 中文名(含 rows 命名空间本身)。
@@ -27,6 +34,9 @@ class TagDb {
 
   /// 上游 release 版本号。
   final String version;
+
+  /// 本地缓存写入时间(用于自动更新间隔判断;release 原始 JSON 无此字段)。
+  final DateTime? updatedAt;
 
   int get tagCount => tags.length;
   int get namespaceCount => namespaces.length;
@@ -39,6 +49,8 @@ class TagDb {
     final namespaces = <String, String>{};
     final tags = <String, String>{};
     final version = json['version']?.toString() ?? '';
+    final updatedRaw = json['updated_at'];
+    final updatedAt = updatedRaw is String ? DateTime.tryParse(updatedRaw) : null;
     for (final entry in json['data'] as List? ?? const []) {
       final e = (entry as Map).cast<String, dynamic>();
       final ns = e['namespace'] as String?;
@@ -59,12 +71,16 @@ class TagDb {
         tags['$ns:$tag'] = (name == null || name.isEmpty) ? tag : name;
       });
     }
-    return TagDb(namespaces: namespaces, tags: tags, version: version);
+    return TagDb(
+        namespaces: namespaces, tags: tags, version: version,
+        updatedAt: updatedAt);
   }
 
   /// 下载并解析官方资产,缓存到 [dataDir]。
-  static Future<TagDb> fetch(String dataDir) async {
-    final dio = Dio();
+  /// [proxy]/[userAgent] 复用全局 HTTP 设置(与 EhClient 同栈)。
+  static Future<TagDb> fetch(String dataDir,
+      {String? proxy, String? userAgent}) async {
+    final dio = EhClient.buildDio(proxy: proxy, userAgent: userAgent);
     final resp = await dio.get(
       downloadUrl,
       options: Options(responseType: ResponseType.bytes),
@@ -98,12 +114,14 @@ class TagDb {
     return fetch(dataDir);
   }
 
-  /// 以 release JSON 原样缓存(保留 version 与全部命名空间)。
+  /// 以 release JSON 原样缓存(保留 version 与全部命名空间,
+  /// 附加 updated_at 供自动更新间隔判断)。
   Future<void> save(String dataDir) async {
     final dir = Directory(dataDir);
     await dir.create(recursive: true);
     final json = <String, dynamic>{
       'version': version,
+      'updated_at': DateTime.now().toIso8601String(),
       'data': [
         {
           'namespace': 'rows',

@@ -145,6 +145,66 @@ class EhClient {
     return null;
   }
 
+  /// 构造与 [EhClient] 相同网络栈的独立 dio(代理/域名前置/TLS 豁免/
+  /// Cookie/UA),供封面缩略图等轻量抓取复用(CoverFetcher 等)。
+  static Dio buildDio({
+    String? cookie,
+    String? proxy,
+    String? userAgent,
+    bool domainFronting = false,
+    Duration connectTimeout = const Duration(seconds: 10),
+    Duration receiveTimeout = const Duration(seconds: 15),
+  }) {
+    final dio = Dio(BaseOptions(
+      connectTimeout: connectTimeout,
+      receiveTimeout: receiveTimeout,
+      headers: {
+        'User-Agent': userAgent ?? EhSession.defaultUserAgent,
+        if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
+      },
+    ));
+    final provider = HostIpProvider(ehHostIps);
+    dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        final c = HttpClient();
+        c.connectionTimeout = connectTimeout;
+        final directive = proxyDirective(proxy);
+        if (directive != null) c.findProxy = (_) => directive;
+        final ips = provider.allIps;
+        if (ips.isNotEmpty) {
+          // 与 EhClient 一致:仅当目标是前置 IP 池时跳过证书校验
+          c.badCertificateCallback = (_, String host, __) => ips.contains(host);
+        }
+        return c;
+      },
+    );
+    if (domainFronting) {
+      dio.interceptors.add(InterceptorsWrapper(
+        onRequest: (options, handler) {
+          final host = options.uri.host;
+          if (!provider.supports(host)) return handler.next(options);
+          final ip = provider.nextIp(host);
+          handler.next(options.copyWith(
+            path: options.path.replaceFirst(host, ip),
+            headers: {...options.headers, 'host': host},
+          ));
+        },
+        onError: (e, handler) {
+          final host = e.requestOptions.headers['host'] as String?;
+          final ip = e.requestOptions.uri.host;
+          if (host != null &&
+              (e.type == DioExceptionType.connectionTimeout ||
+                  e.type == DioExceptionType.connectionError ||
+                  e.type == DioExceptionType.badResponse)) {
+            provider.addUnavailableIp(host, ip);
+          }
+          handler.next(e);
+        },
+      ));
+    }
+    return dio;
+  }
+
   void _frontingOnRequest(
       RequestOptions options, RequestInterceptorHandler handler) {
     final host = options.uri.host;
@@ -599,6 +659,9 @@ class EhClient {
     var title = titleNode?.text.trim() ?? '';
     title = title.replaceFirst(RegExp(r'\s*-\s*(E-Hentai|ExHentai) Galleries\s*$'), '');
     if (title.isEmpty) title = 'Gallery ${u.gid}';
+    // 日语原版标题(#gj,与 JHenTai detailPage2GalleryAndDetailAndApikey 一致)
+    final jpn = doc.querySelector('#gj')?.text.trim();
+    final titleJpn = (jpn == null || jpn.isEmpty) ? null : jpn;
 
     final pageLinks = extractImagePageLinks(doc, u.gid);
     final filecount =
@@ -618,9 +681,29 @@ class EhClient {
       token: galleryToken,
       site: u.site,
       title: title,
+      titleJpn: titleJpn,
       filecount: filecount,
       tags: tags,
     );
+  }
+
+  /// 提取画廊页封面图 URL(移植自 JHenTai 的 #gd1 > div style 正则;
+  /// 兼容 img[data-src] 新标记)。
+  static String? extractCoverUrl(String html) {
+    final doc = html_parser.parse(html);
+    final img = doc.querySelector('#gd1 img');
+    final imgSrc = img == null
+        ? null
+        : img.attributes['data-src'] ?? img.attributes['src'];
+    if (imgSrc != null && imgSrc.isNotEmpty) {
+      return imgSrc.startsWith('//') ? 'https:$imgSrc' : imgSrc;
+    }
+    final style = doc.querySelector('#gd1 > div')?.attributes['style'] ?? '';
+    final m = RegExp(r'width:(\d+)px.*height:(\d+)px.*url\(([^)]*)\)')
+        .firstMatch(style);
+    final url = m?.group(3)?.trim();
+    if (url == null || url.isEmpty) return null;
+    return url.startsWith('//') ? 'https:$url' : url;
   }
 
   /// 从画廊页提取图页链接 [(pagePath, pageNum)]。

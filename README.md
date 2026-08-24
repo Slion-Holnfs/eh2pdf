@@ -76,13 +76,15 @@ flutter build apk --release       # Android: build/app/outputs/flutter-apk/
 Android 构建前置:JDK 17 + Android SDK(含 `ndk;28.2.13676358`)+
 `build.gradle.kts` 已启用 core library desugaring(flutter_local_notifications 要求)。
 
-App 功能:批量 URL 队列(每行一个)、归档/直下模式、封面/CBZ 开关、
-转前预览(标题/标签/体积,确认后开始)、收藏夹与搜索导入、
+App 功能:批量 URL 队列(每行一个)、归档/直下模式(默认直下图廊)、封面/CBZ 开关、
+转前预览(画廊封面/标题/标签/体积,确认后开始)、收藏夹与搜索导入(列表带封面缩略图)、
 多账号管理(Cookie 三字段 + 剪切板导入 + 浏览器登录 + 登录校验/EX 探测)、
 AAH 密钥池(余额/冷却)、全局设置(输出/缓存目录系统路径选择器,未设置时
-显示当前默认路径;全局代理 http/socks5/direct;域名前置开关)、
-队列管理(暂停/继续、多选批量暂停/取消/删除、清空终态/
-全部,破坏性操作先确认后执行),完成后系统通知;桌面端关闭=最小化到托盘,
+显示当前默认路径;全局代理 http/socks5/direct;域名前置开关;标题默认日语原版
+可切换;EhTagTranslation 手动更新 + 自动更新间隔 + 版本显示;并发 1-16 默认 4)、
+队列管理(暂停/继续不弹确认,恢复后进度保留;删除可选是否连带删除已下载文件
+[缓存图片/PDF/CBZ];多选批量暂停/取消/删除、清空终态/全部,破坏性操作先确认后执行),
+完成后系统通知;桌面端关闭=最小化到托盘,
 Android 端有 dataSync 前台服务常驻进度通知。
 
 浏览器登录说明:Android 走应用内 WebView(论坛登录页 → 取 Cookie);

@@ -72,8 +72,11 @@ class CoordinatorHost {
 
   void resumeAll() => _cmdPort?.send({'cmd': 'resume_all'});
 
-  void remove(String taskId) =>
-      _cmdPort?.send({'cmd': 'remove', 'task_id': taskId});
+  void remove(String taskId, {bool deleteFiles = false}) => _cmdPort?.send({
+        'cmd': 'remove',
+        'task_id': taskId,
+        'delete_files': deleteFiles,
+      });
 
   void clearFinished() => _cmdPort?.send({'cmd': 'clear_finished'});
 

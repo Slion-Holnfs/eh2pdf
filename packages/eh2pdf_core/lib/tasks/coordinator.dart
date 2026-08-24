@@ -41,7 +41,7 @@ enum TaskState { queued, running, awaitingConfirm, paused, done, failed, cancell
 /// 单次转换任务的选项。
 class ConvertOptions {
   const ConvertOptions({
-    this.mode = 'auto',
+    this.mode = 'direct',
     this.source = 'auto',
     this.dltype = 'org',
     this.quality = 95,
@@ -89,7 +89,7 @@ class ConvertOptions {
       };
 
   factory ConvertOptions.fromJson(Map<String, dynamic> json) => ConvertOptions(
-        mode: json['mode'] as String? ?? 'auto',
+        mode: json['mode'] as String? ?? 'direct',
         source: json['source'] as String? ?? 'auto',
         dltype: json['dltype'] as String? ?? 'org',
         quality: (json['quality'] as num?)?.toInt() ?? 95,
@@ -115,6 +115,10 @@ class ConvertTask {
   /// 元数据(解析阶段完成后填充,不持久化到 meta 明细)。
   GalleryMeta? meta;
 
+  /// 是否已通过转前确认(requireConfirm 时首轮确认后置 true)。
+  /// 暂停/恢复、应用重启后不再要求二次确认(对应 BUG 修复)。
+  bool confirmed = false;
+
   TaskState state = TaskState.queued;
 
   /// 当前阶段:queued/parsing/downloading/building/packing/done/failed/cancelled。
@@ -138,6 +142,7 @@ class ConvertTask {
         'options': options.toJson(),
         'state': state.name,
         'stage': stage,
+        'confirmed': confirmed,
         'page_done': pageDone,
         'page_total': pageTotal,
         'message': message,
@@ -150,6 +155,7 @@ class ConvertTask {
         'updated_at': updatedAt.toIso8601String(),
         if (meta != null) ...{
           'title': meta!.title,
+          'title_jpn': meta!.titleJpn,
           'gid': meta!.gid,
           'category': meta!.category,
           'uploader': meta!.uploader,
@@ -172,6 +178,7 @@ class ConvertTask {
         : TaskState.values.firstWhere((s) => s.name == json['state'],
             orElse: () => TaskState.queued);
     t.stage = json['stage'] as String? ?? 'queued';
+    t.confirmed = json['confirmed'] as bool? ?? false;
     t.pageDone = (json['page_done'] as num?)?.toInt() ?? 0;
     t.pageTotal = (json['page_total'] as num?)?.toInt() ?? 0;
     t.message = json['message'] as String?;
@@ -192,6 +199,7 @@ class ConvertTask {
         token: parsed?.token ?? '',
         site: parsed?.site ?? EhSite.ehentai,
         title: json['title'] as String,
+        titleJpn: json['title_jpn'] as String?,
         category: json['category'] as String?,
         uploader: json['uploader'] as String?,
         filecount: (json['filecount'] as num?)?.toInt(),
@@ -245,7 +253,7 @@ class Coordinator {
         _persistJobs = persistJobs {
     _maxConcurrency = _maxConcurrency > 0
         ? _maxConcurrency
-        : this.config.settings.maxConcurrency.clamp(1, 8);
+        : this.config.settings.maxConcurrency.clamp(1, 16);
     _jobsFile = File(p.join(jobsDir ?? Config.dataDirPath, 'jobs.json'));
     _restore();
     _pump();
@@ -261,7 +269,9 @@ class Coordinator {
   final _pending = <String, Completer<bool>>{};
   final _busyAccounts = <String>{};
   final _cancelRequested = <String>{};
-  final _removeRequested = <String>{};
+
+  /// taskId → 是否同时删除已下载文件(缓存图片与 PDF/CBZ 产物)。
+  final _removeRequested = <String, bool>{};
   final _pauseRequested = <String>{};
   int _active = 0;
   int _accountCursor = 0;
@@ -313,6 +323,7 @@ class Coordinator {
     final t = taskById(taskId);
     if (t == null || t.state != TaskState.awaitingConfirm) return false;
     t.state = TaskState.running;
+    t.confirmed = true; // 已确认:后续暂停/恢复不再要求二次确认
     t.updatedAt = DateTime.now();
     _emit(t);
     _persist(force: true);
@@ -418,14 +429,19 @@ class Coordinator {
 
   /// 删除任务:排队/待确认/暂停/终态立即移除;运行中的先请求取消,
   /// 到阶段边界结束后移除。
-  bool removeTask(String taskId) {
+  ///
+  /// [deleteFiles] 为 true 时同时删除该任务的已下载文件
+  /// (缓存图片目录 cache/{gid} 与 PDF/CBZ 产物),镜像 JHenTai 的
+  /// deleteTaskAndImages 菜单项。
+  bool removeTask(String taskId, {bool deleteFiles = false}) {
     final t = taskById(taskId);
     if (t == null) return false;
     if (t.state == TaskState.running) {
-      _removeRequested.add(taskId);
+      _removeRequested[taskId] = deleteFiles;
       cancel(taskId);
       return true;
     }
+    if (deleteFiles) unawaited(_deleteTaskFiles(t));
     _pauseRequested.remove(taskId);
     _pending.remove(taskId)?.complete(false);
     _tasks.remove(t);
@@ -463,7 +479,7 @@ class Coordinator {
         cancel(t.id);
       }
       if (t.state == TaskState.running) {
-        _removeRequested.add(t.id);
+        _removeRequested[t.id] = false;
         draining++;
       } else {
         _tasks.remove(t);
@@ -539,12 +555,15 @@ class Coordinator {
       if (next == null) return;
       final task = next;
       _active++;
-      _run(task).whenComplete(() {
+      _run(task).then((_) async {
         _active--;
-        if (_removeRequested.remove(task.id)) {
-          _tasks.remove(task);
-          _emitRemoved(task.id);
-          _persist(force: true);
+        if (_removeRequested.containsKey(task.id)) {
+          final deleteFiles = _removeRequested.remove(task.id) ?? false;
+          if (deleteFiles) await _deleteTaskFiles(task);
+          if (_tasks.remove(task)) {
+            _emitRemoved(task.id);
+            _persist(force: true);
+          }
         }
         _pump();
       });
@@ -586,7 +605,7 @@ class Coordinator {
       );
       final direct = DirectDownloader(
           client: client,
-          concurrency: config.settings.directConcurrency.clamp(1, 8));
+          concurrency: config.settings.directConcurrency.clamp(1, 16));
       final keyPool =
           config.aahKeys.isEmpty ? null : AahKeyPool(keys: config.aahKeys);
       final manager = DownloadManager(
@@ -601,20 +620,34 @@ class Coordinator {
       t.stage = 'parsing';
       t.message = '解析图廊元数据...';
       _emit(t);
-      final meta = await client.metadata(t.parsed!);
+      final rawMeta = await client.metadata(t.parsed!);
+      // 标题语言偏好(移植自 JHenTai preferJapaneseTitle,默认日语原版)
+      final meta =
+          rawMeta.withDisplayTitle(config.settings.preferJapaneseTitle);
       t.meta = meta;
       t.pageTotal = meta.filecount ?? 0;
       t.message = '元数据就绪';
       _emit(t);
 
-      // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积)
+      // 1.5 画廊封面(确认窗口展示;失败静默,封面非必需)
+      String? coverUrl;
+      try {
+        final coverHtml =
+            await client.galleryPageHtml(t.parsed!, meta.token, page: 0);
+        coverUrl = EhClient.extractCoverUrl(coverHtml);
+      } catch (_) {}
+
+      // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积/封面)
       final tagDb = await _tagDb();
       _events.add(CoordinatorEvent(
         'preview',
         taskId: t.id,
-        data: {'task': t.toJson(), 'preview': _previewData(meta, tagDb)},
+        data: {
+          'task': t.toJson(),
+          'preview': _previewData(meta, tagDb, coverUrl: coverUrl),
+        },
       ));
-      if (t.options.requireConfirm) {
+      if (t.options.requireConfirm && !t.confirmed) {
         t.state = TaskState.awaitingConfirm;
         t.stage = 'preview';
         t.message = '等待确认';
@@ -638,6 +671,8 @@ class Coordinator {
         t.state = TaskState.running;
         _emit(t);
       }
+      // 已确认过(或无需确认):暂停/恢复、应用重启后不再二次确认
+      t.confirmed = true;
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
         return;
@@ -856,13 +891,19 @@ class Coordinator {
 
   // ---------------------------------------------------------------- 工具
 
-  Map<String, dynamic> _previewData(GalleryMeta meta, TagDb? db) {
+  Map<String, dynamic> _previewData(GalleryMeta meta, TagDb? db,
+      {String? coverUrl}) {
     final info = db == null ? null : translateTags(meta.tags, db);
     return {
       'gid': meta.gid,
       'url': meta.galleryUrl,
       'title': meta.title,
-      'title_jpn': meta.titleJpn,
+      // 与显示标题相同时不再重复展示日语原题
+      'title_jpn':
+          meta.titleJpn != null && meta.titleJpn != meta.title
+              ? meta.titleJpn
+              : null,
+      'cover_url': coverUrl,
       'category': meta.category,
       'uploader': meta.uploader,
       'posted': meta.posted,
@@ -886,6 +927,23 @@ class Coordinator {
             {'ns': '', 'ns_zh': '', 'tag': raw, 'tag_zh': raw, 'display': raw},
       ],
     };
+  }
+
+  /// 删除任务已下载文件:缓存图片目录 cache/{gid} 与 PDF/CBZ 产物
+  /// (镜像 JHenTai deleteTaskAndImages)。失败静默,不阻塞队列。
+  Future<void> _deleteTaskFiles(ConvertTask t) async {
+    final gid = t.meta?.gid ?? t.parsed?.gid;
+    try {
+      if (gid != null) {
+        final dir = Directory(p.join(config.cacheRootDir, '$gid'));
+        if (await dir.exists()) await dir.delete(recursive: true);
+      }
+      for (final f in [t.outputPath, t.cbzPath]) {
+        if (f == null) continue;
+        final file = File(f);
+        if (await file.exists()) await file.delete();
+      }
+    } catch (_) {}
   }
 
   Future<pw.Font?> _font() {
@@ -1033,7 +1091,8 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
       case 'resume_all':
         coord.resumeAll();
       case 'remove':
-        coord.removeTask(msg['task_id'] as String);
+        coord.removeTask(msg['task_id'] as String,
+            deleteFiles: msg['delete_files'] as bool? ?? false);
       case 'clear_finished':
         coord.clearFinished();
       case 'clear_all':

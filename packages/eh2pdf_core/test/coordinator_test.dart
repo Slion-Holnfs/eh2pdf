@@ -31,6 +31,44 @@ void main() {
       expect(q.state, TaskState.queued);
     });
 
+    test('confirmed 标志与日语标题持久化(暂停/恢复不二次确认的依据)', () {
+      final t = ConvertTask(
+        id: 'x2',
+        url: 'https://e-hentai.org/g/123456/abcdef1234/',
+        options: const ConvertOptions(requireConfirm: true),
+      );
+      t.confirmed = true;
+      t.meta = const GalleryMeta(
+        gid: 123456,
+        token: 'abcdef1234',
+        site: EhSite.ehentai,
+        title: 'Romanized Title',
+        titleJpn: '日本語タイトル',
+      );
+      final j = jsonDecode(jsonEncode(t.toJson())) as Map<String, dynamic>;
+      expect(j['confirmed'], isTrue);
+      expect(j['title_jpn'], '日本語タイトル');
+      final r = ConvertTask.fromJson(j);
+      expect(r.confirmed, isTrue);
+      expect(r.meta?.title, 'Romanized Title');
+      expect(r.meta?.titleJpn, '日本語タイトル');
+      // 缺省时 confirmed=false(旧 jobs.json 兼容)
+      final legacy = ConvertTask.fromJson({
+        'id': 'x3',
+        'url': 'https://e-hentai.org/g/1/aaaaaaaaaa/',
+        'options': const ConvertOptions().toJson(),
+        'state': 'paused',
+      });
+      expect(legacy.confirmed, isFalse);
+    });
+
+    test('ConvertOptions 默认直下图廊', () {
+      const o = ConvertOptions();
+      expect(o.mode, 'direct');
+      expect(o.requireConfirm, isTrue);
+      expect(ConvertOptions.fromJson(const {}).mode, 'direct');
+    });
+
     test('事件 JSON 可跨 isolate 序列化', () {
       final e = CoordinatorEvent('preview', taskId: 't1', data: {'a': 1});
       final j = jsonDecode(jsonEncode(e.toJson())) as Map<String, dynamic>;
@@ -295,6 +333,61 @@ void main() {
       expect(c.removeTask('p1'), isTrue);
       expect(c.taskById('p1'), isNull);
       await c.dispose();
+    });
+
+    test('removeTask(deleteFiles):可选同时删除缓存目录与 PDF/CBZ 产物', () async {
+      final oldOverride = Config.dirOverride;
+      Config.dirOverride = tmp.path;
+      try {
+        final cacheDir =
+            Directory(p.join(Config.dataDirPath, 'cache', '123456'));
+        await cacheDir.create(recursive: true);
+        final cacheFile = File(p.join(cacheDir.path, '001.jpg'));
+        await cacheFile.writeAsString('img');
+        final pdf = File(p.join(tmp.path, 'out.pdf'));
+        await pdf.writeAsString('pdf');
+        final jobs = [
+          {
+            'id': 't1',
+            'url': 'https://e-hentai.org/g/123456/abcdef1234/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'done',
+            'output_path': pdf.path,
+          },
+          {
+            'id': 't2',
+            'url': 'https://e-hentai.org/g/123456/abcdef1234/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'done',
+          },
+        ];
+        File(p.join(tmp.path, 'jobs.json'))
+            .writeAsStringSync(jsonEncode({'tasks': jobs}));
+        final c = Coordinator(
+            config: const Config(),
+            maxConcurrency: 1,
+            persistJobs: true,
+            jobsDir: tmp.path);
+        // deleteFiles:true → 缓存目录与 PDF 产物一并删除
+        expect(c.removeTask('t1', deleteFiles: true), isTrue);
+        for (var i = 0;
+            i < 20 && (cacheDir.existsSync() || pdf.existsSync());
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(cacheDir.existsSync(), isFalse);
+        expect(pdf.existsSync(), isFalse);
+        // deleteFiles:false(默认)→ 只删队列记录,文件保留
+        await cacheDir.create(recursive: true);
+        await cacheFile.writeAsString('img');
+        expect(c.removeTask('t2'), isTrue);
+        await pumpEventQueue();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(cacheDir.existsSync(), isTrue);
+        await c.dispose();
+      } finally {
+        Config.dirOverride = oldOverride;
+      }
     });
 
     test('clearFinished 仅移除终态任务', () async {

@@ -363,6 +363,41 @@ eh2pdf/
 - 注意:首次实现曾把两个哈希挂反对象导致误报"校验失败",经实抓字节比对
   修正(测试夹具注释了该坑)。
 
+## 12.10 M2.7 队列体验与设置增量(2026-08-25,按用户反馈 7 项 + 1 BUG)
+
+均按"JHenTai 有近似功能则用其方案"审计(AUDIT_JHENTAI.md §14-18):
+
+- **BUG 修复:暂停后恢复需二次确认 + 进度归零**。`ConvertTask.confirmed`
+  首轮确认后置 true 并持久化,`_run` 仅在 `requireConfirm && !confirmed`
+  时进入 awaitingConfirm → 暂停/恢复、应用重启不再二次确认;`direct.dart`
+  下载进度以 `manifest.pages.length` 为起点(复用缓存页不重复计数),
+  恢复后进度条从既有进度继续而非归零。
+- **暂停/恢复不弹确认**(JHenTai 下载页同款,非破坏性):卡片按钮/全部暂停/
+  批量暂停全部直行。
+- **删除可选连带删除文件**(JHenTai deleteTask/deleteTaskAndImages):
+  `showEhDeleteConfirm` 复选框 → `Coordinator.removeTask(deleteFiles:)`
+  删除 cache/{gid} 目录与 PDF/CBZ 产物(运行中任务在阶段边界排空后删除)。
+- **标题默认日语原版,设置可改**(JHenTai SiteSetting.preferJapaneseTitle,
+  默认 true):`AppSettings.preferJapaneseTitle` + `GalleryMeta.withDisplayTitle`;
+  任务卡/封面页/PDF 元数据/CBZ ComicInfo 统一生效;`parseGalleryPage` 补 #gj 提取。
+- **确认窗口与收藏夹/搜索导入显示封面**(JHenTai #gd1 style 正则 + 缩略图加载):
+  `EhClient.extractCoverUrl`(img[data-src] 优先,回退 #gd1 > div style 正则);
+  `CoverFetcher` 复用 `EhClient.buildDio`(代理/前置/Cookie 同栈)+ 内存缓存;
+  `EhCoverImage` 组件用于 PreviewSheet(画廊封面)与 BrowseSheet(列表缩略图)。
+- **EhTagTranslation 手动更新 + 自动更新间隔 + 版本显示**(JHenTai
+  tag_translation_service + 设置页 `_buildTagTranslate`):`TagDb` 缓存附加
+  `updated_at`;设置页显示版本/更新时间、手动更新按钮、间隔下拉
+  (从不/每天/每3天/每周/每两周/每月,默认 24h);启动后 `TagDbAutoUpdater`
+  按间隔静默检查(失败不打扰)。
+- **并发上限 16、默认 4**(用户指定,非照搬 JHenTai 默认 6):设置滑杆与
+  coordinator clamp 同步放宽。
+- **默认下载方式 = 直下图廊**:`ConvertOptions.mode` 默认 direct、主页下拉
+  默认直下、CLI `--mode` 默认 direct(自动/归档仍可选)。
+
+验证:core 95 项测试全绿(新增 confirmed 持久化/删除含文件/标题偏好/封面
+解析/TagDb 时间戳等),app 4 项测试全绿,analyze 零问题;Linux/Android 构建
+与产物冒烟见发布说明。
+
 ## 13. 参考链接
 
 - EH 官方 API:<https://ehwiki.org/wiki/API> · 归档系统:<https://ehwiki.org/wiki/Archives>

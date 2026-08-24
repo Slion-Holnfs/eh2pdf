@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'platform/services.dart';
+import 'services/tagdb_updater.dart';
 import 'state.dart';
 import 'ui/home_page.dart';
 import 'workers/coordinator_host.dart';
@@ -25,6 +27,8 @@ Future<void> main() async {
   await PlatformServices.init();
   await CoordinatorHost.instance.start();
   await AppState.instance.init();
+  // 按设置间隔后台检查 EhTagTranslation 更新(失败静默)
+  unawaited(TagDbAutoUpdater.updateIfDue());
   runApp(const Eh2pdfApp());
 }
 

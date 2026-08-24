@@ -1,10 +1,11 @@
-/// 转前预览:元数据解析完成后、下载开始前的确认面板。
+/// 转前预览:元数据解析完成后、下载开始前的确认面板(含画廊封面)。
 library;
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
 import '../state.dart';
+import 'cover_image.dart';
 
 class PreviewSheet extends StatelessWidget {
   const PreviewSheet({super.key, required this.task});
@@ -22,6 +23,8 @@ class PreviewSheet extends StatelessWidget {
     final preview = AppState.instance.previewOf(task.id) ?? const {};
     final tags = (preview['tags'] as List? ?? const []).cast<Map>();
     const maxTags = 80;
+    final coverUrl = preview['cover_url'] as String?;
+    final cover = ehCoverParams(task.options.accountName);
 
     return DraggableScrollableSheet(
       expand: false,
@@ -40,6 +43,22 @@ class PreviewSheet extends StatelessWidget {
               controller: controller,
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               children: [
+                if (coverUrl != null && coverUrl.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Center(
+                      child: EhCoverImage(
+                        url: coverUrl,
+                        cookie: cover.cookie,
+                        proxy: cover.proxy,
+                        userAgent: cover.userAgent,
+                        domainFronting: cover.fronting,
+                        width: 180,
+                        height: 250,
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  ),
                 Text(
                   preview['title'] as String? ?? task.meta?.title ?? task.url,
                   style: const TextStyle(

@@ -127,4 +127,52 @@ void main() {
       expect(EhClient.proxyDirective('http://'), isNull);
     });
   });
+
+  group('extractCoverUrl(移植自 JHenTai #gd1 解析)', () {
+    test('img[data-src] 标记', () {
+      final url = EhClient.extractCoverUrl(
+          '<div id="gd1"><div><img id="gd1" data-src="https://ehgt.org/g/100/cover.jpg"/></div></div>');
+      expect(url, 'https://ehgt.org/g/100/cover.jpg');
+    });
+
+    test('// 前缀补 https', () {
+      final url = EhClient.extractCoverUrl(
+          '<div id="gd1"><img src="//ehgt.org/g/100/cover.jpg"/></div>');
+      expect(url, 'https://ehgt.org/g/100/cover.jpg');
+    });
+
+    test('回退 #gd1 > div style url()(JHenTai 同款正则)', () {
+      final url = EhClient.extractCoverUrl(
+          '<div id="gd1"><div style="position:relative; width:250px;height:356px;background:transparent url(https://ehgt.org/g/100/cover.jpg) 0 0 no-repeat"></div></div>');
+      expect(url, 'https://ehgt.org/g/100/cover.jpg');
+    });
+
+    test('无封面 → null', () {
+      expect(EhClient.extractCoverUrl('<html></html>'), isNull);
+    });
+  });
+
+  group('parseGalleryPage 日语标题', () {
+    test('#gj 提取 titleJpn', () {
+      final client = EhClient(session: EhSession(), limiter: RateLimiter());
+      final meta = client.parseGalleryPage(
+        '<html><head><title>Romanized Title - E-Hentai Galleries</title></head>'
+        '<body><h1 id="gn">Romanized Title</h1><h1 id="gj">日本語タイトル</h1></body></html>',
+        parseUrl('https://e-hentai.org/g/123456/abcdef1234/')!,
+        'abcdef1234',
+      );
+      expect(meta.title, 'Romanized Title');
+      expect(meta.titleJpn, '日本語タイトル');
+    });
+
+    test('无 #gj → titleJpn null', () {
+      final client = EhClient(session: EhSession(), limiter: RateLimiter());
+      final meta = client.parseGalleryPage(
+        '<html><head><title>T - E-Hentai Galleries</title></head></html>',
+        parseUrl('https://e-hentai.org/g/123456/abcdef1234/')!,
+        'abcdef1234',
+      );
+      expect(meta.titleJpn, isNull);
+    });
+  });
 }

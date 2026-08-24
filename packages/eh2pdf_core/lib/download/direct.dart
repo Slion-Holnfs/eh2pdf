@@ -20,6 +20,9 @@ import '../parser.dart';
 import 'error_page.dart';
 import 'manifest.dart';
 
+/// 单页处理结果:复用缓存(已计入起始进度)还是新完成。
+enum PageOutcome { reused, completed }
+
 class DirectDownloader {
   DirectDownloader({
     required this.client,
@@ -84,6 +87,9 @@ class DirectDownloader {
   ///  - 原图下载后用图页 /r/<sha1> 校验字节(SHA-1 内容寻址);
   ///  - 每页写入 {gid}/manifest.json;再次转换时清单命中且文件 sha1
   ///    一致 → 直接复用缓存文件,不发任何请求。
+  ///
+  /// 断点进度:起始 done 取 manifest 已完成页数(暂停/恢复、应用重启后
+  /// 进度不再归零),复用页不重复计数,新完成页继续累加。
   Future<List<String>> downloadAll(
     ParsedUrl u,
     GalleryMeta meta,
@@ -99,22 +105,27 @@ class DirectDownloader {
         GalleryManifest.load(cacheRoot, meta.gid, token: meta.token);
 
     final queue = Queue<int>.from(List.generate(pages.length, (i) => i));
-    var done = 0;
-    var total = pages.length;
+    var done = manifest.pages.length.clamp(0, pages.length);
+    final total = pages.length;
+    // 立即汇报断点进度(UI 进度条在恢复时从既有进度继续)
+    onProgress?.call(done, total);
 
     Future<void> worker() async {
       while (queue.isNotEmpty) {
         final i = queue.removeFirst();
         final (pagePath, n) = pages[i];
-        await _downloadOne(
+        final outcome = await _downloadOne(
           pagePath,
           dir.path,
           n,
           manifest,
           onPageDone: () => manifest.save(cacheRoot),
         );
-        done++;
-        onProgress?.call(done, total);
+        if (outcome == PageOutcome.completed) {
+          done++;
+          if (done > total) done = total; // 陈旧清单条目被重新下载的护栏
+          onProgress?.call(done, total);
+        }
         if (queue.isNotEmpty) {
           await Future<void>.delayed(Duration(
               milliseconds: pageDelayMs ~/ 2 + _rand.nextInt(pageDelayMs)));
@@ -141,7 +152,7 @@ class DirectDownloader {
     return out;
   }
 
-  Future<void> _downloadOne(
+  Future<PageOutcome> _downloadOne(
     String pagePath,
     String dir,
     int n,
@@ -153,7 +164,7 @@ class DirectDownloader {
     if (entry?.file != null) {
       final f = File(p.join(dir, entry!.file!));
       if (f.existsSync() && sha1Hex(await f.readAsBytes()) == entry.sha1) {
-        return;
+        return PageOutcome.reused;
       }
     }
 
@@ -167,7 +178,7 @@ class DirectDownloader {
           file: p.basename(f.path),
         );
         onPageDone();
-        return;
+        return PageOutcome.completed;
       }
     }
 
@@ -221,7 +232,7 @@ class DirectDownloader {
           fshash: info.originalHash,
         );
         onPageDone();
-        return;
+        return PageOutcome.completed;
       } on EHImageException {
         rethrow; // 类型化错误直接上抛,不进入盲重试
       } on EHParseException {

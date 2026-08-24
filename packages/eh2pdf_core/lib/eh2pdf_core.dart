@@ -11,6 +11,7 @@ export 'client/retry.dart';
 export 'client/fronting.dart';
 export 'client/session.dart';
 export 'client/eh.dart';
+export 'client/cover.dart';
 export 'client/account.dart';
 export 'download/direct.dart';
 export 'download/error_page.dart';

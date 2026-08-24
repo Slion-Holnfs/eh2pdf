@@ -176,13 +176,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void batchRemove(Iterable<String> ids) {
+  void batchRemove(Iterable<String> ids, {bool deleteFiles = false}) {
     for (final id in ids) {
-      CoordinatorHost.instance.remove(id);
+      CoordinatorHost.instance.remove(id, deleteFiles: deleteFiles);
     }
   }
 
-  void removeTask(String id) => CoordinatorHost.instance.remove(id);
+  void removeTask(String id, {bool deleteFiles = false}) =>
+      CoordinatorHost.instance.remove(id, deleteFiles: deleteFiles);
 
   void clearFinished() => CoordinatorHost.instance.clearFinished();
 

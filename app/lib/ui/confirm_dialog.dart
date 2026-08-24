@@ -36,3 +36,57 @@ Future<bool> showEhConfirm(
   );
   return result == true;
 }
+
+/// 删除确认对话框:可选「同时删除已下载文件」。
+///
+/// 镜像 JHenTai 下载页长按菜单的 deleteTask(仅删任务)/
+/// deleteTaskAndImages(任务+图片)两项——这里用复选框等价表达。
+/// 取消返回 null。
+Future<({bool deleteFiles})?> showEhDeleteConfirm(
+  BuildContext context, {
+  required String title,
+  required String content,
+  String okText = '删除',
+  bool deleteFilesDefault = false,
+}) {
+  var deleteFiles = deleteFilesDefault;
+  return showDialog<({bool deleteFiles})>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) => AlertDialog(
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(content),
+            const SizedBox(height: 8),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: deleteFiles,
+              title: const Text('同时删除已下载文件(缓存图片/PDF/CBZ)'),
+              onChanged: (v) => setState(() => deleteFiles = v ?? false),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(null),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () =>
+                Navigator.of(ctx).pop((deleteFiles: deleteFiles)),
+            child: Text(okText),
+          ),
+        ],
+      ),
+    ),
+  );
+}

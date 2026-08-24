@@ -112,6 +112,27 @@ class GalleryMeta {
     );
   }
 
+  /// 按标题语言偏好选择显示标题(移植自 JHenTai convert_util:
+  /// `SiteSetting.preferJapaneseTitle.isTrue ? (japaneseTitle ?? rawTitle) : rawTitle`)。
+  GalleryMeta withDisplayTitle(bool preferJapanese) {
+    final jpn = titleJpn;
+    if (!preferJapanese || jpn == null || jpn.isEmpty) return this;
+    return GalleryMeta(
+      gid: gid,
+      token: token,
+      site: site,
+      title: jpn,
+      titleJpn: titleJpn,
+      category: category,
+      uploader: uploader,
+      posted: posted,
+      filecount: filecount,
+      filesize: filesize,
+      rating: rating,
+      tags: tags,
+    );
+  }
+
   @override
   String toString() =>
       'GalleryMeta(gid: $gid, title: $title, filecount: $filecount, tags: ${tags.length})';
@@ -283,12 +304,12 @@ class AppSettings {
     this.processing = 'local',
     this.downloadDir,
     this.cacheDir,
-    this.maxConcurrency = 2,
+    this.maxConcurrency = 4,
     this.retry = 3,
     this.timeoutSeconds = 30,
     this.archiveSource = 'auto',
     this.archiveDltype = 'org',
-    this.directConcurrency = 2,
+    this.directConcurrency = 4,
     this.delayJitter = const [1.0, 4.0],
     this.pdfCover = true,
     this.jpegQuality = 95,
@@ -296,6 +317,8 @@ class AppSettings {
     this.userAgent,
     this.globalProxy,
     this.domainFronting = false,
+    this.preferJapaneseTitle = true,
+    this.tagDbAutoUpdateHours = 24,
   });
 
   final String processing;
@@ -324,6 +347,13 @@ class AppSettings {
   /// 默认 false):直连站点 IP + Host 头,绕过 DNS 污染/SNI 封锁。
   final bool domainFronting;
 
+  /// 图廊标题优先日语原版(移植自 JHenTai SiteSetting.preferJapaneseTitle,
+  /// 默认 true);关闭后显示罗马音/翻译标题。
+  final bool preferJapaneseTitle;
+
+  /// EhTagTranslation 自动更新间隔(小时);0 = 从不自动更新。
+  final int tagDbAutoUpdateHours;
+
   Map<String, Object?> toJson() => {
         'processing': processing,
         'download_dir': downloadDir,
@@ -346,6 +376,8 @@ class AppSettings {
           'proxy': globalProxy,
           'domain_fronting': domainFronting,
         },
+        'gallery': {'prefer_japanese_title': preferJapaneseTitle},
+        'tags': {'auto_update_hours': tagDbAutoUpdateHours},
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -353,16 +385,18 @@ class AppSettings {
     final direct = json['direct'] as Map<String, dynamic>? ?? const {};
     final pdf = json['pdf'] as Map<String, dynamic>? ?? const {};
     final http = json['http'] as Map<String, dynamic>? ?? const {};
+    final gallery = json['gallery'] as Map<String, dynamic>? ?? const {};
+    final tags = json['tags'] as Map<String, dynamic>? ?? const {};
     return AppSettings(
       processing: json['processing'] as String? ?? 'local',
       downloadDir: json['download_dir'] as String?,
       cacheDir: json['cache_dir'] as String?,
-      maxConcurrency: json['max_concurrency'] as int? ?? 2,
+      maxConcurrency: json['max_concurrency'] as int? ?? 4,
       retry: json['retry'] as int? ?? 3,
       timeoutSeconds: json['timeout_seconds'] as int? ?? 30,
       archiveSource: archive['source'] as String? ?? 'auto',
       archiveDltype: archive['dltype'] as String? ?? 'org',
-      directConcurrency: direct['image_concurrency'] as int? ?? 2,
+      directConcurrency: direct['image_concurrency'] as int? ?? 4,
       delayJitter: (direct['delay_jitter_s'] as List? ?? const [1.0, 4.0])
           .map((e) => (e as num).toDouble())
           .toList(growable: false),
@@ -372,6 +406,9 @@ class AppSettings {
       userAgent: http['user_agent'] as String?,
       globalProxy: http['proxy'] as String?,
       domainFronting: http['domain_fronting'] as bool? ?? false,
+      preferJapaneseTitle:
+          gallery['prefer_japanese_title'] as bool? ?? true,
+      tagDbAutoUpdateHours: (tags['auto_update_hours'] as num?)?.toInt() ?? 24,
     );
   }
 }

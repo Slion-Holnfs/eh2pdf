@@ -25,7 +25,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final _urlController = TextEditingController();
   final Set<String> _selected = {};
-  String _mode = 'auto';
+  String _mode = 'direct';
   String _source = 'auto';
   bool _cover = true;
   bool _cbz = false;
@@ -103,11 +103,8 @@ class _HomePageState extends State<HomePage> {
           _snack('没有进行中的任务');
           return;
         }
-        final ok = await showEhConfirm(context,
-            title: '全部暂停',
-            content: '暂停全部 $active 个进行中任务(运行中的任务在当前页面完成后生效)?',
-            okText: '暂停');
-        if (ok) state.pauseAll();
+        // 暂停为非破坏性操作,不弹确认(与 JHenTai 下载页一致)
+        state.pauseAll();
       case 'resume_all':
         final paused =
             state.tasks.where((t) => t.state == TaskState.paused).length;
@@ -179,27 +176,25 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     final n = ids.length;
-    bool ok;
-    if (op == 'pause') {
-      ok = await showEhConfirm(context,
-          title: '批量暂停',
-          content: '暂停选中的 $n 个任务(运行中的在当前页面完成后生效)?',
-          okText: '暂停');
-    } else if (op == 'resume') {
-      ok = true; // 继续为非破坏性操作,无需确认
-    } else if (op == 'cancel') {
+    bool ok = true;
+    bool deleteFiles = false;
+    if (op == 'cancel') {
       ok = await showEhConfirm(context,
           title: '批量取消',
           content: '取消选中的 $n 个任务?',
           okText: '取消',
           danger: true);
-    } else {
-      ok = await showEhConfirm(context,
+    } else if (op == 'delete') {
+      final r = await showEhDeleteConfirm(context,
           title: '批量删除',
-          content: '删除选中的 $n 个任务(运行中的会先取消)?',
-          okText: '删除',
-          danger: true);
+          content: '删除选中的 $n 个任务(运行中的会先取消)?');
+      if (r == null) {
+        ok = false;
+      } else {
+        deleteFiles = r.deleteFiles;
+      }
     }
+    // pause/resume 为非破坏性操作,不弹确认(与 JHenTai 下载页一致)
     if (!ok || !mounted) return;
     final state = AppState.instance;
     switch (op) {
@@ -210,7 +205,7 @@ class _HomePageState extends State<HomePage> {
       case 'cancel':
         state.batchCancel(ids);
       case 'delete':
-        state.batchRemove(ids);
+        state.batchRemove(ids, deleteFiles: deleteFiles);
     }
     setState(() => _selected.removeAll(ids));
   }
@@ -545,21 +540,13 @@ class _TaskCard extends StatelessWidget {
     );
   }
 
-  /// 暂停/取消/删除均先弹确认框,确认后立即执行(镜像 JHenTai 的
-  /// confirmDestructiveAction 模式)。
+  /// 暂停/恢复不弹确认(与 JHenTai 下载页一致,非破坏性);
+  /// 取消/删除仍先确认,删除可选是否连带删除已下载文件。
   Widget _buildActions(BuildContext context) {
     final pause = IconButton(
       tooltip: '暂停',
       icon: const Icon(Icons.pause_circle_outline),
-      onPressed: () async {
-        final ok = await showEhConfirm(context,
-            title: '暂停任务',
-            content: task.state == TaskState.running
-                ? '任务正在下载,暂停将在当前页面完成后生效(已下载进度保留,可继续)。'
-                : '暂停该排队任务?',
-            okText: '暂停');
-        if (ok) AppState.instance.pause(task.id);
-      },
+      onPressed: () => AppState.instance.pause(task.id),
     );
     final resume = IconButton(
       tooltip: '继续',
@@ -584,14 +571,14 @@ class _TaskCard extends StatelessWidget {
       tooltip: '删除任务',
       icon: const Icon(Icons.delete_outline),
       onPressed: () async {
-        final ok = await showEhConfirm(context,
+        final r = await showEhDeleteConfirm(context,
             title: '删除任务',
             content: task.state == TaskState.running
-                ? '任务正在下载,删除将同时取消(在阶段边界生效),确定?'
-                : '从队列中删除该任务?',
-            okText: '删除',
-            danger: true);
-        if (ok) AppState.instance.removeTask(task.id);
+                ? '任务正在下载,删除将同时取消(在阶段边界生效)。'
+                : '从队列中删除该任务?');
+        if (r != null) {
+          AppState.instance.removeTask(task.id, deleteFiles: r.deleteFiles);
+        }
       },
     );
     final share = IconButton(

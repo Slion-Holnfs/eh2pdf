@@ -39,11 +39,11 @@ class ConvertCommand extends Command<void> {
       ..addOption('out', abbr: 'o', help: '输出目录(默认当前目录)')
       ..addOption('account', abbr: 'a', help: '使用的账号名(默认第一个启用的账号)')
       ..addOption('concurrency',
-          abbr: 'c', defaultsTo: '2', help: '图片下载并发路数')
+          abbr: 'c', defaultsTo: '4', help: '图片下载并发路数')
       ..addOption('mode',
-          defaultsTo: 'auto',
+          defaultsTo: 'direct',
           allowed: ['auto', 'archive', 'direct'],
-          help: '下载模式(默认 auto:有 AAH 密钥则归档,否则直下)')
+          help: '下载模式(默认 direct:直下图廊;auto:有 AAH 密钥则归档,否则直下)')
       ..addOption('source',
           defaultsTo: 'auto',
           allowed: ['auto', 'official', 'aah'],

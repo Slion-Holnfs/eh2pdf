@@ -1,10 +1,11 @@
-/// 收藏夹/搜索导入:解析列表页,勾选图廊批量入队。
+/// 收藏夹/搜索导入:解析列表页,勾选图廊批量入队(列表项带封面缩略图)。
 library;
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
 import '../state.dart';
+import 'cover_image.dart';
 
 class BrowseSheet extends StatefulWidget {
   const BrowseSheet({super.key});
@@ -173,9 +174,22 @@ class _BrowseSheetState extends State<BrowseSheet> {
                               itemCount: state.browseEntries.length,
                               itemBuilder: (_, i) {
                                 final e = state.browseEntries[i];
+                                final thumb = e.thumbUrl;
+                                final cover = ehCoverParams(_account);
                                 return CheckboxListTile(
                                   dense: true,
                                   value: _selected.contains(e.gid),
+                                  secondary: thumb == null
+                                      ? null
+                                      : EhCoverImage(
+                                          url: thumb,
+                                          cookie: cover.cookie,
+                                          proxy: cover.proxy,
+                                          userAgent: cover.userAgent,
+                                          domainFronting: cover.fronting,
+                                          width: 48,
+                                          height: 48,
+                                        ),
                                   title: Text(e.title,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis),

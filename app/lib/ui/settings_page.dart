@@ -26,6 +26,11 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _userAgent;
   late final TextEditingController _globalProxy;
   late bool _domainFronting;
+  late bool _preferJapaneseTitle;
+  late int _tagDbAutoHours;
+  String? _tagDbVersion;
+  DateTime? _tagDbUpdatedAt;
+  bool _tagDbLoading = false;
   late String _archiveSource;
   late String _archiveDltype;
   late int _maxConcurrency;
@@ -47,12 +52,22 @@ class _SettingsPageState extends State<SettingsPage> {
     _userAgent = TextEditingController(text: s.userAgent ?? '');
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
     _domainFronting = s.domainFronting;
+    _preferJapaneseTitle = s.preferJapaneseTitle;
+    _tagDbAutoHours = s.tagDbAutoUpdateHours;
     _archiveSource = s.archiveSource;
     _archiveDltype = s.archiveDltype;
     _maxConcurrency = s.maxConcurrency;
     _directConcurrency = s.directConcurrency;
     _pdfCover = s.pdfCover;
     _jpegQuality = s.jpegQuality.toDouble();
+    // 异步载入本地 EhTagTranslation 版本(设置页展示)
+    TagDb.loadOrNull(Config.dataDirPath).then((db) {
+      if (!mounted) return;
+      setState(() {
+        _tagDbVersion = db?.version;
+        _tagDbUpdatedAt = db?.updatedAt;
+      });
+    });
   }
 
   @override
@@ -96,6 +111,8 @@ class _SettingsPageState extends State<SettingsPage> {
       globalProxy:
           _globalProxy.text.trim().isEmpty ? null : _globalProxy.text.trim(),
       domainFronting: _domainFronting,
+      preferJapaneseTitle: _preferJapaneseTitle,
+      tagDbAutoUpdateHours: _tagDbAutoHours,
     );
     await Config(accounts: cfg.accounts, aahKeys: cfg.aahKeys, settings: updated)
         .save();
@@ -155,6 +172,16 @@ class _SettingsPageState extends State<SettingsPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          _section('图廊'),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('标题优先日语原版'),
+            subtitle: const Text(
+                '图廊标题默认显示日语原版(与 JHenTai preferJapaneseTitle 一致);'
+                '关闭后显示罗马音/翻译标题'),
+            value: _preferJapaneseTitle,
+            onChanged: (v) => setState(() => _preferJapaneseTitle = v),
+          ),
           _section('下载'),
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -209,8 +236,8 @@ class _SettingsPageState extends State<SettingsPage> {
             title: Text('全局任务并发: $_maxConcurrency'),
             subtitle: Slider(
               min: 1,
-              max: 8,
-              divisions: 7,
+              max: 16,
+              divisions: 15,
               value: _maxConcurrency.toDouble(),
               label: '$_maxConcurrency',
               onChanged: (v) => setState(() => _maxConcurrency = v.round()),
@@ -221,8 +248,8 @@ class _SettingsPageState extends State<SettingsPage> {
             title: Text('直下图片并发: $_directConcurrency'),
             subtitle: Slider(
               min: 1,
-              max: 8,
-              divisions: 7,
+              max: 16,
+              divisions: 15,
               value: _directConcurrency.toDouble(),
               label: '$_directConcurrency',
               onChanged: (v) => setState(() => _directConcurrency = v.round()),
@@ -298,6 +325,37 @@ class _SettingsPageState extends State<SettingsPage> {
             decoration: const InputDecoration(
                 labelText: 'CJK 字体路径(可选,自动探测系统字体)'),
           ),
+          _section('标签汉化 (EhTagTranslation)'),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(_tagDbLoading
+                ? '更新中...'
+                : _tagDbVersion == null
+                    ? '未安装(转换时自动下载)'
+                    : '版本: $_tagDbVersion'),
+            subtitle: _tagDbUpdatedAt == null
+                ? const Text('标签中文翻译库,数据来自 EhTagTranslation/Database')
+                : Text(
+                    '更新时间: ${_tagDbUpdatedAt!.toLocal().toString().substring(0, 16)}'),
+            trailing: IconButton(
+              tooltip: '手动更新',
+              icon: const Icon(Icons.refresh),
+              onPressed: _tagDbLoading ? null : _updateTagDb,
+            ),
+          ),
+          DropdownButtonFormField<int>(
+            initialValue: _tagDbAutoHours,
+            items: const [
+              DropdownMenuItem(value: 0, child: Text('从不自动更新')),
+              DropdownMenuItem(value: 24, child: Text('每天')),
+              DropdownMenuItem(value: 72, child: Text('每 3 天')),
+              DropdownMenuItem(value: 168, child: Text('每周')),
+              DropdownMenuItem(value: 336, child: Text('每两周')),
+              DropdownMenuItem(value: 720, child: Text('每月')),
+            ],
+            onChanged: (v) => setState(() => _tagDbAutoHours = v ?? 0),
+            decoration: const InputDecoration(labelText: '自动更新间隔'),
+          ),
           _section('HTTP'),
           TextField(
             controller: _userAgent,
@@ -335,4 +393,29 @@ class _SettingsPageState extends State<SettingsPage> {
         child: Text(title,
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
       );
+
+  /// 手动更新 EhTagTranslation(镜像 JHenTai tagTranslationService
+  /// fetchDataFromGithub:下载 release 资产 → 解析 → 本地缓存,展示版本)。
+  Future<void> _updateTagDb() async {
+    setState(() => _tagDbLoading = true);
+    try {
+      final s = Config.load().settings;
+      final db = await TagDb.fetch(Config.dataDirPath,
+          proxy: s.globalProxy, userAgent: s.userAgent);
+      if (!mounted) return;
+      setState(() {
+        _tagDbLoading = false;
+        _tagDbVersion = db.version;
+        _tagDbUpdatedAt = db.updatedAt;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content:
+              Text('标签库已更新至 ${db.version}(${db.tagCount} 个标签)')));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _tagDbLoading = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('标签库更新失败: $e')));
+    }
+  }
 }

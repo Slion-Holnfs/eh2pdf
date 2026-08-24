@@ -180,9 +180,71 @@ A = `/tmp/jhentai-app`(Flutter + GetX);B = `/home/rumia/Code/Code/Python/eh2pdf`
 - 选择器:设置页用 `file_picker` 包选目录(如 `setting_download_page.dart` L344/360)。
 - 持久化:`LocalConfigService`(Drift/SQLite,`configKey/subConfigKey/value/utime` 表);各 setting 类继承 `JHLifeCircleBeanWithConfigStorage`,以 `applyBeanConfig/toConfigString`(JSON)读写。
 
-**我们现状一句话**:`app/lib/ui/confirm_dialog.dart` `showEhConfirm`(L7-38,title/content/okText/danger 返回 bool,镜像 EHDialog);`settings_page.dart` 用 `file_picker.getDirectoryPath`(L129);`config.dart` JSON 文件 `~/.config/eh2pdf/config.json` + `Config.load/save`;另有 `browse_sheet`(收藏/搜索勾选入队)、`login_sheet`、`accounts_page`、`keys_page`、`browser_import_sheet`(浏览器 cookie 导入)。
+**我们现状一句话**:`app/lib/ui/confirm_dialog.dart` `showEhConfirm`(title/content/okText/danger 返回 bool,镜像 EHDialog)+ `showEhDeleteConfirm`(删除可选「同时删除已下载文件」复选框,镜像 JHenTai 长按菜单 deleteTask/deleteTaskAndImages 两项);`settings_page.dart` 用 `file_picker.getDirectoryPath`;`config.dart` JSON 文件 `~/.config/eh2pdf/config.json` + `Config.load/save`;另有 `browse_sheet`(收藏/搜索勾选入队,带封面缩略图)、`login_sheet`、`accounts_page`、`keys_page`、`browser_import_sheet`(浏览器 cookie 导入)。
 
 **建议**:`已对齐`。确认框 + file_picker + JSON 配置三处等价。JHenTai 用 SQLite(更强、可事务/按 key 更新),我们用单 JSON 文件(更简单,够用)。保留我们的 JSON;若后续配置项激增或需原子按 key 更新,再考虑引入 drift(不必要,暂不)。
+
+---
+
+## 14. 暂停/恢复与删除语义(2025 修复轮)
+
+**JHenTai 关键实现**
+- 暂停/恢复:下载页暂停按钮直接调用 `downloadService.pauseDownloadGallery`,**不弹确认**(非破坏性操作);恢复同样直接 `startDownloadGallery`。进度保留由每图状态持久化(DB)承担,恢复后从既有图片续下。
+- 删除:长按任务弹出 `EHContextMenuAction` 两项——`deleteTask`(仅删任务记录,`handleRemoveItem(gallery, false)`)与 `deleteTaskAndImages`(任务+已下载图片,`handleRemoveItem(gallery, true)` → `confirmDestructiveAction` → `downloadService.deleteGallery(deleteImages:)`)。多选删除 `handleMultiDelete` 同款确认。
+
+**我们实现(已对齐)**
+- `coordinator.dart` `ConvertTask.confirmed`:首轮转前确认后置 true 并持久化;`_run` 中 `requireConfirm && !confirmed` 才进入 `awaitingConfirm` → **暂停/恢复、应用重启不再要求二次确认**。
+- 进度保留:`direct.dart` `downloadAll` 起始 `done = manifest.pages.length`(暂停/重启后从既有完成页数继续),复用缓存页不重复计数;`t.pageDone/pageTotal` 不因 resume 归零。
+- UI 暂停/恢复(卡片按钮、全部暂停、批量暂停)不再弹确认框,与 JHenTai 一致。
+- 删除:卡片/批量删除走 `showEhDeleteConfirm`(复选框「同时删除已下载文件」);`Coordinator.removeTask(deleteFiles:)` 删除 `cache/{gid}` 目录与 PDF/CBZ 产物(镜像 `deleteTaskAndImages`);运行中任务在阶段边界删除后一并清文件。
+
+---
+
+## 15. 标题语言偏好(移植 JHenTai SiteSetting.preferJapaneseTitle)
+
+**JHenTai 关键实现**
+- `site_setting.dart` `preferJapaneseTitle = true.obs`(默认 **true**);`convert_util.dart` L79:`preferJapaneseTitle.isTrue ? (japaneseTitle ?? rawTitle) : rawTitle`;解析层 `eh_spider_parser` `#gn`(罗马音/翻译标题)+ `#gj`(日语原版标题)。
+
+**我们实现(已对齐)**
+- `models.dart` `AppSettings.preferJapaneseTitle`(默认 true,json `gallery.prefer_japanese_title`);设置页开关「标题优先日语原版」。
+- `GalleryMeta.withDisplayTitle(preferJapanese)`:preferJapanese 且 `titleJpn` 非空时以日语原版作为显示标题——任务卡/封面页/PDF 元数据/CBZ ComicInfo 统一生效(镜像 convert_util 语义);`parseGalleryPage` 补 `#gj` 提取(此前仅 `<title>`)。
+
+---
+
+## 16. 封面展示(确认窗口 + 收藏夹/搜索导入)
+
+**JHenTai 关键实现**
+- 封面 URL:`eh_spider_parser.dart` `detailPage2GalleryAndDetailAndApikey` L264-270:`#gd1 > div` style 正则 `width:(\d+)px.*height:(\d+)px.*url\((.*)\)`。
+- 缩略图加载:收藏夹/列表页经 `eh_cache_manager`(flutter_cache_manager + Cookie 头)展示 `Gallery.cover`。
+
+**我们实现(已对齐)**
+- `eh.dart` `EhClient.extractCoverUrl`:优先 `#gd1 img[data-src/src]`,回退 JHenTai 同款 style 正则;coordinator 在元数据阶段顺带拉画廊页取封面,注入 preview 事件(`cover_url`)。
+- `client/cover.dart` `CoverFetcher`:复用 `EhClient.buildDio`(同款代理/域名前置/TLS 豁免/Cookie/UA 栈)+ 进程内 LRU 缓存;`app/lib/ui/cover_image.dart` `EhCoverImage` 组件:确认窗口(PreviewSheet)展示画廊封面、BrowseSheet 列表项展示缩略图,失败显示占位图标。
+
+---
+
+## 17. EhTagTranslation 更新与版本(移植 JHenTai tag_translation_service)
+
+**JHenTai 关键实现**
+- `tag_translation_service.dart`:`downloadUrl`(jsdelivr 镜像)→ `ehRequest.download`(重试 5 次,onReceiveProgress 显示 MB)→ 解析 `head.committer.when` 作 timeStamp,与本地比对,相同则跳过并删临时文件;写入 SQLite。
+- 设置页 `setting_preference_page.dart` `_buildTagTranslate`:刷新按钮(idle 态 `fetchDataFromGithub`)、成功态显示 `version: {timeStamp}`、失败态 `downloadFailed`、下载中显示进度;开关开启且未成功时自动拉取。
+
+**我们实现(已对齐,按需裁剪)**
+- `tags/db.dart` `TagDb`:下载官方 release 资产 `db.text.json.gz`(github releases/latest)→ gzip 解压 → 解析 `version`;缓存 JSON 附加 `updated_at`(更新时间)。
+- 设置页「标签汉化 (EhTagTranslation)」区块:显示当前版本与更新时间、手动更新按钮(进度/成功/失败 SnackBar)、自动更新间隔下拉(从不/每天/每 3 天/每周/每两周/每月 → `tags.auto_update_hours`,默认 24)。
+- `app/lib/services/tagdb_updater.dart`:启动后按间隔静默检查更新(镜像 JHenTai `doAfterBeanReady` 的启动拉取),失败不打扰用户。
+- 说明:JHenTai 用 jsdelivr 镜像 + SQLite 全量 TagData(含 intro/links 供搜索),我们只需 ns:tag→中文名映射,故用 github release 官方资产 + JSON 缓存即可(数据同源 EhTagTranslation/Database)。
+
+---
+
+## 18. 并发与默认下载方式
+
+**JHenTai 关键实现**
+- `download_setting.dart`:`downloadTaskConcurrency = 6.obs`(默认 6),设置页滑杆可调;`downloadOriginalImageByDefault = false.obs`(默认下重采样图)。
+
+**我们实现(按用户要求调整,非照搬默认值)**
+- 并发:全局任务并发与直下图片并发默认 **4**、滑杆上限 **16**(`coordinator` clamp 同步放宽到 16;旧 clamp 为 8)。
+- 默认下载方式:`ConvertOptions.mode` 默认 **direct**(直下图廊);主页模式下拉默认「直下」;CLI `--mode` 默认 `direct`。原「自动(AAH 归档优先)」仍可通过下拉/参数选择。
 
 ---
 

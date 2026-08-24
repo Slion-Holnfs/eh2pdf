@@ -199,7 +199,7 @@ eh2pdf/
 |---|---|---|
 | **M0 核心闭环** ✅ 完成 | Dart workspace 骨架;parser/EH 客户端/元数据;账号校验;直下图廊(断点续传);Content Warning 跳过;pdf/build;Dart CLI | 11 项单测 + analyze 全绿;真实图廊端到端验证通过(画廊 URL + /s/ 图页链接,含 exhentai 账号) |
 | **M1 多线程与归档** ✅ 完成 | isolate 池(转码多线程)+ 官方归档 + AAH 密钥池(余额快照/冷却/轮询)+ zip 解包 + 封面(纯文本页,CJK 字体解析链)+ 标签汉化(43939 条)+ CBZ 导出 | 24 项单测全绿;实测:封面 31 标签全汉化、WebP 转码后 PDF 20.8MB→5.2MB;待实网验证:AAH 密钥池与官方归档(需你的密钥/确认消耗 GP) |
-| **M2 三端应用** | Flutter UI(任务/账号/密钥/设置);Android 前台服务;托盘/通知;平台封装 | 三端安装包可用;Android 后台任务可续跑;完整流程走通 |
+| **M2 三端应用** ✅ 进行中 | Flutter UI(任务队列/账号/密钥/设置/转前预览/收藏夹搜索导入);coordinator 任务编排(队列/状态机/账号租约/取消/重启恢复);Android 前台服务(dataSync);托盘/通知 | Linux 桌面端构建+渲染冒烟通过;Android APK 构建验证中;Windows 工程已生成待 Windows 主机构建;Android 真机续跑待设备 |
 | **M3 加固发布** | 断点续传/重启恢复;调度优先级;可选 server + Web UI;三端 CI;测试补齐 | 任务中断可恢复;CI 三端产物;关键路径测试覆盖 ≥80% |
 
 ## 11. 依赖清单(草案)
@@ -227,6 +227,25 @@ eh2pdf/
 | 动图保留(CBZ) | PDF 路径:动图取首帧;CBZ 路径:保留原 GIF/APNG 原文件;清单中注明 | M1 |
 
 未采纳(按用户选择):PDF 书签/缩略图索引(8)、局域网遥控(9,可由 server 形态后续自然覆盖)、OCR 文字层(12)。
+
+## 12.5 M2 实现偏差记录(2026-08-25)
+
+- **下载"isolate 池" → coordinator 内 async 并发**:下载为 IO 密集,按 §3.3 原则
+  由单 coordinator isolate 内 N 任务槽 × M 路 async 完成(与 PLAN §3.2 的
+  "每账号一 isolate"相比少一层进程隔离,但限速器本就每账号独立实例,
+  无共享锁问题);CPU 转码仍走 IsolatePool 真并行。预留升级口:若观测到
+  下载抖动影响编排,再把下载下沉 isolate。
+- **jobs.json 替代 M3 的 SQLite 持久化(先行轻量版)**:任务快照 JSON 落盘,
+  重启恢复 running/queued 为排队态,`.part` 断点续传保证增量;M3 换 drift 时
+  迁移成本低(数据仅任务记录,非关键路径)。
+- **构建环境(本机)**:`/home/rumia/Code` 为 VMware 共享目录(vmhgfs-fuse),
+  不支持符号链接 → Flutter 构建在 `~/eh2pdf-build` 镜像目录(rsync)进行;
+  详见 README。另有两处本地补丁:tray_manager 0.5.3 的 app_indicator_new
+  废弃告警加 pragma 抑制;`build/native_assets/linux` 占位目录(jni 包在
+  Linux 无 native assets 产物导致 cmake install 找不到目录)。
+- **Android 前台服务**:flutter_foreground_task v11(dataSync 类型),按钮
+  「取消全部任务」经 sendDataToMain 回 UI;Android 15 的 6h/24h 限制仍在
+  §8 风险表中,分块续跑待 M3。
 
 ## 13. 参考链接
 

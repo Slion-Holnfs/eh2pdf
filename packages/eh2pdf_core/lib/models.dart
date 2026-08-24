@@ -185,6 +185,17 @@ class GalleryEntry {
         'pages': pages,
         'thumb_url': thumbUrl,
       };
+
+  factory GalleryEntry.fromJson(Map<String, dynamic> json) => GalleryEntry(
+        gid: json['gid'] as int,
+        token: json['token'] as String,
+        site: EhSite.values.firstWhere((s) => s.name == json['site'],
+            orElse: () => EhSite.ehentai),
+        title: json['title'] as String? ?? '',
+        category: json['category'] as String?,
+        pages: (json['pages'] as num?)?.toInt(),
+        thumbUrl: json['thumb_url'] as String?,
+      );
 }
 
 /// Archive at Home 第三方归档密钥(M1 起使用)。

@@ -1,0 +1,46 @@
+import 'dart:io';
+
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'platform/services.dart';
+import 'state.dart';
+import 'ui/home_page.dart';
+import 'workers/coordinator_host.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isAndroid) {
+    // 前台服务 TaskHandler 与 UI 通信端口(必须在 runApp 前初始化)
+    FlutterForegroundTask.initCommunicationPort();
+  }
+  if (Platform.isAndroid) {
+    // Android 无 XDG/HOME 语义:配置/数据/cache 挂到 app 私有目录
+    try {
+      Config.dirOverride = (await getApplicationSupportDirectory()).path;
+    } catch (_) {}
+  }
+  await PlatformServices.init();
+  await CoordinatorHost.instance.start();
+  await AppState.instance.init();
+  runApp(const Eh2pdfApp());
+}
+
+class Eh2pdfApp extends StatelessWidget {
+  const Eh2pdfApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'eh2pdf',
+      theme: ThemeData(
+        colorSchemeSeed: const Color(0xFF3F51B5),
+        useMaterial3: true,
+      ),
+      home: const HomePage(),
+      debugShowCheckedModeBanner: false,
+    );
+  }
+}

@@ -5,3 +5,4 @@ environment:
 workspace:
   - packages/eh2pdf_core
   - packages/eh2pdf_cli
+  - app

@@ -1,0 +1,248 @@
+/// 全局设置:下载/归档/PDF/HTTP。
+library;
+
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:flutter/material.dart';
+
+import '../workers/coordinator_host.dart';
+
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  late final TextEditingController _downloadDir;
+  late final TextEditingController _cacheDir;
+  late final TextEditingController _retry;
+  late final TextEditingController _timeout;
+  late final TextEditingController _jitter;
+  late final TextEditingController _cjkFont;
+  late final TextEditingController _userAgent;
+  late final TextEditingController _globalProxy;
+  late String _archiveSource;
+  late String _archiveDltype;
+  late int _maxConcurrency;
+  late int _directConcurrency;
+  late bool _pdfCover;
+  late double _jpegQuality;
+
+  @override
+  void initState() {
+    super.initState();
+    final s = Config.load().settings;
+    _downloadDir = TextEditingController(text: s.downloadDir ?? '');
+    _cacheDir = TextEditingController(text: s.cacheDir ?? '');
+    _retry = TextEditingController(text: '${s.retry}');
+    _timeout = TextEditingController(text: '${s.timeoutSeconds}');
+    _jitter = TextEditingController(
+        text: s.delayJitter.map((e) => e.toString()).join(', '));
+    _cjkFont = TextEditingController(text: s.cjkFont ?? '');
+    _userAgent = TextEditingController(text: s.userAgent ?? '');
+    _globalProxy = TextEditingController(text: s.globalProxy ?? '');
+    _archiveSource = s.archiveSource;
+    _archiveDltype = s.archiveDltype;
+    _maxConcurrency = s.maxConcurrency;
+    _directConcurrency = s.directConcurrency;
+    _pdfCover = s.pdfCover;
+    _jpegQuality = s.jpegQuality.toDouble();
+  }
+
+  @override
+  void dispose() {
+    _downloadDir.dispose();
+    _cacheDir.dispose();
+    _retry.dispose();
+    _timeout.dispose();
+    _jitter.dispose();
+    _cjkFont.dispose();
+    _userAgent.dispose();
+    _globalProxy.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final cfg = Config.load();
+    final s = cfg.settings;
+    final updated = AppSettings(
+      processing: s.processing,
+      downloadDir:
+          _downloadDir.text.trim().isEmpty ? null : _downloadDir.text.trim(),
+      cacheDir: _cacheDir.text.trim().isEmpty ? null : _cacheDir.text.trim(),
+      maxConcurrency: _maxConcurrency,
+      retry: int.tryParse(_retry.text) ?? s.retry,
+      timeoutSeconds: int.tryParse(_timeout.text) ?? s.timeoutSeconds,
+      archiveSource: _archiveSource,
+      archiveDltype: _archiveDltype,
+      directConcurrency: _directConcurrency,
+      delayJitter: _jitter.text
+          .split(',')
+          .map((e) => double.tryParse(e.trim()))
+          .whereType<double>()
+          .toList(),
+      pdfCover: _pdfCover,
+      jpegQuality: _jpegQuality.round(),
+      cjkFont:
+          _cjkFont.text.trim().isEmpty ? null : _cjkFont.text.trim(),
+      userAgent:
+          _userAgent.text.trim().isEmpty ? null : _userAgent.text.trim(),
+      globalProxy:
+          _globalProxy.text.trim().isEmpty ? null : _globalProxy.text.trim(),
+    );
+    await Config(accounts: cfg.accounts, aahKeys: cfg.aahKeys, settings: updated)
+        .save();
+    CoordinatorHost.instance.reloadConfig();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已保存(新任务生效;任务并发数需重启应用)')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('设置'),
+        actions: [
+          IconButton(
+            tooltip: '保存',
+            icon: const Icon(Icons.save_outlined),
+            onPressed: _save,
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _section('下载'),
+          TextField(
+            controller: _downloadDir,
+            decoration: const InputDecoration(labelText: '输出目录(留空=当前目录)'),
+          ),
+          TextField(
+            controller: _cacheDir,
+            decoration: const InputDecoration(labelText: '缓存目录(留空=默认)'),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('全局任务并发: $_maxConcurrency'),
+            subtitle: Slider(
+              min: 1,
+              max: 8,
+              divisions: 7,
+              value: _maxConcurrency.toDouble(),
+              label: '$_maxConcurrency',
+              onChanged: (v) => setState(() => _maxConcurrency = v.round()),
+            ),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('直下图片并发: $_directConcurrency'),
+            subtitle: Slider(
+              min: 1,
+              max: 8,
+              divisions: 7,
+              value: _directConcurrency.toDouble(),
+              label: '$_directConcurrency',
+              onChanged: (v) => setState(() => _directConcurrency = v.round()),
+            ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _retry,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: '重试次数'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: TextField(
+                  controller: _timeout,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: '超时(秒)'),
+                ),
+              ),
+            ],
+          ),
+          TextField(
+            controller: _jitter,
+            decoration: const InputDecoration(
+                labelText: '限速抖动区间(秒, 逗号分隔)',
+                hintText: '如 1.0, 4.0'),
+          ),
+          _section('归档'),
+          DropdownButtonFormField<String>(
+            initialValue: _archiveSource,
+            items: const [
+              DropdownMenuItem(value: 'auto', child: Text('自动(AAH 优先, 失败直下)')),
+              DropdownMenuItem(value: 'aah', child: Text('仅 AAH')),
+              DropdownMenuItem(value: 'official', child: Text('官方归档(消耗 GP)')),
+            ],
+            onChanged: (v) =>
+                setState(() => _archiveSource = v ?? 'auto'),
+            decoration: const InputDecoration(labelText: '归档来源'),
+          ),
+          DropdownButtonFormField<String>(
+            initialValue: _archiveDltype,
+            items: const [
+              DropdownMenuItem(value: 'org', child: Text('原图(org)')),
+              DropdownMenuItem(value: 'res', child: Text('1280px 重采样(res)')),
+            ],
+            onChanged: (v) => setState(() => _archiveDltype = v ?? 'org'),
+            decoration: const InputDecoration(labelText: '官方归档类型'),
+          ),
+          _section('PDF'),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('封面页(标题/链接/汉化标签)'),
+            value: _pdfCover,
+            onChanged: (v) => setState(() => _pdfCover = v),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('JPEG 质量: ${_jpegQuality.round()}'),
+            subtitle: Slider(
+              min: 60,
+              max: 100,
+              divisions: 40,
+              value: _jpegQuality,
+              label: '${_jpegQuality.round()}',
+              onChanged: (v) => setState(() => _jpegQuality = v),
+            ),
+          ),
+          TextField(
+            controller: _cjkFont,
+            decoration: const InputDecoration(
+                labelText: 'CJK 字体路径(可选,自动探测系统字体)'),
+          ),
+          _section('HTTP'),
+          TextField(
+            controller: _userAgent,
+            decoration: const InputDecoration(labelText: 'User-Agent(可选)'),
+          ),
+          TextField(
+            controller: _globalProxy,
+            decoration: const InputDecoration(labelText: '全局代理(可选)'),
+          ),
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: _save,
+            icon: const Icon(Icons.save_outlined),
+            label: const Text('保存设置'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _section(String title) => Padding(
+        padding: const EdgeInsets.only(top: 16, bottom: 8),
+        child: Text(title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+      );
+}

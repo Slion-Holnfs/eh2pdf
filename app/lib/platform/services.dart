@@ -1,0 +1,224 @@
+/// 平台服务:通知(三端)+ 前台服务(Android)+ 托盘/最小化(桌面)。
+library;
+
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:tray_manager/tray_manager.dart';
+import 'package:window_manager/window_manager.dart';
+
+class PlatformServices {
+  PlatformServices._();
+
+  static final FlutterLocalNotificationsPlugin _notifications =
+      FlutterLocalNotificationsPlugin();
+  static int _noteSeq = 0;
+  static bool _fgStarted = false;
+
+  /// 前台服务通知「取消全部任务」按钮回调(由 AppState 注入)。
+  static Future<void> Function()? onCancelAll;
+
+  static const String _channelId = 'eh2pdf_task';
+  static const String _channelName = '转换任务通知';
+
+  static Future<void> init() async {
+    await _initNotifications();
+    if (Platform.isAndroid) await _initForegroundTask();
+    if (Platform.isLinux || Platform.isWindows) await _initDesktop();
+  }
+
+  // ------------------------------------------------------------ 通知
+
+  static Future<void> _initNotifications() async {
+    const settings = InitializationSettings(
+      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+      linux: LinuxInitializationSettings(defaultActionName: '打开'),
+      windows: WindowsInitializationSettings(
+        appName: 'eh2pdf',
+        appUserModelId: 'dev.eh2pdf.eh2pdf_app',
+        guid: '6f6e8b9a-4f3e-4c2f-9f6a-2c5f3b7d8a91',
+      ),
+    );
+    await _notifications.initialize(settings: settings);
+    if (Platform.isAndroid) {
+      await _notifications
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>()
+          ?.requestNotificationsPermission();
+    }
+  }
+
+  static Future<void> notify(String title, String body) async {
+    try {
+      await _notifications.show(
+        id: _noteSeq++,
+        title: title,
+        body: body,
+        notificationDetails: NotificationDetails(
+          android: AndroidNotificationDetails(
+            _channelId,
+            _channelName,
+            importance: Importance.high,
+            priority: Priority.high,
+          ),
+          linux: const LinuxNotificationDetails(),
+          windows: const WindowsNotificationDetails(),
+        ),
+      );
+    } catch (_) {
+      // 通知失败不影响主流程
+    }
+  }
+
+  // ------------------------------------------------------------ Android 前台服务
+
+  static Future<void> _initForegroundTask() async {
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: _channelId,
+        channelName: _channelName,
+        channelDescription: '图廊下载/转换进行中的常驻进度通知',
+        onlyAlertOnce: true,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(
+        showNotification: false,
+        playSound: false,
+      ),
+      foregroundTaskOptions: ForegroundTaskOptions(
+        eventAction: ForegroundTaskEventAction.nothing(),
+        autoRunOnBoot: false,
+        autoRunOnMyPackageReplaced: false,
+        allowWakeLock: true,
+        allowWifiLock: true,
+      ),
+    );
+    FlutterForegroundTask.addTaskDataCallback(_onTaskData);
+  }
+
+  static void _onTaskData(Object data) {
+    if (data == 'cancel_all') {
+      onCancelAll?.call();
+    }
+  }
+
+  static Future<void> startForeground(String title, String text) async {
+    if (!Platform.isAndroid) return;
+    try {
+      if (!_fgStarted) {
+        await FlutterForegroundTask.startService(
+          serviceTypes: [ForegroundServiceTypes.dataSync],
+          notificationTitle: title,
+          notificationText: text,
+          notificationButtons: const [
+            NotificationButton(id: 'cancel_all', text: '取消全部任务'),
+          ],
+          callback: _startCallback,
+        );
+        _fgStarted = true;
+      } else {
+        await FlutterForegroundTask.updateService(
+            notificationTitle: title, notificationText: text);
+      }
+    } catch (_) {
+      // 前台服务不可用(权限/系统限制)时静默降级为普通通知
+    }
+  }
+
+  static Future<void> stopForeground() async {
+    if (!Platform.isAndroid || !_fgStarted) return;
+    try {
+      await FlutterForegroundTask.stopService();
+    } catch (_) {}
+    _fgStarted = false;
+  }
+
+  // ------------------------------------------------------------ 桌面窗口/托盘
+
+  static Future<void> _initDesktop() async {
+    await windowManager.ensureInitialized();
+    const options = WindowOptions(
+      size: Size(980, 680),
+      minimumSize: Size(720, 480),
+      center: true,
+      title: 'eh2pdf',
+    );
+    windowManager.waitUntilReadyToShow(options, () async {
+      await windowManager.show();
+      await windowManager.focus();
+    });
+    await windowManager.setPreventClose(true);
+    windowManager.addListener(_WindowListener());
+
+    try {
+      await trayManager.setIcon('assets/images/tray_icon.png');
+      final menu = Menu(items: [
+        MenuItem(key: 'show', label: '显示主窗口'),
+        MenuItem.separator(),
+        MenuItem(key: 'exit', label: '退出'),
+      ]);
+      await trayManager.setContextMenu(menu);
+      trayManager.addListener(_TrayListener());
+    } catch (_) {
+      // 托盘不可用(如无桌面环境)时窗口仍可正常使用
+    }
+  }
+
+  static Future<void> shutdown() async {
+    try {
+      await windowManager.destroy();
+    } catch (_) {
+      exit(0);
+    }
+  }
+}
+
+class _WindowListener extends WindowListener {
+  @override
+  void onWindowClose() async {
+    // 关闭 = 最小化到托盘(托盘菜单里才有真正的退出)
+    await windowManager.hide();
+  }
+}
+
+class _TrayListener extends TrayListener {
+  @override
+  void onTrayMenuItemClick(MenuItem menuItem) async {
+    switch (menuItem.key) {
+      case 'show':
+        await windowManager.show();
+        await windowManager.focus();
+      case 'exit':
+        await PlatformServices.shutdown();
+    }
+  }
+}
+
+@pragma('vm:entry-point')
+void _startCallback() {
+  FlutterForegroundTask.setTaskHandler(_FgTaskHandler());
+}
+
+class _FgTaskHandler extends TaskHandler {
+  @override
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
+    // 任务本体在 app 进程的 coordinator isolate 中执行,这里只负责保活
+  }
+
+  @override
+  void onRepeatEvent(DateTime timestamp) {}
+
+  @override
+  Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {}
+
+  @override
+  void onNotificationButtonPressed(String id) {
+    if (id == 'cancel_all') {
+      FlutterForegroundTask.sendDataToMain('cancel_all');
+    }
+  }
+
+  @override
+  void onNotificationPressed() {}
+}

@@ -184,6 +184,20 @@ class ConvertTask {
     if (ua is String) t.updatedAt = DateTime.tryParse(ua) ?? DateTime.now();
     final parsed = parseUrl(t.url);
     if (parsed != null) t.parsed = parsed;
+    // 恢复轻量元数据(标题/页数等,供 UI 展示;下载阶段会重新拉全量)
+    if (json['title'] != null) {
+      t.meta = GalleryMeta(
+        gid: json['gid'] as int? ?? parsed?.gid ?? 0,
+        token: parsed?.token ?? '',
+        site: parsed?.site ?? EhSite.ehentai,
+        title: json['title'] as String,
+        category: json['category'] as String?,
+        uploader: json['uploader'] as String?,
+        filecount: (json['filecount'] as num?)?.toInt(),
+        filesize: (json['filesize'] as num?)?.toInt(),
+        rating: (json['rating'] as num?)?.toDouble(),
+      );
+    }
     return t;
   }
 }
@@ -228,7 +242,7 @@ class Coordinator {
     _pump();
   }
 
-  final Config config;
+  Config config;
   late int _maxConcurrency;
   final bool _persistJobs;
   late final File _jobsFile;
@@ -255,6 +269,11 @@ class Coordinator {
       if (t.id == id) return t;
     }
     return null;
+  }
+
+  /// 重新载入配置文件(UI 修改账号/密钥/设置后调用;新任务立即生效)。
+  void reloadConfig() {
+    config = Config.load();
   }
 
   /// 提交 URL 入队;URL 非法时任务直接进入 failed 并广播,不抛异常
@@ -746,6 +765,8 @@ Future<void> coordinatorWorkerEntry(SendPort replyTo) async {
         coord.cancel(msg['task_id'] as String);
       case 'confirm':
         coord.confirm(msg['task_id'] as String);
+      case 'reload_config':
+        coord.reloadConfig();
       case 'browse':
         try {
           final kind = msg['kind'] as String? ?? 'favorites';

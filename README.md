@@ -11,7 +11,7 @@ E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
 - 官方归档 + Archive at Home 第三方归档(多密钥自动切换)
 - 封面页:标题 / 链接 / EhTagTranslation 汉化标签
 
-## 当前状态:M0(进行中)
+## 当前状态:M2(进行中)
 
 - [x] Dart workspace 骨架
 - [x] URL 解析(E-H/EX、/s/ 图页链接,gtoken 换 token)
@@ -26,9 +26,46 @@ E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
 - [x] WebP→JPEG isolate 池并行转码(实测 PDF 20.8MB → 5.2MB)
 - [x] 封面页:标题/链接/元信息/汉化标签(实测 31 标签全部汉化;双字体:拉丁走 Helvetica、中文走 CJK 字体,无缺字乱码)
 - [x] EhTagTranslation 汉化库(43939 标签)+ CBZ 导出(含 ComicInfo.xml 标准元数据)
-- [ ] Flutter 三端 UI / Android 前台服务(M2)
+- [x] 任务编排 coordinator:队列/状态机/账号租约/转前预览/取消/重启恢复
+- [x] 收藏夹/搜索页解析(列表导入勾选入队)
+- [x] Flutter 三端 UI:任务队列(批量 URL)/账号/密钥/设置/转前预览(M2)
+- [x] Android 前台服务(dataSync)+ 三端系统通知 + 桌面托盘(M2)
+- [ ] 三端安装包验证(进行中:Linux ✓ / Android 构建中 / Windows 需 Windows 主机)
+- [ ] 断点续传/重启恢复强化、优先级调度、可选 server + Web UI(M3)
 
 完整规划见 [PLAN.md](PLAN.md)。
+
+## 使用(App)
+
+```bash
+# 运行桌面端(需 Flutter SDK)
+cd app && flutter run -d linux    # 或 -d windows
+# 打包
+flutter build linux --release     # 产物: build/linux/x64/release/bundle/
+flutter build apk --release       # Android: build/app/outputs/flutter-apk/
+```
+
+App 功能:批量 URL 队列(每行一个)、归档/直下模式、封面/CBZ 开关、
+转前预览(标题/标签/体积,确认后开始)、收藏夹与搜索导入、
+多账号管理(登录校验 + EX 探测)、AAH 密钥池(余额/冷却)、全局设置、
+完成后系统通知;桌面端关闭=最小化到托盘,Android 端有 dataSync 前台服务常驻进度通知。
+
+### 本机构建注意(VMware 共享目录)
+
+`/home/rumia/Code` 是 vmhgfs 共享目录,**不支持符号链接**,Flutter 构建
+(插件 .plugin_symlinks)必须在原生文件系统上执行。本机方案:
+
+```bash
+source ~/eh2pdf-env.sh                       # PATH/ANDROID_HOME/LD_LIBRARY_PATH 等
+rsync -a --delete --exclude .git --exclude .dart_tool \
+  --exclude build --exclude e2e --exclude test_cookie.txt \
+  /home/rumia/Code/Code/Python/eh2pdf/ ~/eh2pdf-build/
+cd ~/eh2pdf-build/app && flutter build linux --release
+```
+
+源码仓库保留在共享目录(Windows 侧可编辑),构建镜像目录可随时删除重建。
+另:本机 tray_manager 0.5.3 Linux 插件在新版 libayatana-appindicator 下触发
+`-Werror` 废弃告警,已在 pub 缓存源码加 `#pragma GCC diagnostic ignored` 局部抑制(本地补丁)。
 
 ## 使用(CLI)
 

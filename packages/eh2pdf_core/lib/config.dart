@@ -35,7 +35,13 @@ class Config {
   static String get _home =>
       Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '.';
 
+  /// 移动端注入:app 私有目录(Android/iOS 无 XDG/HOME 语义)。
+  /// 设置后 config/data/cache 全部挂到其下。
+  static String? dirOverride;
+
   static String get configDirPath {
+    final base = dirOverride;
+    if (base != null) return p.join(base, 'config');
     final xdg = Platform.environment['XDG_CONFIG_HOME'];
     return p.join(
         (xdg != null && xdg.isNotEmpty) ? xdg : p.join(_home, '.config'),
@@ -43,6 +49,8 @@ class Config {
   }
 
   static String get dataDirPath {
+    final base = dirOverride;
+    if (base != null) return p.join(base, 'data');
     final xdg = Platform.environment['XDG_DATA_HOME'];
     return p.join((xdg != null && xdg.isNotEmpty)
         ? xdg

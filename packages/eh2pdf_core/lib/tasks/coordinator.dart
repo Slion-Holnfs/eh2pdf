@@ -19,6 +19,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../client/eh.dart';
 import '../client/limiter.dart';
+import '../client/mytags.dart';
 import '../client/session.dart';
 import '../exceptions.dart';
 import '../config.dart';
@@ -280,6 +281,9 @@ class Coordinator {
 
   Future<pw.Font?>? _fontFuture;
   Future<TagDb?>? _tagDbFuture;
+
+  /// 账号 id → 「我的标签」配置缓存(一次拉取,会话内复用)。
+  final Map<String, MyTags?> _myTagsCache = {};
 
   Stream<CoordinatorEvent> get events => _events.stream;
 
@@ -640,6 +644,20 @@ class Coordinator {
         tagStyles = EhClient.extractTagStyles(coverHtml);
       } catch (_) {}
 
+      // 1.6 「我的标签」配置(移植 JHenTai my_tags_setting,按账号缓存):
+      // 画廊页 taglist 不携带颜色时,用关注标签配置补高亮
+      // (对应 JHenTai details_page_logic._addColor2WatchedTags)。
+      final mtKey = leased.id;
+      MyTags? myTags;
+      if (_myTagsCache.containsKey(mtKey)) {
+        myTags = _myTagsCache[mtKey];
+      } else {
+        try {
+          myTags = await client.fetchMyTags();
+        } catch (_) {}
+        _myTagsCache[mtKey] = myTags;
+      }
+
       // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积/封面)
       final tagDb = await _tagDb();
       _events.add(CoordinatorEvent(
@@ -648,10 +666,12 @@ class Coordinator {
         data: {
           'task': t.toJson(),
           'preview': _previewData(meta, tagDb,
-              coverUrl: coverUrl, tagStyles: tagStyles),
+              coverUrl: coverUrl, tagStyles: tagStyles, myTags: myTags),
         },
       ));
-      if (t.options.requireConfirm && !t.confirmed) {
+      if (t.options.requireConfirm &&
+          !t.confirmed &&
+          config.settings.enablePreview) {
         t.state = TaskState.awaitingConfirm;
         t.stage = 'preview';
         t.message = '等待确认';
@@ -896,7 +916,9 @@ class Coordinator {
   // ---------------------------------------------------------------- 工具
 
   Map<String, dynamic> _previewData(GalleryMeta meta, TagDb? db,
-      {String? coverUrl, Map<String, GalleryTagStyle> tagStyles = const {}}) {
+      {String? coverUrl,
+      Map<String, GalleryTagStyle> tagStyles = const {},
+      MyTags? myTags}) {
     final info = db == null ? null : translateTags(meta.tags, db);
     return {
       'gid': meta.gid,
@@ -925,7 +947,7 @@ class Coordinator {
               'tag': i.tag,
               'tag_zh': i.tagZh,
               'display': i.display,
-              ..._tagStyleJson(tagStyles[i.raw]),
+              ..._watchedStyleFor(i.raw, tagStyles[i.raw], myTags),
             }
         else
           for (final raw in meta.tags)
@@ -935,18 +957,40 @@ class Coordinator {
               'tag': raw,
               'tag_zh': raw,
               'display': raw,
-              ..._tagStyleJson(tagStyles[raw]),
+              ..._watchedStyleFor(raw, tagStyles[raw], myTags),
             },
       ],
     };
   }
 
-  /// My Tags 样式(颜色/背景/投票)→ JSON 片段。
-  Map<String, Object?> _tagStyleJson(GalleryTagStyle? st) => {
-        if (st?.color != null) 'color': st!.color,
-        if (st?.background != null) 'background': st!.background,
-        if (st?.vote != null) 'vote': st!.vote,
-      };
+  /// 关注标签 fallback 配色(供 _previewData 逐 tag 调用):
+  /// 优先画廊页/列表页内联样式;缺失时用「我的标签」关注配置补高亮
+  /// (移植自 JHenTai _addColor2WatchedTags:背景 = 标签色 ?? 标签集默认色
+  /// ?? 0xFF3377FF,文字色按亮度取暗/亮)。
+  Map<String, Object?> _watchedStyleFor(
+      String raw, GalleryTagStyle? st, MyTags? myTags) {
+    final color = st?.color;
+    final background = st?.background;
+    final vote = st?.vote;
+    if ((color == null || background == null) && myTags != null) {
+      final idx = raw.indexOf(':');
+      if (idx > 0 &&
+          myTags.isWatched(raw.substring(0, idx), raw.substring(idx + 1))) {
+        final wt = myTags.byTag[raw]!;
+        final bg = wt.color ?? myTags.defaultColor ?? '#3377FF';
+        return {
+          'color': color ?? watchedForegroundFor(bg),
+          'background': background ?? bg,
+          if (vote != null) 'vote': vote,
+        };
+      }
+    }
+    return {
+      if (color != null) 'color': color,
+      if (background != null) 'background': background,
+      if (vote != null) 'vote': vote,
+    };
+  }
 
   /// 删除任务已下载文件:缓存图片目录 cache/{gid} 与 PDF/CBZ 产物
   /// (镜像 JHenTai deleteTaskAndImages)。失败静默,不阻塞队列。

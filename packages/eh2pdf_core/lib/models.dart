@@ -369,6 +369,7 @@ class AppSettings {
     this.domainFronting = false,
     this.preferJapaneseTitle = true,
     this.tagDbAutoUpdateHours = 24,
+    this.enablePreview = true,
   });
 
   final String processing;
@@ -404,6 +405,10 @@ class AppSettings {
   /// EhTagTranslation 自动更新间隔(小时);0 = 从不自动更新。
   final int tagDbAutoUpdateHours;
 
+  /// 转前预览开关(默认 true):关闭后 requireConfirm 的任务也直接开始
+  /// 下载,不再进入 awaitingConfirm。
+  final bool enablePreview;
+
   Map<String, Object?> toJson() => {
         'processing': processing,
         'download_dir': downloadDir,
@@ -428,6 +433,7 @@ class AppSettings {
         },
         'gallery': {'prefer_japanese_title': preferJapaneseTitle},
         'tags': {'auto_update_hours': tagDbAutoUpdateHours},
+        'preview': {'enable': enablePreview},
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -437,6 +443,7 @@ class AppSettings {
     final http = json['http'] as Map<String, dynamic>? ?? const {};
     final gallery = json['gallery'] as Map<String, dynamic>? ?? const {};
     final tags = json['tags'] as Map<String, dynamic>? ?? const {};
+    final preview = json['preview'] as Map<String, dynamic>? ?? const {};
     return AppSettings(
       processing: json['processing'] as String? ?? 'local',
       downloadDir: json['download_dir'] as String?,
@@ -459,6 +466,7 @@ class AppSettings {
       preferJapaneseTitle:
           gallery['prefer_japanese_title'] as bool? ?? true,
       tagDbAutoUpdateHours: (tags['auto_update_hours'] as num?)?.toInt() ?? 24,
+      enablePreview: preview['enable'] as bool? ?? true,
     );
   }
 }

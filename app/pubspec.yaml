@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.6.0+7
+version: 1.7.0+8
 
 environment:
   sdk: ^3.13.1
@@ -48,6 +48,8 @@ dependencies:
   # 输出/缓存目录系统选择器(与 JHenTai 同款 file_picker;
   # 12.x 平台化拆分后与 win32 6.x/share_plus 13 无依赖冲突,API 不变)
   file_picker: ^12.0.0
+  # 设置页「软件版本」显示(与 JHenTai setting_about_page 同款 package_info_plus)
+  package_info_plus: ^10.2.1
   # 浏览器登录:系统浏览器打开登录页
   url_launcher: ^6.3.2
   # 浏览器 Cookie 导入:读取 Chrome/Edge/Firefox 的 sqlite cookie 库

@@ -425,6 +425,36 @@ eh2pdf/
 GalleryEntry JSON 等 11 项),app 4 项全绿,analyze 零问题;
 Linux/Android/AppImage 构建与产物见发布说明。
 
+## 12.12 M2.9 封面修复 / My Tags / 版本号 / 转前预览开关(2026-08-25,4 项)
+
+按 JHenTai 方案审计(AUDIT_JHENTAI.md §20),含实测驱动修复:
+
+- **收藏夹/搜索封面不显示(实测修复)**:两个根因——
+  ① `_listItemContainer` 对无 gtr 类的收藏夹行误取标题单元格(gl2c/gl3c
+  是单元格类),thumb 为 null → 增加 `<tr>` 回退(tr 优先于 gl);
+  ② `CoverFetcher.fetch` 的 `whenComplete(() => _inflight.remove(url))`
+  箭头体返回被移除的 Future(=自身),whenComplete 等待回调返回值 → 自等待
+  死锁,所有封面请求永久挂起 → 改块体丢弃返回值。
+  另:缩略图 URL 协议相对(`//`)归一化 https;列表项改为自定义行布局,
+  **封面在标题与标签左端**,整行可点选(替换 CheckboxListTile secondary)。
+- **转前预览 Tag 高亮(实测补全)**:实抓发现画廊页 #taglist 的 td_ div 无
+  颜色(仅 opacity),颜色只在列表页 .gt 与 **My Tags 配置**里 → 移植 JHenTai
+  my_tags_setting:拉取 mytags.php(tagset_enable/tagcolor/usertags 的
+  watch/hide/color/weight),coordinator 按账号缓存,preview 对关注标签
+  补色(标签色 ?? 标签集色 ?? 0xFF3377FF,文字色按亮度分支)。
+  E2E 验证:preview 标签输出 bg=#DA85FF fg=#090909(账号关注色)。
+- **设置页软件版本号**:package_info_plus 10.x(win32 ^6 兼容;
+  JHenTai setting_about_page 同款),「关于」区显示 `EH To PDF x.y.z+构建号`。
+- **转前预览开关**:`AppSettings.enablePreview`(默认 true);关闭后
+  requireConfirm 任务直接下载,主页「确认后开始」不再生效;设置页开关。
+- 实测:真实收藏夹 thumb=ehgt URL + CoverFetcher 31KB 秒取;真实 #gd1
+  `width:250px; height:339px; background:transparent url(...)` 封面提取
+  与抓取 OK;mytags.php 解析 OK(enabled/1 关注标签 color=#DA85FF)。
+
+验证:core 110 项测试全绿(新增 MyTags 解析/亮度配色/收藏夹 tr 回退/
+协议相对 URL/enablePreview 等 5 项),app 4 项全绿,analyze 零问题;
+Linux/Android/AppImage 构建与产物见发布说明。
+
 ## 13. 参考链接
 
 - EH 官方 API:<https://ehwiki.org/wiki/API> · 归档系统:<https://ehwiki.org/wiki/Archives>

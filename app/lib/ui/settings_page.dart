@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../workers/coordinator_host.dart';
 
@@ -27,10 +28,13 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _globalProxy;
   late bool _domainFronting;
   late bool _preferJapaneseTitle;
+  late bool _enablePreview;
   late int _tagDbAutoHours;
   String? _tagDbVersion;
   DateTime? _tagDbUpdatedAt;
   bool _tagDbLoading = false;
+  String _appVersion = '';
+  String _appBuild = '';
   late String _archiveSource;
   late String _archiveDltype;
   late int _maxConcurrency;
@@ -53,6 +57,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
     _domainFronting = s.domainFronting;
     _preferJapaneseTitle = s.preferJapaneseTitle;
+    _enablePreview = s.enablePreview;
     _tagDbAutoHours = s.tagDbAutoUpdateHours;
     _archiveSource = s.archiveSource;
     _archiveDltype = s.archiveDltype;
@@ -66,6 +71,14 @@ class _SettingsPageState extends State<SettingsPage> {
       setState(() {
         _tagDbVersion = db?.version;
         _tagDbUpdatedAt = db?.updatedAt;
+      });
+    });
+    // 软件版本(与 JHenTai setting_about_page 同款 package_info_plus)
+    PackageInfo.fromPlatform().then((info) {
+      if (!mounted) return;
+      setState(() {
+        _appVersion = info.version;
+        _appBuild = info.buildNumber;
       });
     });
   }
@@ -113,6 +126,7 @@ class _SettingsPageState extends State<SettingsPage> {
       domainFronting: _domainFronting,
       preferJapaneseTitle: _preferJapaneseTitle,
       tagDbAutoUpdateHours: _tagDbAutoHours,
+      enablePreview: _enablePreview,
     );
     await Config(accounts: cfg.accounts, aahKeys: cfg.aahKeys, settings: updated)
         .save();
@@ -181,6 +195,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 '关闭后显示罗马音/翻译标题'),
             value: _preferJapaneseTitle,
             onChanged: (v) => setState(() => _preferJapaneseTitle = v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('转前预览'),
+            subtitle: const Text(
+                '元数据解析完成后先展示画廊封面/标题/标签并等待确认,再开始下载;'
+                '关闭后「确认后开始」不再生效,任务直接下载(新任务生效)'),
+            value: _enablePreview,
+            onChanged: (v) => setState(() => _enablePreview = v),
           ),
           _section('下载'),
           Row(
@@ -376,6 +399,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 '用于绕过 DNS 污染/SNI 封锁;失败 IP 自动拉黑 5 分钟'),
             value: _domainFronting,
             onChanged: (v) => setState(() => _domainFronting = v),
+          ),
+          _section('关于'),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('软件版本'),
+            subtitle: Text(
+              _appVersion.isEmpty
+                  ? 'EH To PDF'
+                  : 'EH To PDF $_appVersion${_appBuild.isEmpty ? '' : '+$_appBuild'}',
+            ),
+            trailing: const Icon(Icons.info_outline),
           ),
           const SizedBox(height: 24),
           FilledButton.icon(

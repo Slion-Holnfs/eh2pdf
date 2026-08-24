@@ -143,48 +143,73 @@ class _BrowseSheetState extends State<BrowseSheet> {
     final cover = ehCoverParams(_account);
     final meta = '${e.category ?? ''} ${e.pages != null ? '${e.pages} 页' : ''}'
         .trim();
-    return CheckboxListTile(
-      dense: true,
-      value: _selected.contains(e.gid),
-      secondary: e.thumbUrl == null
-          ? null
-          : EhCoverImage(
-              url: e.thumbUrl!,
-              cookie: cover.cookie,
-              proxy: cover.proxy,
-              userAgent: cover.userAgent,
-              domainFronting: cover.fronting,
-              width: 56,
-              height: 56,
+    final selected = _selected.contains(e.gid);
+    void toggle() => setState(() {
+          if (selected) {
+            _selected.remove(e.gid);
+          } else {
+            _selected.add(e.gid);
+          }
+        });
+    // 封面放在标题与标签的左端(自定义行布局;整行可点选)
+    return InkWell(
+      onTap: toggle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Checkbox(
+              value: selected,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onChanged: (_) => toggle(),
             ),
-      title: Text(e.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (meta.isNotEmpty) Text(meta),
-          if (e.tags.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Wrap(
-                spacing: 4,
-                runSpacing: 2,
+            if (e.thumbUrl != null) ...[
+              EhCoverImage(
+                url: e.thumbUrl!,
+                cookie: cover.cookie,
+                proxy: cover.proxy,
+                userAgent: cover.userAgent,
+                domainFronting: cover.fronting,
+                width: 56,
+                height: 76,
+              ),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final t in e.tags.take(6)) _tagChip(t, e.tagStyles[t]),
-                  if (e.tags.length > 6)
-                    Text('+${e.tags.length - 6}',
+                  Text(e.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w500)),
+                  if (meta.isNotEmpty)
+                    Text(meta,
                         style: Theme.of(context).textTheme.bodySmall),
+                  if (e.tags.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 2,
+                        children: [
+                          for (final t in e.tags.take(6))
+                            _tagChip(t, e.tagStyles[t]),
+                          if (e.tags.length > 6)
+                            Text('+${e.tags.length - 6}',
+                                style:
+                                    Theme.of(context).textTheme.bodySmall),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
-        ],
+          ],
+        ),
       ),
-      onChanged: (v) => setState(() {
-        if (v == true) {
-          _selected.add(e.gid);
-        } else {
-          _selected.remove(e.gid);
-        }
-      }),
     );
   }
 

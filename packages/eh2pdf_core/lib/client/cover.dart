@@ -39,8 +39,16 @@ class CoverFetcher {
   Future<Uint8List?> fetch(String url) {
     final hit = _cache[url];
     if (hit != null) return Future.value(hit);
-    return _inflight[url] ??=
-        _doFetch(url).whenComplete(() => _inflight.remove(url));
+    final inflight = _inflight[url];
+    if (inflight != null) return inflight;
+    // 注意:whenComplete 回调若返回 Future 会被等待——remove 返回被移除的
+    // Future 会造成自等待死锁,故用块体丢弃返回值。
+    final future = _doFetch(url);
+    _inflight[url] = future;
+    future.whenComplete(() {
+      _inflight.remove(url);
+    });
+    return future;
   }
 
   Future<Uint8List?> _doFetch(String url) async {

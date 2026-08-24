@@ -277,6 +277,44 @@ A = `/tmp/jhentai-app`(Flutter + GetX);B = `/home/rumia/Code/Code/Python/eh2pdf`
 
 ---
 
+## 20. 收藏夹封面 / My Tags 配置 / 版本号与转前预览开关(2025 第三轮)
+
+**JHenTai 关键实现**
+- 收藏夹列表项:封面缩略图位于标题左侧(gl2c 缩略图单元格);列表页 `.gt`
+  div 携带 My Tags 内联颜色。
+- My Tags 配置:`my_tags_setting` 拉取 mytags.php(`requestMyTagsPage`,
+  EMyTags = `https://e-hentai.org/mytags`,`?tagset=N`)→
+  `myTagsPage2TagSetNamesAndTagSetsAndApikey`(`#tagset_enable[checked]`、
+  `#tagcolor`、`#usertags_outer > div` 的 `#tagpreview_/tagwatch_/taghide_/
+  tagcolor_/tagweight_`);详情页 `_addColor2WatchedTags`:关注标签背景 =
+  标签色 ?? 标签集色 ?? `ehWatchedTagDefaultBackGroundColor`(0xFF3377FF),
+  文字色按 `estimateBrightnessForColor` 暗底亮字/亮底暗字。
+- 版本显示:`setting_about_page` 用 `package_info_plus` 的
+  `PackageInfo.fromPlatform()`(version + buildNumber)。
+- 对话框固定尺寸:UIConfig 常量 SizedBox。
+
+**我们实现(已对齐)**
+- `client/mytags.dart`:`MyTags/WatchedTag` + `MyTags.parse`(JHenTai 同款
+  选择器)+ `watchedForegroundFor`(亮度分支,默认 0xFF3377FF)。
+  `EhClient.fetchMyTags()` 复用会话 cookie/限速器;coordinator 按账号
+  缓存一次拉取,preview 标签优先内联样式、缺失时按关注配置补色
+  (对应 `_addColor2WatchedTags`),注入 PreviewSheet 高亮。
+- 收藏夹封面修复:`_listItemContainer` 增加 `<tr>` 回退(收藏夹行无 gtr
+  类、gl2c/gl3c 为单元格类,原 gl 回退误取标题单元格导致 thumb=null);
+  缩略图 URL 协议相对(`//`)归一化;BrowseSheet 列表项改为自定义行布局,
+  封面在标题与标签左端,整行可点选。
+- **CoverFetcher 自等待死锁修复**:`whenComplete(() => _inflight.remove(url))`
+  箭头体返回被移除的 Future(=自身),`whenComplete` 会等待回调返回值 →
+  永久挂起;改为块体丢弃返回值。实测修复后 ehgt 缩略图 31KB 秒取。
+- 版本号:设置页「关于」区显示 `EH To PDF x.y.z+构建号`
+  (package_info_plus 10.x,win32 ^6 与现有依赖兼容;9.x 仍依赖 win32 ^5
+  会与 share_plus/file_picker 冲突)。
+- 转前预览开关:`AppSettings.enablePreview`(默认 true,json `preview.enable`);
+  coordinator 在 `requireConfirm && !confirmed && enablePreview` 才进入
+  awaitingConfirm,关闭后「确认后开始」不再生效;设置页「图廊」区开关。
+
+---
+
 ## 总体重写优先级清单
 
 ### 高(建议本轮落地)

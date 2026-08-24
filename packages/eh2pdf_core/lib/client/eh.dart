@@ -18,6 +18,7 @@ import '../models.dart';
 import '../parser.dart';
 import 'fronting.dart';
 import 'limiter.dart';
+import 'mytags.dart';
 import 'retry.dart';
 import 'session.dart';
 
@@ -621,6 +622,9 @@ class EhClient {
             gpc?.replaceAll(RegExp(r'[^0-9]'), '') ?? '');
         final img = container.querySelector('img');
         thumbUrl = img?.attributes['data-src'] ?? img?.attributes['src'];
+        if (thumbUrl != null && thumbUrl.startsWith('//')) {
+          thumbUrl = 'https:$thumbUrl'; // 协议相对 URL 归一化
+        }
         // 标签:紧凑布局 .gt(title=ns:key + style);扩展布局深链选择器
         // (JHenTai _parseExtendedGalleryTags 同款路径)
         var tagDivs = container.querySelectorAll('.gt');
@@ -655,9 +659,21 @@ class EhClient {
     return out;
   }
 
+  /// 「我的标签」(My Tags)配置:拉取 mytags.php 并解析
+  /// (移植自 JHenTai requestMyTagsPage + myTagsPage2TagSetNamesAndTagSetsAndApikey)。
+  /// 固定 e-hentai.org 域名、复用当前会话 cookie 与限速器;
+  /// 未登录/风控等失败返回 null(高亮为非必需功能)。
+  Future<MyTags?> fetchMyTags() async {
+    try {
+      final html = await _get('https://e-hentai.org/mytags');
+      return MyTags.parse(html);
+    } on Exception {
+      return null;
+    }
+  }
+
   /// `ns:key` 或裸 key → 规范 'ns:key'(无命名空间按 JHenTai 归入 temp)。
-  static String? _tagFromPair(String pair) {
-    final idx = pair.indexOf(':');
+  static String? _tagFromPair(String pair) {    final idx = pair.indexOf(':');
     if (idx < 0) return pair.isEmpty ? null : 'temp:$pair';
     final ns = pair.substring(0, idx);
     final key = pair.substring(idx + 1);
@@ -716,6 +732,7 @@ class EhClient {
   dom.Element? _listItemContainer(dom.Element link) {
     dom.Element? gtr;
     dom.Element? gl;
+    dom.Element? tr;
     var el = link.parent;
     while (el != null) {
       if (gtr == null &&
@@ -728,10 +745,16 @@ class EhClient {
       if (gl == null && el.classes.any((c) => c.startsWith('gl'))) {
         gl = el;
       }
+      if (tr == null && el.localName == 'tr') {
+        // 收藏夹等布局无 gtr 类:条目行 <tr> 含缩略图与标签单元格
+        tr = el;
+      }
       if (el.parent == null) break;
       el = el.parent;
     }
-    return gtr ?? gl ?? link.parent;
+    // 收藏夹等布局中 gl* 是单元格类(gl2c/gl3c)而非条目容器:
+    // tr 优先于 gl(仅 gld 缩略图布局无 tr,退回 gl 容器)
+    return gtr ?? tr ?? gl ?? link.parent;
   }
 
   /// 画廊页解析兜底:标题 / 页数 / 标签 / 缩略图链接。

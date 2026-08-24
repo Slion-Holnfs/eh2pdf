@@ -115,4 +115,43 @@ void main() {
     // 普通标签无样式/无投票 → 不收录
     expect(styles.containsKey('artist:another'), isFalse);
   });
+
+  test('收藏夹布局(无 gtr 类):tr 回退后缩略图/标签齐备', () {
+    const fixture = '''
+<html><body>
+<table class="itg"><tbody>
+<tr>
+  <td class="gl2c glthumb"><a href="https://e-hentai.org/g/3917062/e583d916e5/"><img alt="thumb" src="https://ehgt.org/w/02/374/90342-drytvzet.webp" style="height:348px;width:250px"/></a></td>
+  <td class="gl3c glname">
+    <a href="https://e-hentai.org/g/3917062/e583d916e5/">
+      <div class="glink">Some Title</div>
+      <div><div class="gt" style="color:#090909;border-color:#DA85FF;background:radial-gradient(#DA85FF,#ba65df) !important" title="female:lolicon">f:lolicon</div><div class="gt" title="parody:original">original</div></div>
+    </a>
+  </td>
+</tr>
+</tbody></table>
+</body></html>
+''';
+    final entries = client.parseGalleryEntries(fixture, EhSite.ehentai);
+    final e = entries.single;
+    expect(e.gid, 3917062);
+    // 修复:无 gtr 类时容器回退到 <tr>,缩略图取到缩略图单元格的 img
+    expect(e.thumbUrl, 'https://ehgt.org/w/02/374/90342-drytvzet.webp');
+    expect(e.tags, ['female:lolicon', 'parody:original']);
+    expect(e.tagStyles['female:lolicon']?.color, '#090909');
+    expect(e.tagStyles['female:lolicon']?.background, '#ba65df');
+  });
+
+  test('协议相对缩略图 URL 归一化为 https', () {
+    const fixture = '''
+<html><body>
+<div class="gld">
+  <div class="gl1e"><a href="https://e-hentai.org/g/555555/aaaaaaaaaa/"><img data-src="//ehgt.org/g/x/1.webp" src=""/></a></div>
+  <div class="gl4e"><a href="https://e-hentai.org/g/555555/aaaaaaaaaa/">T</a></div>
+</div>
+</body></html>
+''';
+    final e = client.parseGalleryEntries(fixture, EhSite.ehentai).single;
+    expect(e.thumbUrl, 'https://ehgt.org/g/x/1.webp');
+  });
 }

@@ -282,6 +282,9 @@ class Coordinator {
   Future<pw.Font?>? _fontFuture;
   Future<TagDb?>? _tagDbFuture;
 
+  /// PDF 转码线程池:进程级复用(worker 常驻懒启动),避免每任务新建。
+  late final IsolatePool _pdfPool = IsolatePool();
+
   /// 账号 id → 「我的标签」配置缓存(一次拉取,会话内复用)。
   final Map<String, MyTags?> _myTagsCache = {};
 
@@ -761,7 +764,7 @@ class Coordinator {
         coverPage: coverPage,
         meta: meta,
         quality: t.options.quality,
-        pool: IsolatePool(),
+        pool: _pdfPool,
       );
       t.outputPath = outFile;
 
@@ -1096,6 +1099,7 @@ class Coordinator {
 
   Future<void> dispose() async {
     _disposed = true;
+    _pdfPool.dispose();
     await _events.close();
   }
 }

@@ -1,0 +1,78 @@
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:test/test.dart';
+
+/// isolate 内忙等(真实 CPU 占用,不依赖 timer 精度)。
+void _burn(int ms) {
+  final sw = Stopwatch()..start();
+  while (sw.elapsedMilliseconds < ms) {}
+}
+
+void main() {
+  test('真并行:4 个 200ms 任务在 4 线程池应 ≈200ms 完成(串行则 ≥800ms)',
+      () async {
+    final pool = IsolatePool(size: 4);
+    try {
+      final sw = Stopwatch()..start();
+      final results = await Future.wait([
+        pool.run(() async {
+          _burn(200);
+          return 1;
+        }),
+        pool.run(() async {
+          _burn(200);
+          return 2;
+        }),
+        pool.run(() async {
+          _burn(200);
+          return 3;
+        }),
+        pool.run(() async {
+          _burn(200);
+          return 4;
+        }),
+      ]);
+      sw.stop();
+      expect(results, [1, 2, 3, 4]);
+      expect(sw.elapsedMilliseconds, lessThan(650),
+          reason: '任务应并行执行而非排队串行');
+    } finally {
+      pool.dispose();
+    }
+  });
+
+  test('worker 常驻复用:连续提交多于池大小的任务全部正确返回', () async {
+    final pool = IsolatePool(size: 2);
+    try {
+      // 注意闭包形态:经 List.generate 回调嵌套创建会把捕获 pool 的
+      // 上层上下文一起拖进跨 isolate 消息(见 pools.dart 文档注释),
+      // 这里用循环体作用域内的干净闭包。
+      final futures = <Future<int>>[];
+      for (var i = 0; i < 50; i++) {
+        futures.add(pool.run(() async => i * 2));
+      }
+      final results = await Future.wait(futures);
+      expect(results, List.generate(50, (i) => i * 2));
+    } finally {
+      pool.dispose();
+    }
+  });
+
+  test('任务异常传播给调用方,且池继续可用', () async {
+    final pool = IsolatePool(size: 2);
+    try {
+      await expectLater(pool.run(() => throw StateError('boom')),
+          throwsStateError);
+      expect(await pool.run(() async => 'ok'), 'ok');
+    } finally {
+      pool.dispose();
+    }
+  });
+
+  test('dispose 后提交抛 StateError', () async {
+    final pool = IsolatePool(size: 1);
+    expect(await pool.run(() async => 1), 1);
+    pool.dispose();
+    expect(() => pool.run(() async => 1), throwsStateError);
+    pool.dispose(); // 幂等
+  });
+}

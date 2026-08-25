@@ -149,14 +149,15 @@ class ConvertCommand extends Command<void> {
     final quality = int.parse(argResults!['quality'] as String).clamp(1, 100);
     final outDir = argResults!['out'] as String? ?? config.downloadDir;
     final outFile = p.join(outDir, '${meta.gid}.pdf');
-    _log('组装 PDF(转码 isolate 池: ${IsolatePool().size} 线程)...');
+    final pdfPool = IsolatePool();
+    _log('组装 PDF(转码 isolate 池: ${pdfPool.size} 线程,流水线并行)...');
     await PdfBuilder.build(
       imagePaths: result.imagePaths,
       outPath: outFile,
       coverPage: coverPage,
       meta: meta,
       quality: quality,
-      pool: IsolatePool(),
+      pool: pdfPool,
     );
     _log('完成: $outFile');
 

@@ -53,11 +53,12 @@ class DownloadManager {
     required DownloadMode mode,
     required String source,
     required String dltype,
+    String? imageSize,
     void Function(int done, int total)? onProgress,
   }) async {
     if (mode == DownloadMode.direct) {
       final paths = await direct.downloadAll(u, meta, cacheRoot,
-          onProgress: onProgress);
+          imageSize: imageSize, onProgress: onProgress);
       return DownloadResult(imagePaths: paths, provenance: 'direct');
     }
 
@@ -118,8 +119,8 @@ class DownloadManager {
     }
 
     // 兜底:直下图廊
-    final paths =
-        await direct.downloadAll(u, meta, cacheRoot, onProgress: onProgress);
+    final paths = await direct.downloadAll(u, meta, cacheRoot,
+        imageSize: imageSize, onProgress: onProgress);
     return DownloadResult(imagePaths: paths, provenance: 'direct(fallback)');
   }
 }

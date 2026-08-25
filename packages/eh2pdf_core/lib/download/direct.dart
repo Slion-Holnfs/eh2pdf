@@ -23,12 +23,30 @@ import 'manifest.dart';
 /// 单页处理结果:复用缓存(已计入起始进度)还是新完成。
 enum PageOutcome { reused, completed }
 
+/// 按所选图片尺寸生成下载候选(移植 JHenTai 语义:图页 #img 显示图即
+/// 大图的 1280px 重采样,「Download original」为 fullimg 原图链接)。
+///  - resample(默认):下载 JHenTai 默认获取的显示图,字节与 /r/<sha1>
+///    重采样令牌一致;
+///  - original:优先原图,过大/高峰画廊回退重采样图。
+List<({String url, String? hash})> pickDownloadCandidates(
+    ImagePageInfo info, String imageSize) {
+  if (imageSize == 'original') {
+    return [
+      if (info.originalUrl != null)
+        (url: info.originalUrl!, hash: info.originalHash),
+      (url: info.url, hash: info.resampleHash),
+    ];
+  }
+  return [(url: info.url, hash: info.resampleHash)];
+}
+
 class DirectDownloader {
   DirectDownloader({
     required this.client,
     this.concurrency = 2,
     this.retries = 5, // 与 JHenTai _maxRetryTimes 一致
     this.pageDelayMs = 800,
+    this.imageSize = 'resample',
   });
 
   final EhClient client;
@@ -36,6 +54,9 @@ class DirectDownloader {
   /// 图片下载并发路数(单 isolate 内 async 并发)。
   final int concurrency;
   final int retries;
+
+  /// 下载图片尺寸:resample(默认,1280x 重采样)| original(原图)。
+  final String imageSize;
 
   /// 每张图页之间的随机延迟基数(ms),防风控。
   final int pageDelayMs;
@@ -94,8 +115,10 @@ class DirectDownloader {
     ParsedUrl u,
     GalleryMeta meta,
     String cacheRoot, {
+    String? imageSize,
     void Function(int done, int total)? onProgress,
   }) async {
+    final size = imageSize ?? this.imageSize;
     final pages = await collectImagePages(u, meta);
     if (pages.isEmpty) throw StateError('未在画廊页中找到任何图片');
     pages.sort((a, b) => a.$2.compareTo(b.$2));
@@ -119,6 +142,7 @@ class DirectDownloader {
           dir.path,
           n,
           manifest,
+          imageSize: size,
           onPageDone: () => manifest.save(cacheRoot),
         );
         if (outcome == PageOutcome.completed) {
@@ -157,12 +181,16 @@ class DirectDownloader {
     String dir,
     int n,
     GalleryManifest manifest, {
+    required String imageSize,
     required void Function() onPageDone,
   }) async {
-    // 1. 清单命中:文件存在且 sha1 一致 → 复用,不发请求(增量更新)
+    // 1. 清单命中:文件存在且 sha1 一致 → 复用,不发请求(增量更新)。
+    // 尺寸不一致(如从原图改为重采样)时不命中,按当前尺寸重新下载。
     final entry = manifest.pages[n];
-    if (entry?.file != null) {
-      final f = File(p.join(dir, entry!.file!));
+    if (entry != null &&
+        entry.file != null &&
+        (entry.size == null || entry.size == imageSize)) {
+      final f = File(p.join(dir, entry.file!));
       if (f.existsSync() && sha1Hex(await f.readAsBytes()) == entry.sha1) {
         return PageOutcome.reused;
       }
@@ -176,20 +204,18 @@ class DirectDownloader {
           page: n,
           sha1: sha1Hex(await f.readAsBytes()),
           file: p.basename(f.path),
+          size: imageSize,
         );
         onPageDone();
         return PageOutcome.completed;
       }
     }
 
-    // 3. 图页解析 → 下载(原图优先,GP 不足回退显示图)
+    // 3. 图页解析 → 按所选尺寸下载(默认重采样 1280x;原图失败时
+    //    GP/高峰画廊自动回退重采样,见下方降级分支)
     final info = await extractImagePage(pagePath);
     final part = p.join(dir, '${n.toString().padLeft(3, '0')}.part');
-    final candidates = <({String url, String? hash})>[
-      if (info.originalUrl != null)
-        (url: info.originalUrl!, hash: info.originalHash),
-      (url: info.url, hash: info.resampleHash),
-    ];
+    final candidates = pickDownloadCandidates(info, imageSize);
     var lastError = <Object?>[];
     for (var attempt = 0; attempt < retries; attempt++) {
       try {
@@ -204,6 +230,7 @@ class DirectDownloader {
           // 非图片内容 → 按 JHenTai 规则识别错误页
           final err = EHImageExceptionMatcher.match(_bytesAsText(bytes));
           // GP 不足(高峰/老图廊)且存在显示图回退 → 降级下载重采样图
+          // (原图模式才可能有多候选;重采样模式本身即回退终点)
           if ((err.type == EHImageExceptionType.peakHours ||
                   err.type == EHImageExceptionType.oldGallery) &&
               candidates.length > 1) {
@@ -230,6 +257,7 @@ class DirectDownloader {
           sha1: sha1Hex(bytes),
           file: p.basename(dest),
           fshash: info.originalHash,
+          size: imageSize,
         );
         onPageDone();
         return PageOutcome.completed;

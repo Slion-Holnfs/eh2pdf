@@ -52,6 +52,11 @@ class ConvertCommand extends Command<void> {
           defaultsTo: 'org',
           allowed: ['org', 'res'],
           help: '官方归档类型(org=原图,res=1280px 重采样)')
+      ..addOption('size',
+          defaultsTo: 'resample',
+          allowed: ['resample', 'original'],
+          help: '直下图片尺寸(resample=1280x 重采样[默认,与 JHenTai 一致],'
+              'original=原图,高峰/GP 不足自动降级重采样)')
       ..addOption('quality', defaultsTo: '95', help: '非 JPEG 转码质量(1-100)')
       ..addFlag('no-cover', help: '不生成封面页', negatable: false)
       ..addFlag('cbz', help: '同时导出 CBZ', negatable: false)
@@ -119,6 +124,7 @@ class ConvertCommand extends Command<void> {
       mode: mode,
       source: source,
       dltype: dltype,
+      imageSize: argResults!['size'] as String,
       onProgress: (done, total) {
         if (done % 5 == 0 || done == total) _log('下载 $done/$total');
       },

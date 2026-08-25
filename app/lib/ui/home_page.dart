@@ -27,6 +27,7 @@ class _HomePageState extends State<HomePage> {
   final Set<String> _selected = {};
   String _mode = 'direct';
   String _source = 'auto';
+  String _imageSize = 'resample';
   bool _cover = true;
   bool _cbz = false;
   bool _confirm = true;
@@ -78,6 +79,7 @@ class _HomePageState extends State<HomePage> {
       ConvertOptions(
         mode: _mode,
         source: _source,
+        imageSize: _imageSize,
         cover: _cover,
         cbz: _cbz,
         requireConfirm: _confirm,
@@ -391,12 +393,23 @@ class _HomePageState extends State<HomePage> {
             children: [
               DropdownButton<String>(
                 value: _mode,
+                // 顺序与默认值一致:直下(默认)→ 自动 → 归档
                 items: const [
-                  DropdownMenuItem(value: 'auto', child: Text('模式: 自动')),
-                  DropdownMenuItem(value: 'archive', child: Text('模式: 归档')),
                   DropdownMenuItem(value: 'direct', child: Text('模式: 直下')),
+                  DropdownMenuItem(value: 'auto', child: Text('模式: 自动')),
+                  DropdownMenuItem(
+                      value: 'archive', child: Text('模式: 归档')),
                 ],
-                onChanged: (v) => setState(() => _mode = v ?? 'auto'),
+                onChanged: (v) => setState(() => _mode = v ?? 'direct'),
+              ),
+              DropdownButton<String>(
+                value: _imageSize,
+                items: const [
+                  DropdownMenuItem(
+                      value: 'resample', child: Text('尺寸: 重采样(默认)')),
+                  DropdownMenuItem(value: 'original', child: Text('尺寸: 原图')),
+                ],
+                onChanged: (v) => setState(() => _imageSize = v ?? 'resample'),
               ),
               DropdownButton<String>(
                 value: _source,

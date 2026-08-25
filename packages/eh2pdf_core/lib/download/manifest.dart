@@ -16,7 +16,12 @@ String sha1Hex(List<int> bytes) => sha1.convert(bytes).toString();
 
 /// 单页条目。
 class ManifestPage {
-  const ManifestPage({required this.page, required this.sha1, this.file, this.fshash});
+  const ManifestPage(
+      {required this.page,
+      required this.sha1,
+      this.file,
+      this.fshash,
+      this.size});
 
   final int page;
 
@@ -29,11 +34,17 @@ class ManifestPage {
   /// 站点 f_shash(内容身份令牌,供漂移检测)。
   final String? fshash;
 
+  /// 下载尺寸(resample=重采样 1280x,original=原图)。
+  /// 旧清单无此字段(视为任意尺寸,向后兼容);存在时用于校验
+  /// 只复用相同尺寸的缓存。
+  final String? size;
+
   Map<String, Object?> toJson() => {
         'page': page,
         'sha1': sha1,
         'file': file,
         'fshash': fshash,
+        'size': size,
       };
 
   factory ManifestPage.fromJson(Map<String, dynamic> j) => ManifestPage(
@@ -41,6 +52,7 @@ class ManifestPage {
         sha1: j['sha1'] as String,
         file: j['file'] as String?,
         fshash: j['fshash'] as String?,
+        size: j['size'] as String?,
       );
 }
 

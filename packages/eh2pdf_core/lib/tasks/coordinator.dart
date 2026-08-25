@@ -51,6 +51,7 @@ class ConvertOptions {
     this.requireConfirm = true,
     this.outputDir,
     this.accountName,
+    this.imageSize = 'resample',
   });
 
   /// auto | archive | direct
@@ -77,6 +78,10 @@ class ConvertOptions {
   final String? outputDir;
   final String? accountName;
 
+  /// 直下图片尺寸:resample(默认,1280x 重采样,与 JHenTai 默认行为一致)
+  /// | original(原图,GP/高峰画廊自动降级重采样)。
+  final String imageSize;
+
   Map<String, Object?> toJson() => {
         'mode': mode,
         'source': source,
@@ -87,6 +92,7 @@ class ConvertOptions {
         'require_confirm': requireConfirm,
         'output_dir': outputDir,
         'account_name': accountName,
+        'image_size': imageSize,
       };
 
   factory ConvertOptions.fromJson(Map<String, dynamic> json) => ConvertOptions(
@@ -99,6 +105,7 @@ class ConvertOptions {
         requireConfirm: json['require_confirm'] as bool? ?? true,
         outputDir: json['output_dir'] as String?,
         accountName: json['account_name'] as String?,
+        imageSize: json['image_size'] as String? ?? 'resample',
       );
 }
 
@@ -722,6 +729,7 @@ class Coordinator {
                 orElse: () => DownloadMode.auto),
         source: t.options.source,
         dltype: t.options.dltype,
+        imageSize: t.options.imageSize,
         onProgress: (done, total) {
           t.pageDone = done;
           t.pageTotal = total;

@@ -43,4 +43,20 @@ void main() {
     );
     await dir.delete(recursive: true);
   });
+
+  test('实际解压量二次校验:声明小尺寸大内容也被拦截(zip 炸弹)', () async {
+    // 压缩率极高的小文件(内容 1KB,但元数据声明也小)——用 maxTotalBytes
+    // 极小值验证「实际解压字节」校验路径生效
+    final big = Uint8List.fromList(List.filled(1024, 0x42));
+    final zip = _zip({'01_ok.png': big});
+    final dir = await Directory.systemTemp.createTemp('unpack_test_bomb');
+    try {
+      await expectLater(
+        Unpacker(maxTotalBytes: 512).unpackToCache(zip, 998, dir.path),
+        throwsA(isA<StateError>()),
+      );
+    } finally {
+      try { dir.deleteSync(recursive: true); } catch (_) {}
+    }
+  });
 }

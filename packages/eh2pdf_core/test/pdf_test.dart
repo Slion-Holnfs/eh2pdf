@@ -100,4 +100,23 @@ void main() {
 
     await dir.delete(recursive: true);
   });
+
+  test('内存护栏:输入总大小超限时明确报错而非静默 OOM', () async {
+    final dir = await Directory.systemTemp.createTemp('eh2pdf_guard');
+    addTearDown(() {
+      try { dir.deleteSync(recursive: true); } catch (_) {}
+    });
+    final a = '${dir.path}/001.png';
+    final b = '${dir.path}/002.png';
+    File(a).writeAsBytesSync(_png(100, 100, 10));
+    File(b).writeAsBytesSync(_png(100, 100, 20));
+    await expectLater(
+      PdfBuilder.build(
+        imagePaths: [a, b],
+        outPath: '${dir.path}/out.pdf',
+        maxTotalInputBytes: 10, // 远小于两张图总和
+      ),
+      throwsA(isA<StateError>()),
+    );
+  });
 }

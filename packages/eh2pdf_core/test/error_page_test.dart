@@ -41,5 +41,16 @@ void main() {
       expect(e.type, EHImageExceptionType.serverError);
       expect(e.operation, EHImageExceptionAfterOperation.pause);
     });
+
+    test('大小写/换行/多空格归一化后仍可匹配(修复漏判)', () {
+      final e = EHImageExceptionMatcher.match(
+          'PAGE LOAD\n\n\n  has been aborted?  \n'
+          'Invalid Token   (case differs)');
+      expect(e.type, EHImageExceptionType.invalidToken);
+      final e2 = EHImageExceptionMatcher.match(
+          '  You  have reached\n the image limit, and do not have '
+          'sufficient GP to buy a download quota. ');
+      expect(e2.type, EHImageExceptionType.exceedLimit);
+    });
   });
 }

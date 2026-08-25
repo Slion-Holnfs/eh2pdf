@@ -37,17 +37,27 @@ void main() {
     expect(pool.acquire(), throwsA(isA<PoolExhaustedException>()));
   });
 
-  test('认证失败密钥立即弃用', () async {
+  test('认证失败:长冷却而非永久弃用;租约排他(修复并发同 key)', () async {
     final pool = AahKeyPool(
       keys: [_key('1', 'a'), _key('2', 'b')],
-      baseCooldown: const Duration(minutes: 5),
+      baseCooldown: const Duration(milliseconds: 50), // 认证失败 → 50ms×10 = 500ms
       balanceFetcher: (k) async => 100,
     );
-    final k1 = await pool.acquire();
-    pool.reportFailure(k1, auth: true);
-    final k2 = await pool.acquire();
+    final k1 = await pool.acquire(); // k1 被租用
+    pool.reportFailure(k1, auth: true); // 释放 + 长冷却
+    final k2 = await pool.acquire(); // k2 被租用
+    // k2 未释放 + k1 冷却中 → 无可租密钥(而非并发取到同一把)
+    await expectLater(pool.acquire(),
+        throwsA(isA<PoolExhaustedException>()));
+    pool.release(k2);
+    // 释放后可继续租用 k2
     final k3 = await pool.acquire();
-    expect(k2.id, '2');
-    expect(k3.id, '2', reason: '失效密钥余额被置 0,不再参与轮询');
+    expect(k3.id, '2');
+    // 冷却结束后 k1 恢复参与轮询(balance 已被 lazy refresh 重查为 100,
+    // 而非旧实现那样永久置 0 弃用)
+    pool.release(k3);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    final k4 = await pool.acquire();
+    expect(k4.id, anyOf('1', '2'));
   });
 }

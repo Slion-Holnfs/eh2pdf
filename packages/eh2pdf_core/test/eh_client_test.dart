@@ -175,4 +175,15 @@ void main() {
       expect(meta.titleJpn, isNull);
     });
   });
+
+  test('重定向 host 白名单(回归:\$ 字面美元符号 bug)', () {
+    expect(isEhSiteHost('e-hentai.org'), isTrue);
+    expect(isEhSiteHost('www.e-hentai.org'), isTrue);
+    expect(isEhSiteHost('forums.e-hentai.org'), isTrue);
+    expect(isEhSiteHost('exhentai.org'), isTrue);
+    expect(isEhSiteHost('ehgt.org'), isFalse);
+    expect(isEhSiteHost('evil.com'), isFalse);
+    expect(isEhSiteHost('e-hentai.org.evil.com'), isFalse);
+    expect(isEhSiteHost('e-hentai.org:443'), isFalse);
+  });
 }

@@ -36,8 +36,13 @@ class Config {
       Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '.';
 
   /// 移动端注入:app 私有目录(Android/iOS 无 XDG/HOME 语义)。
-  /// 设置后 config/data/cache 全部挂到其下。
+  /// 设置后 config/data 挂到其下(缓存另见 [androidExternalDir])。
   static String? dirOverride;
+
+  /// 移动端注入:Android 外部应用目录
+  /// (/storage/emulated/0/Android/data/<包名>,对应 getExternalFilesDir)。
+  /// 由 app 启动时设置;输出/缓存未配置时的默认值挂到其下。
+  static String? androidExternalDir;
 
   static String get configDirPath {
     final base = dirOverride;
@@ -57,12 +62,26 @@ class Config {
         : p.join(_home, '.local', 'share', 'eh2pdf'));
   }
 
+  /// 默认缓存根目录:Android 在外部应用目录下(可经系统选择器改),
+  /// 桌面跟随 XDG 数据目录。
+  String get _defaultCacheDir {
+    final ext = androidExternalDir;
+    if (ext != null) return p.join(ext, 'cache');
+    return p.join(dataDirPath, 'cache');
+  }
+
+  /// 默认输出目录:Android 在外部应用目录下(可经系统选择器改)。
+  String get _defaultDownloadDir {
+    final ext = androidExternalDir;
+    if (ext != null) return p.join(ext, 'Download');
+    return Directory.current.path;
+  }
+
   /// 图片缓存根目录(其下按 gid 分子目录)。
-  String get cacheRootDir =>
-      settings.cacheDir ?? p.join(dataDirPath, 'cache');
+  String get cacheRootDir => settings.cacheDir ?? _defaultCacheDir;
 
   /// 输出目录。
-  String get downloadDir => settings.downloadDir ?? Directory.current.path;
+  String get downloadDir => settings.downloadDir ?? _defaultDownloadDir;
 
   /// 加载配置;文件不存在或损坏时返回空配置。
   static Config load() {

@@ -19,9 +19,14 @@ Future<void> main() async {
     FlutterForegroundTask.initCommunicationPort();
   }
   if (Platform.isAndroid) {
-    // Android 无 XDG/HOME 语义:配置/数据/cache 挂到 app 私有目录
+    // Android 无 XDG/HOME 语义:配置/数据挂到 app 私有目录
     try {
       Config.dirOverride = (await getApplicationSupportDirectory()).path;
+    } catch (_) {}
+    // 输出/缓存默认值挂到 /storage/emulated/0/Android/data/<包名>
+    // (外部应用目录,可经系统选择器改到任意目录)
+    try {
+      Config.androidExternalDir = (await getExternalStorageDirectory())?.path;
     } catch (_) {}
   }
   await PlatformServices.init();

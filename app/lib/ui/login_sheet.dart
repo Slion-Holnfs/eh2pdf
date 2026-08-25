@@ -1,6 +1,11 @@
-/// Android 应用内 WebView「浏览器登录」(参考 JHenTai 移动端实现):
-/// 在 WebView 中打开 EH 论坛登录页,用户完成登录后从 WebView 的
-/// CookieStore 取回 ipb_member_id / ipb_pass_hash / igneous。
+/// Android 应用内 WebView「浏览器登录」(参考 JHenTai 移动端实现:
+/// 整页 WebView + Cookie 回调):在 WebView 中打开 EH 论坛登录页,
+/// 用户完成登录后从 WebView 的 CookieStore 取回
+/// ipb_member_id / ipb_pass_hash / igneous。
+///
+/// 以全屏路由(Navigator.push)呈现,由 Scaffold/AppBar 承接系统状态栏
+/// inset——不要用全高 bottom sheet 承载(弹层拿不到状态栏 padding,
+/// 顶部会与安卓状态栏重叠)。
 library;
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -79,9 +84,10 @@ class _LoginSheetState extends State<LoginSheet> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(child: WebViewWidget(controller: _controller)),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(child: WebViewWidget(controller: _controller)),
           Padding(
             padding: const EdgeInsets.all(12),
             child: Column(
@@ -103,7 +109,8 @@ class _LoginSheetState extends State<LoginSheet> {
               ],
             ),
           ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -278,10 +278,12 @@ class _AccountsPageState extends State<AccountsPage> {
   ) async {
     final EhCookie? cookie;
     if (Platform.isAndroid) {
-      cookie = await showModalBottomSheet<EhCookie>(
-        context: context,
-        isScrollControlled: true,
-        builder: (_) => const LoginSheet(),
+      // 参考 JHenTai 移动端 WebView 登录(toRoute(Routes.webview) 整页):
+      // 全屏路由 + Scaffold/AppBar 承接系统状态栏 inset;
+      // 此前用 isScrollControlled 全高底部弹层承载 Scaffold,弹层
+      // 收不到状态栏 padding,页面最上方与安卓状态栏重叠。
+      cookie = await Navigator.of(context).push<EhCookie>(
+        MaterialPageRoute<EhCookie>(builder: (_) => const LoginSheet()),
       );
     } else {
       cookie = await showModalBottomSheet<EhCookie>(

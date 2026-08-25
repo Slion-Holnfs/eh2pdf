@@ -83,6 +83,8 @@ flutter build apk --release       # Android: build/app/outputs/flutter-apk/
 
 Android 构建前置:JDK 17 + Android SDK(含 `ndk;28.2.13676358`)+
 `build.gradle.kts` 已启用 core library desugaring(flutter_local_notifications 要求)。
+release 构建需签名配置:复制 `app/android/key.properties.example` 为
+`app/android/key.properties` 并填写 keystore 路径与口令(文件不入库)。
 
 App 功能:批量 URL 队列(每行一个)、归档/直下模式(默认直下图廊)、
 直下图片尺寸(重采样 1280x 默认/原图)、封面/CBZ 开关、

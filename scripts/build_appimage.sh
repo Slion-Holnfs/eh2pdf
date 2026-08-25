@@ -30,7 +30,8 @@ fi
 export APPIMAGE_EXTRACT_AND_RUN=1
 ./appimage-builder --skip-tests --recipe ../../linux/assets/AppImageBuilder.yml
 
-# appimage-builder 按 app_info.name 命名产物,统一改名
+# appimage-builder 按 app_info.name+version 命名(如 "EH To PDF-1.7.0-x86_64.AppImage"),
+# 统一改为带平台标识的规范名
 ls -la
-mv *latest-x86_64.AppImage "../$OUT_NAME"
+mv "EH To PDF-${VERSION}-x86_64.AppImage" "../$OUT_NAME"
 echo "==> AppImage: build/linux/$OUT_NAME"

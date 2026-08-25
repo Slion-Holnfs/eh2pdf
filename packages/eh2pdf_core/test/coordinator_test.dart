@@ -94,7 +94,8 @@ void main() {
       final c = Coordinator(persistJobs: false, jobsDir: tmp.path);
       final events = <CoordinatorEvent>[];
       c.events.listen(events.add);
-      final t = c.submit('not a url', const ConvertOptions(requireConfirm: false));
+      final t =
+          c.submit('not a url', const ConvertOptions(requireConfirm: false));
       await pumpEventQueue();
       expect(t.state, TaskState.failed);
       expect(t.error, contains('无法识别的 URL'));
@@ -112,6 +113,35 @@ void main() {
       }
       expect(t.state, TaskState.failed);
       expect(t.error, contains('没有可用于'));
+      await c.dispose();
+    });
+
+    test('同一活动图廊重复提交会复用既有任务', () async {
+      final c = Coordinator(
+          config: const Config(), persistJobs: false, jobsDir: tmp.path);
+      const url = 'https://e-hentai.org/g/123456/abcdef1234/';
+      final first = c.submit(url, const ConvertOptions(requireConfirm: false));
+      final second = c.submit(url, const ConvertOptions(requireConfirm: false));
+      expect(identical(second, first), isTrue);
+      expect(c.tasks, hasLength(1));
+      await c.dispose();
+    });
+
+    test('恢复时会合并同一图廊的活动重复任务', () async {
+      final jobs = [
+        for (final id in ['first', 'duplicate'])
+          {
+            'id': id,
+            'url': 'https://e-hentai.org/g/123456/abcdef1234/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'queued',
+          },
+      ];
+      File(p.join(tmp.path, 'jobs.json'))
+          .writeAsStringSync(jsonEncode({'tasks': jobs}));
+      final c = Coordinator(
+          config: const Config(), persistJobs: false, jobsDir: tmp.path);
+      expect(c.tasks, hasLength(1));
       await c.dispose();
     });
 
@@ -158,8 +188,9 @@ void main() {
       await c.dispose();
 
       // 持久化文件里 q1 已为 cancelled
-      final saved = jsonDecode(File(p.join(tmp.path, 'jobs.json'))
-          .readAsStringSync()) as Map<String, dynamic>;
+      final saved =
+          jsonDecode(File(p.join(tmp.path, 'jobs.json')).readAsStringSync())
+              as Map<String, dynamic>;
       final qs = (saved['tasks'] as List)
           .cast<Map<String, dynamic>>()
           .firstWhere((m) => m['id'] == 'q1');
@@ -204,8 +235,9 @@ void main() {
       expect(c.taskById('r2'), isNull);
       await pumpEventQueue();
       expect(removed, ['r2']);
-      final saved = jsonDecode(File(p.join(tmp.path, 'jobs.json'))
-          .readAsStringSync()) as Map<String, dynamic>;
+      final saved =
+          jsonDecode(File(p.join(tmp.path, 'jobs.json')).readAsStringSync())
+              as Map<String, dynamic>;
       final ids = (saved['tasks'] as List)
           .cast<Map<String, dynamic>>()
           .map((m) => m['id'])
@@ -248,16 +280,17 @@ void main() {
       }
       expect(c.taskById('r2')!.state, TaskState.paused);
       // 持久化:r2 为 paused
-      final saved = jsonDecode(File(p.join(tmp.path, 'jobs.json'))
-          .readAsStringSync()) as Map<String, dynamic>;
+      final saved =
+          jsonDecode(File(p.join(tmp.path, 'jobs.json')).readAsStringSync())
+              as Map<String, dynamic>;
       final r2 = (saved['tasks'] as List)
           .cast<Map<String, dynamic>>()
           .firstWhere((m) => m['id'] == 'r2');
       expect(r2['state'], 'paused');
       // 继续 → 重新排队(槽位空余时会被立即拉起)
       expect(c.resume('r2'), isTrue);
-      expect(c.taskById('r2')!.state,
-          anyOf(TaskState.queued, TaskState.running));
+      expect(
+          c.taskById('r2')!.state, anyOf(TaskState.queued, TaskState.running));
       expect(c.resume('nope'), isFalse);
       await c.dispose();
     });
@@ -393,7 +426,12 @@ void main() {
     test('clearFinished 仅移除终态任务', () async {
       File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
         'tasks': [
-          for (final (i, s) in [('a', 'done'), ('b', 'failed'), ('c', 'cancelled'), ('d', 'queued')].indexed)
+          for (final (i, s) in [
+            ('a', 'done'),
+            ('b', 'failed'),
+            ('c', 'cancelled'),
+            ('d', 'queued')
+          ].indexed)
             {
               'id': s.$1,
               'url': 'https://e-hentai.org/g/1$i/abcdef1234/',
@@ -454,8 +492,7 @@ void main() {
         {'dir_override': base.path},
       ]);
       final ready = await rp
-          .firstWhere(
-              (m) => m is Map && m['type'] == 'ready',
+          .firstWhere((m) => m is Map && m['type'] == 'ready',
               orElse: () => null)
           .timeout(const Duration(seconds: 10));
       expect(ready, isNotNull);

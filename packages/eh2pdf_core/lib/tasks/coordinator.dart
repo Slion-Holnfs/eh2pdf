@@ -37,7 +37,15 @@ import '../tags/translate.dart';
 import 'pools.dart';
 
 /// 任务状态。
-enum TaskState { queued, running, awaitingConfirm, paused, done, failed, cancelled }
+enum TaskState {
+  queued,
+  running,
+  awaitingConfirm,
+  paused,
+  done,
+  failed,
+  cancelled
+}
 
 /// 单次转换任务的选项。
 class ConvertOptions {
@@ -278,6 +286,10 @@ class Coordinator {
   final _busyAccounts = <String>{};
   final _cancelRequested = <String>{};
 
+  /// AAH 密钥的余额、冷却和轮询状态必须跨任务共享。
+  /// 每个任务单独建池会让并发任务重复选中同一把密钥。
+  AahKeyPool? _aahKeyPool;
+
   /// taskId → 是否同时删除已下载文件(缓存图片与 PDF/CBZ 产物)。
   final _removeRequested = <String, bool>{};
   final _pauseRequested = <String>{};
@@ -289,8 +301,7 @@ class Coordinator {
   /// 本地封装阻塞)。
   static const int _buildConcurrency = 2;
   int _building = 0;
-  final _buildQueue =
-      <({ConvertTask task, List<String> imagePaths})>[];
+  final _buildQueue = <({ConvertTask task, List<String> imagePaths})>[];
   int _accountCursor = 0;
   int _seq = 0;
   DateTime _lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
@@ -318,14 +329,25 @@ class Coordinator {
   /// 重新载入配置文件(UI 修改账号/密钥/设置后调用;新任务立即生效)。
   void reloadConfig() {
     config = Config.load();
+    // 新配置的密钥列表在后续任务中生效；进行中的任务仍安全地持有旧池。
+    _aahKeyPool = null;
   }
 
   /// 提交 URL 入队;URL 非法时任务直接进入 failed 并广播,不抛异常
   /// (批量队列里一行坏 URL 不应打断其余行)。
   ConvertTask submit(String url, ConvertOptions options) {
+    final parsed = parseUrl(url);
+    // 同一图廊共享 cache/{gid} 与 {gid}.pdf/.cbz；活动任务重复入队会造成
+    // 下载、清理和产物覆盖竞争，因此返回已有任务而不再创建第二个任务。
+    if (parsed != null) {
+      for (final existing in _tasks) {
+        if (_sameGallery(existing, parsed) && _isActive(existing)) {
+          return existing;
+        }
+      }
+    }
     final t = ConvertTask(id: _newId(), url: url, options: options);
     _tasks.insert(0, t);
-    final parsed = parseUrl(url);
     if (parsed == null) {
       t.state = TaskState.failed;
       t.stage = 'failed';
@@ -654,14 +676,12 @@ class Coordinator {
       final direct = DirectDownloader(
           client: client,
           concurrency: config.settings.directConcurrency.clamp(1, 16));
-      final keyPool =
-          config.aahKeys.isEmpty ? null : AahKeyPool(keys: config.aahKeys);
       final manager = DownloadManager(
         client: client,
         direct: direct,
         session: session,
         limiter: limiter,
-        pool: keyPool,
+        pool: _aahPool(),
       );
 
       // 1. 元数据
@@ -758,9 +778,8 @@ class Coordinator {
         u: t.parsed!,
         meta: meta,
         cacheRoot: config.cacheRootDir,
-        mode: DownloadMode.values
-            .firstWhere((m) => m.name == t.options.mode,
-                orElse: () => DownloadMode.auto),
+        mode: DownloadMode.values.firstWhere((m) => m.name == t.options.mode,
+            orElse: () => DownloadMode.auto),
         source: t.options.source,
         dltype: t.options.dltype,
         imageSize: t.options.imageSize,
@@ -865,8 +884,8 @@ class Coordinator {
       if (t.options.cover && config.settings.pdfCover) {
         final font = await _font();
         if (font != null) {
-          coverPage =
-              CoverBuilder.buildPage(meta: meta, font: font, tagDb: await _tagDb());
+          coverPage = CoverBuilder.buildPage(
+              meta: meta, font: font, tagDb: await _tagDb());
         }
       }
       final outDir = t.options.outputDir ?? config.downloadDir;
@@ -989,6 +1008,42 @@ class Coordinator {
     return base;
   }
 
+  bool _isActive(ConvertTask task) =>
+      task.state == TaskState.queued ||
+      task.state == TaskState.running ||
+      task.state == TaskState.awaitingConfirm ||
+      task.state == TaskState.paused;
+
+  bool _sameGallery(ConvertTask task, ParsedUrl? parsed) {
+    final other = task.parsed ?? parseUrl(task.url);
+    return parsed != null &&
+        other?.gid == parsed.gid &&
+        other?.site == parsed.site;
+  }
+
+  /// 不删除活动同图廊任务即将写入的产物。缓存根目录按 gid 共享，
+  /// 因此 [_deleteTaskFiles] 对它采用更保守的整目录跳过策略。
+  bool _outputUsedByActivePeer(ConvertTask task, String outputPath) {
+    final target = p.normalize(outputPath);
+    return _tasks.any((other) {
+      if (identical(other, task) ||
+          !_isActive(other) ||
+          !_sameGallery(other, task.parsed)) {
+        return false;
+      }
+      final gid = other.meta?.gid ?? other.parsed?.gid;
+      if (gid == null) return false;
+      final outDir = other.options.outputDir ?? config.downloadDir;
+      return target == p.normalize(p.join(outDir, '$gid.pdf')) ||
+          target == p.normalize(p.join(outDir, '$gid.cbz'));
+    });
+  }
+
+  AahKeyPool? _aahPool() {
+    if (config.aahKeys.isEmpty) return null;
+    return _aahKeyPool ??= AahKeyPool(keys: config.aahKeys);
+  }
+
   // ---------------------------------------------------------------- 工具
 
   Map<String, dynamic> _previewData(GalleryMeta meta, TagDb? db,
@@ -1001,10 +1056,9 @@ class Coordinator {
       'url': meta.galleryUrl,
       'title': meta.title,
       // 与显示标题相同时不再重复展示日语原题
-      'title_jpn':
-          meta.titleJpn != null && meta.titleJpn != meta.title
-              ? meta.titleJpn
-              : null,
+      'title_jpn': meta.titleJpn != null && meta.titleJpn != meta.title
+          ? meta.titleJpn
+          : null,
       'cover_url': coverUrl,
       'category': meta.category,
       'uploader': meta.uploader,
@@ -1073,12 +1127,17 @@ class Coordinator {
   Future<void> _deleteTaskFiles(ConvertTask t) async {
     final gid = t.meta?.gid ?? t.parsed?.gid;
     try {
-      if (gid != null) {
+      final hasActivePeer = _tasks.any((other) =>
+          !identical(other, t) &&
+          _isActive(other) &&
+          _sameGallery(other, t.parsed));
+      if (gid != null && !hasActivePeer) {
         final dir = Directory(p.join(config.cacheRootDir, '$gid'));
         if (await dir.exists()) await dir.delete(recursive: true);
       }
       for (final f in [t.outputPath, t.cbzPath]) {
         if (f == null) continue;
+        if (_outputUsedByActivePeer(t, f)) continue;
         final file = File(f);
         if (await file.exists()) await file.delete();
       }
@@ -1109,21 +1168,20 @@ class Coordinator {
   void _emit(ConvertTask t, {String type = 'task'}) {
     if (_disposed) return;
     t.updatedAt = DateTime.now();
-    _events.add(CoordinatorEvent(type,
-        taskId: t.id, data: {'task': t.toJson()}));
+    _events
+        .add(CoordinatorEvent(type, taskId: t.id, data: {'task': t.toJson()}));
   }
 
   void _emitRemoved(String taskId) {
     if (_disposed) return;
-    _events.add(CoordinatorEvent('removed',
-        taskId: taskId, data: {'task_id': taskId}));
+    _events.add(
+        CoordinatorEvent('removed', taskId: taskId, data: {'task_id': taskId}));
   }
 
   void _persist({bool force = false}) {
     if (!_persistJobs) return;
     final now = DateTime.now();
-    if (!force &&
-        now.difference(_lastPersist) < const Duration(seconds: 2)) {
+    if (!force && now.difference(_lastPersist) < const Duration(seconds: 2)) {
       return;
     }
     _lastPersist = now;
@@ -1157,6 +1215,12 @@ class Coordinator {
           t.message = '已恢复排队';
           t.stage = 'queued';
         }
+        // 旧版本可能已写入重复的活动任务；恢复时同样保持图廊排他。
+        if (active &&
+            _tasks.any(
+                (other) => _isActive(other) && _sameGallery(other, t.parsed))) {
+          continue;
+        }
         _tasks.insert(0, t);
       }
       if (_tasks.length > 500) _tasks.removeRange(500, _tasks.length);
@@ -1165,8 +1229,7 @@ class Coordinator {
     }
   }
 
-  String _newId() =>
-      '${DateTime.now().millisecondsSinceEpoch}-${_seq++}';
+  String _newId() => '${DateTime.now().millisecondsSinceEpoch}-${_seq++}';
 
   bool _disposed = false;
 

@@ -26,10 +26,7 @@ void main() {
     test('保存/加载往返', () {
       final m = GalleryManifest(gid: 4143087, token: 'b6f80c73df');
       m.pages[1] = ManifestPage(
-          page: 1,
-          sha1: 'a' * 40,
-          file: '001.webp',
-          fshash: 'b' * 40);
+          page: 1, sha1: 'a' * 40, file: '001.webp', fshash: 'b' * 40);
       m.save(tmp.path);
       expect(File(p.join(tmp.path, '4143087', 'manifest.json')).existsSync(),
           isTrue);
@@ -53,6 +50,16 @@ void main() {
     test('清单缺失返回空对象', () {
       final m = GalleryManifest.load(tmp.path, 123, token: 't');
       expect(m.pages, isEmpty);
+    });
+
+    test('尺寸不同的清单条目不可复用', () {
+      final original = ManifestPage(
+          page: 1, sha1: 'a' * 40, file: '001.jpg', size: 'original');
+      final legacy = ManifestPage(page: 1, sha1: 'a' * 40, file: '001.jpg');
+      expect(isManifestEntryCompatible(original, 'resample'), isFalse);
+      expect(isManifestEntryCompatible(original, 'original'), isTrue);
+      expect(isManifestEntryCompatible(legacy, 'resample'), isTrue,
+          reason: '旧清单没有尺寸字段，维持向后兼容');
     });
   });
 }

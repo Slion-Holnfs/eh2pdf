@@ -23,6 +23,13 @@ import 'manifest.dart';
 /// 单页处理结果:复用缓存(已计入起始进度)还是新完成。
 enum PageOutcome { reused, completed }
 
+/// 清单条目能否用于当前图片尺寸。
+///
+/// 旧清单没有 [ManifestPage.size]，无法区分尺寸，保留旧版本的复用行为；
+/// 新清单则只能复用同一尺寸，避免把 original 标记成 resample（或反之）。
+bool isManifestEntryCompatible(ManifestPage entry, String imageSize) =>
+    entry.size == null || entry.size == imageSize;
+
 /// 按所选图片尺寸生成下载候选(移植 JHenTai 语义:图页 #img 显示图即
 /// 大图的 1280px 重采样,「Download original」为 fullimg 原图链接)。
 ///  - resample(默认):下载 JHenTai 默认获取的显示图,字节与 /r/<sha1>
@@ -128,7 +135,10 @@ class DirectDownloader {
         GalleryManifest.load(cacheRoot, meta.gid, token: meta.token);
 
     final queue = Queue<int>.from(List.generate(pages.length, (i) => i));
-    var done = manifest.pages.length.clamp(0, pages.length);
+    var done = manifest.pages.values
+        .where((entry) => isManifestEntryCompatible(entry, size))
+        .length
+        .clamp(0, pages.length);
     final total = pages.length;
     // 立即汇报断点进度(UI 进度条在恢复时从既有进度继续)
     onProgress?.call(done, total);
@@ -163,7 +173,8 @@ class DirectDownloader {
     final out = <String>[];
     for (final (_, n) in pages) {
       for (final ext in const ['jpg', 'png', 'gif', 'webp']) {
-        final f = File(p.join(dir.path, '${n.toString().padLeft(3, '0')}.$ext'));
+        final f =
+            File(p.join(dir.path, '${n.toString().padLeft(3, '0')}.$ext'));
         if (f.existsSync()) {
           out.add(f.path);
           break;
@@ -189,25 +200,29 @@ class DirectDownloader {
     final entry = manifest.pages[n];
     if (entry != null &&
         entry.file != null &&
-        (entry.size == null || entry.size == imageSize)) {
+        isManifestEntryCompatible(entry, imageSize)) {
       final f = File(p.join(dir, entry.file!));
       if (f.existsSync() && sha1Hex(await f.readAsBytes()) == entry.sha1) {
         return PageOutcome.reused;
       }
     }
 
-    // 2. 无清单的既有文件(旧缓存/断点)→ 视为完成并回填清单
-    for (final ext in const ['jpg', 'png', 'gif', 'webp']) {
-      final f = File(p.join(dir, '${n.toString().padLeft(3, '0')}.$ext'));
-      if (f.existsSync()) {
-        manifest.pages[n] = ManifestPage(
-          page: n,
-          sha1: sha1Hex(await f.readAsBytes()),
-          file: p.basename(f.path),
-          size: imageSize,
-        );
-        onPageDone();
-        return PageOutcome.completed;
+    // 2. 仅在完全没有清单条目时，才把既有文件当作旧缓存/断点迁移。
+    // 若已有条目但尺寸不匹配，不能在这里把旧 original/resample 伪装成当前
+    // 尺寸，必须继续走下载流程。
+    if (entry == null) {
+      for (final ext in const ['jpg', 'png', 'gif', 'webp']) {
+        final f = File(p.join(dir, '${n.toString().padLeft(3, '0')}.$ext'));
+        if (f.existsSync()) {
+          manifest.pages[n] = ManifestPage(
+            page: n,
+            sha1: sha1Hex(await f.readAsBytes()),
+            file: p.basename(f.path),
+            size: imageSize,
+          );
+          onPageDone();
+          return PageOutcome.completed;
+        }
       }
     }
 
@@ -267,7 +282,8 @@ class DirectDownloader {
         rethrow;
       } catch (e) {
         lastError.add(e);
-        await Future<void>.delayed(Duration(seconds: 2 << attempt)); // 2/4/8/16s
+        await Future<void>.delayed(
+            Duration(seconds: 2 << attempt)); // 2/4/8/16s
       }
     }
     throw StateError('下载失败($pagePath): $lastError');
@@ -280,5 +296,4 @@ class DirectDownloader {
       return String.fromCharCodes(bytes);
     }
   }
-
 }

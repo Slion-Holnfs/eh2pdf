@@ -298,8 +298,8 @@ class Coordinator {
   /// PDF 封装段(组装 PDF + CBZ)并发上限。与下载槽位相互独立:
   /// 一个画廊下载完成即释放下载槽,下一个排队画廊立刻开始下载,
   /// 封装在同段并行进行(参考 JHenTai 下载/归档分层,避免下载被
-  /// 本地封装阻塞)。
-  static const int _buildConcurrency = 2;
+  /// 本地封装阻塞)。可从设置调整(pack_concurrency)。
+  int get _buildConcurrency => config.settings.packConcurrency.clamp(1, 4);
   int _building = 0;
   final _buildQueue = <({ConvertTask task, List<String> imagePaths})>[];
   int _accountCursor = 0;
@@ -347,7 +347,8 @@ class Coordinator {
       }
     }
     final t = ConvertTask(id: _newId(), url: url, options: options);
-    _tasks.insert(0, t);
+    // 尾插:列表保持 [旧→新],调度从头部取 → FIFO(公平性)
+    _tasks.add(t);
     if (parsed == null) {
       t.state = TaskState.failed;
       t.stage = 'failed';
@@ -592,11 +593,25 @@ class Coordinator {
     // 下载段:配额内的排队任务立即开始下载
     while (_active < _maxConcurrency) {
       ConvertTask? next;
+      // FIFO:列表保持 [旧→新](submit/restore 尾插),从头部取最久排队的任务。
+      // 并做账号级调度:目标账号全忙时跳过(任务保持排队等账号释放,
+      // 不再占用下载槽空等 5 分钟超时)。
       for (final t in _tasks) {
-        if (t.state == TaskState.queued) {
+        if (t.state != TaskState.queued) continue;
+        final parsed = t.parsed;
+        if (parsed == null) {
           next = t;
           break;
         }
+        final cands =
+            _accountCandidates(parsed.site, t.options.accountName);
+        if (cands.isEmpty) {
+          next = t; // 无可用账号 → 启动并快速失败给出明确错误
+          break;
+        }
+        if (cands.every((a) => _busyAccounts.contains(a.id))) continue;
+        next = t;
+        break;
       }
       if (next == null) break;
       final task = next;
@@ -1147,8 +1162,12 @@ class Coordinator {
   Future<pw.Font?> _font() {
     return _fontFuture ??= () async {
       try {
-        return await FontResolver(dataDir: Config.dataDirPath)
-            .resolve(configured: config.settings.cjkFont);
+        // 字体联网下载遵循全局代理/UA(否则配置代理的环境下载必失败)
+        return await FontResolver(
+          dataDir: Config.dataDirPath,
+          proxy: config.settings.globalProxy,
+          userAgent: config.settings.userAgent,
+        ).resolve(configured: config.settings.cjkFont);
       } catch (_) {
         return null;
       }
@@ -1158,7 +1177,10 @@ class Coordinator {
   Future<TagDb?> _tagDb() {
     return _tagDbFuture ??= () async {
       try {
-        return await TagDb.loadOrFetch(Config.dataDirPath);
+        // 标签库联网下载/更新遵循全局代理/UA
+        return await TagDb.loadOrFetch(Config.dataDirPath,
+            proxy: config.settings.globalProxy,
+            userAgent: config.settings.userAgent);
       } catch (_) {
         return null;
       }
@@ -1205,7 +1227,7 @@ class Coordinator {
       final list = (json['tasks'] as List? ?? const [])
           .whereType<Map>()
           .cast<Map<String, dynamic>>();
-      for (final m in list.toList().reversed) {
+      for (final m in list) {
         final stateName = m['state'] as String? ?? 'queued';
         final active = stateName == 'queued' ||
             stateName == 'running' ||
@@ -1221,7 +1243,7 @@ class Coordinator {
                 (other) => _isActive(other) && _sameGallery(other, t.parsed))) {
           continue;
         }
-        _tasks.insert(0, t);
+        _tasks.add(t); // 保持 [旧→新] 顺序,与 submit 一致(FIFO 调度)
       }
       if (_tasks.length > 500) _tasks.removeRange(500, _tasks.length);
     } catch (_) {

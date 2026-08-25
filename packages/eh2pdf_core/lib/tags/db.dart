@@ -108,14 +108,15 @@ class TagDb {
   }
 
   /// 优先本地,缺失时联网获取。
-  static Future<TagDb> loadOrFetch(String dataDir) async {
+  static Future<TagDb> loadOrFetch(String dataDir,
+      {String? proxy, String? userAgent}) async {
     final local = await loadOrNull(dataDir);
     if (local != null) return local;
-    return fetch(dataDir);
+    return fetch(dataDir, proxy: proxy, userAgent: userAgent);
   }
 
   /// 以 release JSON 原样缓存(保留 version 与全部命名空间,
-  /// 附加 updated_at 供自动更新间隔判断)。
+  /// 附加 updated_at 供自动更新间隔判断)。原子写(tmp+rename)。
   Future<void> save(String dataDir) async {
     final dir = Directory(dataDir);
     await dir.create(recursive: true);
@@ -141,7 +142,10 @@ class TagDb {
           },
       ],
     };
-    await File(_dbPath(dataDir)).writeAsString(jsonEncode(json), flush: true);
+    final f = File(_dbPath(dataDir));
+    final tmp = File('${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
+    await tmp.writeAsString(jsonEncode(json), flush: true);
+    await tmp.rename(f.path);
   }
 
   // ------------------------------------------------------------ 搜索联想

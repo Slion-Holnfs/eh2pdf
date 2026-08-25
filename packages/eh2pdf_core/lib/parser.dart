@@ -46,20 +46,27 @@ ParsedUrl? parseUrl(String input) {
 
   final g = _galleryRe.firstMatch(text);
   if (g != null) {
+    final gid = int.tryParse(g.group(2)!);
+    if (gid == null) return null; // 超出 int 范围的畸形 gid
     return ParsedUrl(
       site: g.group(1) == 'exhentai' ? EhSite.exhentai : EhSite.ehentai,
-      gid: int.parse(g.group(2)!),
+      gid: gid,
       token: g.group(3)!,
     );
   }
 
   final s = _pageRe.firstMatch(text);
   if (s != null) {
+    final gid = int.tryParse(s.group(3)!);
+    if (gid == null) return null; // 超出 int 范围的畸形 gid
+    // 页号存在但超范围/非法 → 整条链接视为无效(避免静默丢页号)
+    final pageNum = s.group(4) != null ? int.tryParse(s.group(4)!) : null;
+    if (s.group(4) != null && pageNum == null) return null;
     return ParsedUrl(
       site: s.group(1) == 'exhentai' ? EhSite.exhentai : EhSite.ehentai,
-      gid: int.parse(s.group(3)!),
+      gid: gid,
       token: s.group(2)!,
-      pageNum: s.group(4) != null ? int.parse(s.group(4)!) : null,
+      pageNum: pageNum,
       isImagePage: true,
     );
   }

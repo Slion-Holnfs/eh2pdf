@@ -83,7 +83,10 @@ class Config {
   /// 输出目录。
   String get downloadDir => settings.downloadDir ?? _defaultDownloadDir;
 
-  /// 加载配置;文件不存在或损坏时返回空配置。
+  /// 加载配置;文件不存在时返回空配置。
+  ///
+  /// 损坏/畸形条目**逐条跳过**(stderr 提示),不再整包回退为空——
+  /// 一条坏账号不应让全部账号/密钥/设置静默丢失。
   static Config load() {
     final f = File(p.join(configDirPath, 'config.json'));
     if (!f.existsSync()) {
@@ -91,35 +94,59 @@ class Config {
     }
     try {
       final json = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
-      return Config(
-        accounts: (json['accounts'] as List? ?? const [])
-            .whereType<Map>()
-            .map((e) => Account.fromJson(e.cast<String, dynamic>()))
-            .toList(growable: false),
-        aahKeys: (json['aah_keys'] as List? ?? const [])
-            .whereType<Map>()
-            .map((e) => AahKey.fromJson(e.cast<String, dynamic>()))
-            .toList(growable: false),
-        settings: AppSettings.fromJson(
-            (json['settings'] as Map?)?.cast<String, dynamic>() ?? const {}),
-      );
+      var accountWarn = 0, keyWarn = 0;
+      final accounts = <Account>[];
+      for (final e in (json['accounts'] as List? ?? const []).whereType<Map>()) {
+        try {
+          accounts.add(Account.fromJson(e.cast<String, dynamic>()));
+        } catch (_) {
+          accountWarn++;
+        }
+      }
+      final aahKeys = <AahKey>[];
+      for (final e in (json['aah_keys'] as List? ?? const []).whereType<Map>()) {
+        try {
+          aahKeys.add(AahKey.fromJson(e.cast<String, dynamic>()));
+        } catch (_) {
+          keyWarn++;
+        }
+      }
+      AppSettings settings;
+      try {
+        settings = AppSettings.fromJson(
+            (json['settings'] as Map?)?.cast<String, dynamic>() ?? const {});
+      } catch (_) {
+        settings = const AppSettings();
+      }
+      if (accountWarn > 0 || keyWarn > 0) {
+        stderr.writeln('[警告] config.json 中 $accountWarn 条账号、'
+            '$keyWarn 条密钥数据损坏,已跳过(可在界面重新编辑保存)');
+      }
+      return Config(accounts: accounts, aahKeys: aahKeys, settings: settings);
     } catch (_) {
+      stderr.writeln('[警告] config.json 无法解析(可能被其他进程写坏),'
+          '已按空配置处理;重新保存前请检查文件内容');
       return const Config();
     }
   }
 
   /// 保存配置(POSIX 下尽力设 0600 权限)。
+  ///
+  /// 原子写:先写临时文件(写入前已设 600)再 rename,避免
+  /// 「先以 umask 0644 创建再 chmod」的窗口期与写入中断损坏。
   Future<void> save() async {
     final dir = Directory(configDirPath);
     await dir.create(recursive: true);
     final f = File(p.join(dir.path, 'config.json'));
-    await f.writeAsString(jsonEncode({
+    final tmp = File('${f.path}.tmp');
+    await tmp.writeAsString(jsonEncode({
       'accounts': accounts.map((e) => e.toJson()).toList(),
       'aah_keys': aahKeys.map((e) => e.toJson()).toList(),
       'settings': settings.toJson(),
-    }));
+    }), flush: true);
     if (!Platform.isWindows) {
-      await Process.run('chmod', ['600', f.path]);
+      await Process.run('chmod', ['600', tmp.path]);
     }
+    await tmp.rename(f.path);
   }
 }

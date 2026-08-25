@@ -355,6 +355,7 @@ class AppSettings {
     this.downloadDir,
     this.cacheDir,
     this.maxConcurrency = 4,
+    this.packConcurrency = 2,
     this.retry = 3,
     this.timeoutSeconds = 30,
     this.archiveSource = 'auto',
@@ -376,6 +377,9 @@ class AppSettings {
   final String? downloadDir;
   final String? cacheDir;
   final int maxConcurrency;
+
+  /// PDF/CBZ 封装段并发上限(与下载槽独立)。
+  final int packConcurrency;
   final int retry;
   final int timeoutSeconds;
   final String archiveSource;
@@ -414,6 +418,7 @@ class AppSettings {
         'download_dir': downloadDir,
         'cache_dir': cacheDir,
         'max_concurrency': maxConcurrency,
+        'pack_concurrency': packConcurrency,
         'retry': retry,
         'timeout_seconds': timeoutSeconds,
         'archive': {'source': archiveSource, 'dltype': archiveDltype},
@@ -449,6 +454,7 @@ class AppSettings {
       downloadDir: json['download_dir'] as String?,
       cacheDir: json['cache_dir'] as String?,
       maxConcurrency: json['max_concurrency'] as int? ?? 4,
+      packConcurrency: (json['pack_concurrency'] as num?)?.toInt() ?? 2,
       retry: json['retry'] as int? ?? 3,
       timeoutSeconds: json['timeout_seconds'] as int? ?? 30,
       archiveSource: archive['source'] as String? ?? 'auto',

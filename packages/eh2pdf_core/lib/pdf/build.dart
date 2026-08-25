@@ -7,6 +7,7 @@
 /// 组装慢的主因);页序严格保持 [PdfBuilder.build] 的 imagePaths 顺序。
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -15,6 +16,7 @@ import 'package:image/image.dart' as img;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import '../magic.dart';
 import '../models.dart';
 import '../tasks/pools.dart';
 
@@ -27,8 +29,6 @@ final IsolatePool _sharedTranscodePool = IsolatePool();
   final image = pw.MemoryImage(bytes);
   return (image.width!, image.height!);
 }
-
-bool _isJpeg(Uint8List b) => b.length > 2 && b[0] == 0xFF && b[1] == 0xD8;
 
 /// 顶层函数(供 isolate 执行):解码任意图片 → JPEG 字节。
 Future<Uint8List> _convertToJpeg(Uint8List bytes, int quality) async {
@@ -65,6 +65,7 @@ class PdfBuilder {
     int quality = 95,
     IsolatePool? pool,
     bool compress = true,
+    int maxTotalInputBytes = 2 << 30, // 2GB:整库输入护栏
   }) async {
     final doc = pw.Document(
       title: meta?.title,
@@ -83,7 +84,7 @@ class PdfBuilder {
     // 转码闭包经顶层桥函数创建(见 _submitTranscode 注释)。
     Future<Uint8List> prepare(String path) async {
       final raw = await File(path).readAsBytes();
-      if (_isJpeg(raw)) return raw;
+      if (isJpeg(raw)) return raw;
       return _submitTranscode(transcoder, raw, quality);
     }
 
@@ -92,24 +93,46 @@ class PdfBuilder {
     final window = math.max(transcoder.size * 2, 4);
     final inflight = <Future<Uint8List>>[];
     var next = 0;
+    var totalInputBytes = 0;
     void fill() {
       while (next < imagePaths.length && inflight.length < window) {
-        inflight.add(prepare(imagePaths[next++]));
+        final path = imagePaths[next++];
+        // 内存护栏:pdf 包在 save() 前持有整文档全部图片字节 + 拷贝,
+        // 超大图库会导致静默 OOM;超过护栏给出明确错误而非崩溃
+        inflight.add(() async {
+          final f = await File(path).length();
+          totalInputBytes += f;
+          if (totalInputBytes > maxTotalInputBytes) {
+            throw StateError(
+                '图片总大小 ${(totalInputBytes / (1 << 30)).toStringAsFixed(1)}GB '
+                '超出 PDF 组装内存护栏 ${(maxTotalInputBytes / (1 << 30)).toStringAsFixed(1)}GB,'
+                '请分成多个画廊或降低图片尺寸');
+          }
+          return prepare(path);
+        }());
       }
     }
 
     fill();
-    while (inflight.isNotEmpty) {
-      final bytes = await inflight.removeAt(0);
-      fill(); // 边消费边补位,保持窗口常满
-      final image = pw.MemoryImage(bytes); // JPEG → DCTDecode 直嵌(无损)
-      final pageWidth = image.width! * 72.0 / 96.0;
-      final pageHeight = image.height! * 72.0 / 96.0;
-      doc.addPage(pw.Page(
-        pageFormat: PdfPageFormat(pageWidth, pageHeight),
-        margin: pw.EdgeInsets.zero,
-        build: (ctx) => pw.Image(image, fit: pw.BoxFit.fill),
-      ));
+    try {
+      while (inflight.isNotEmpty) {
+        final bytes = await inflight.removeAt(0);
+        fill(); // 边消费边补位,保持窗口常满
+        final image = pw.MemoryImage(bytes); // JPEG → DCTDecode 直嵌(无损)
+        final pageWidth = image.width! * 72.0 / 96.0;
+        final pageHeight = image.height! * 72.0 / 96.0;
+        doc.addPage(pw.Page(
+          pageFormat: PdfPageFormat(pageWidth, pageHeight),
+          margin: pw.EdgeInsets.zero,
+          build: (ctx) => pw.Image(image, fit: pw.BoxFit.fill),
+        ));
+      }
+    } catch (_) {
+      // 消化其余在途 Future 的错误,避免「未处理异步错误」掩盖真实异常
+      for (final f in inflight) {
+        unawaited(f.then((_) {}, onError: (_) {}));
+      }
+      rethrow;
     }
 
     final out = File(outPath);

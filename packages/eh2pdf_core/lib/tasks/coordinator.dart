@@ -299,7 +299,7 @@ class Coordinator {
   /// 一个画廊下载完成即释放下载槽,下一个排队画廊立刻开始下载,
   /// 封装在同段并行进行(参考 JHenTai 下载/归档分层,避免下载被
   /// 本地封装阻塞)。可从设置调整(pack_concurrency)。
-  int get _buildConcurrency => config.settings.packConcurrency.clamp(1, 4);
+  int get _buildConcurrency => config.settings.packConcurrency.clamp(1, 16);
   int _building = 0;
   final _buildQueue = <({ConvertTask task, List<String> imagePaths})>[];
   int _accountCursor = 0;
@@ -309,8 +309,11 @@ class Coordinator {
   Future<pw.Font?>? _fontFuture;
   Future<TagDb?>? _tagDbFuture;
 
-  /// PDF 转码线程池:进程级复用(worker 常驻懒启动),避免每任务新建。
-  late final IsolatePool _pdfPool = IsolatePool();
+  /// PDF/CBZ 封装池:整个封装(读文件/转码/序列化/CBZ)在池 worker 中执行,
+  /// 避免阻塞协调器事件循环,多画廊真并行(大小 = pack_concurrency)。
+  IsolatePool? _packPoolInst;
+  IsolatePool get _packPool =>
+      _packPoolInst ??= IsolatePool(size: _buildConcurrency);
 
   /// 账号 id → 「我的标签」配置缓存(一次拉取,会话内复用)。
   final Map<String, MyTags?> _myTagsCache = {};
@@ -891,41 +894,37 @@ class Coordinator {
       return;
     }
     try {
-      // 4. PDF 组装
+      // 4. PDF 组装(整体在封装池 worker 中执行:转码/save/CBZ 不阻塞协调器,
+      //    多画廊经 pack_concurrency 真并行)
       t.stage = 'building';
       t.message = '组装 PDF...';
       _emit(t);
-      pw.Page? coverPage;
-      if (t.options.cover && config.settings.pdfCover) {
-        final font = await _font();
-        if (font != null) {
-          coverPage = CoverBuilder.buildPage(
-              meta: meta, font: font, tagDb: await _tagDb());
-        }
-      }
+      final wantCover = t.options.cover && config.settings.pdfCover;
+      final font = wantCover ? await _font() : null;
+      final tagDb = wantCover ? await _tagDb() : null;
       final outDir = t.options.outputDir ?? config.downloadDir;
       await Directory(outDir).create(recursive: true);
       final outFile = p.join(outDir, '${meta.gid}.pdf');
-      await PdfBuilder.build(
-        imagePaths: imagePaths,
-        outPath: outFile,
-        coverPage: coverPage,
-        meta: meta,
-        quality: t.options.quality,
-        pool: _pdfPool,
+      final cbzFile = t.options.cbz ? p.join(outDir, '${meta.gid}.cbz') : null;
+      await PdfBuilder.buildInWorker(
+        packPool: _packPool,
+        options: PdfBuildOptions(
+          imagePaths: imagePaths,
+          outPath: outFile,
+          cbzPath: cbzFile,
+          meta: meta,
+          quality: t.options.quality,
+          coverEnabled: font != null,
+          cjkFont: config.settings.cjkFont,
+          fontDataDir: Config.dataDirPath,
+          proxy: config.settings.globalProxy,
+          userAgent: config.settings.userAgent,
+          tagNamespaces: tagDb?.namespaces ?? const {},
+          tagTags: tagDb?.tags ?? const {},
+        ),
       );
       t.outputPath = outFile;
-
-      // 5. 可选 CBZ(ComicInfo.xml 内嵌)
-      if (t.options.cbz) {
-        t.stage = 'packing';
-        t.message = '打包 CBZ...';
-        _emit(t);
-        final cbzFile = p.join(outDir, '${meta.gid}.cbz');
-        await CbzExporter.export(
-            imagePaths: imagePaths, outPath: cbzFile, meta: meta);
-        t.cbzPath = cbzFile;
-      }
+      if (cbzFile != null) t.cbzPath = cbzFile;
 
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t, note: '已取消(产物已生成)');
@@ -1257,7 +1256,7 @@ class Coordinator {
 
   Future<void> dispose() async {
     _disposed = true;
-    _pdfPool.dispose();
+    _packPoolInst?.dispose();
     await _events.close();
   }
 }

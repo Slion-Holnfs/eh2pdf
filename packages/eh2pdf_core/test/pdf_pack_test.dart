@@ -1,0 +1,132 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:image/image.dart' as img;
+import 'package:test/test.dart';
+
+Uint8List _jpeg(int w, int h, int red) {
+  final image = img.Image(width: w, height: h);
+  img.fill(image, color: img.ColorRgb8(red, 80, 80));
+  return Uint8List.fromList(img.encodeJpg(image, quality: 90));
+}
+
+List<(double, double)> _mediaBoxes(String pdfPath) {
+  final text = latin1.decode(File(pdfPath).readAsBytesSync(), allowInvalid: true);
+  return RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)')
+      .allMatches(text)
+      .map((m) => (double.parse(m.group(1)!), double.parse(m.group(2)!)))
+      .toList();
+}
+
+void main() {
+  test('buildInWorker:混合方向页序保持 + DCTDecode 直嵌(CBZ 并行)', () async {
+    final dir = await Directory.systemTemp.createTemp('eh2pdf_pack');
+    addTearDown(() {
+      try { dir.deleteSync(recursive: true); } catch (_) {}
+    });
+    final a = '${dir.path}/001.jpg';
+    final b = '${dir.path}/002.jpg';
+    final c = '${dir.path}/003.jpg';
+    File(a).writeAsBytesSync(_jpeg(200, 100, 200));
+    File(b).writeAsBytesSync(_jpeg(100, 200, 100));
+    File(c).writeAsBytesSync(_jpeg(150, 150, 50));
+
+    final packPool = IsolatePool(size: 2);
+    final out = await PdfBuilder.buildInWorker(
+      packPool: packPool,
+      options: PdfBuildOptions(
+        imagePaths: [a, b, c],
+        outPath: '${dir.path}/out.pdf',
+        cbzPath: '${dir.path}/out.cbz',
+        meta: const GalleryMeta(
+          gid: 1,
+          token: 'aaaaaaaaaa',
+          title: 'pack test',
+          tags: ['language:chinese'],
+          site: EhSite.ehentai,
+        ),
+      ),
+    );
+    packPool.dispose();
+    expect(out.existsSync(), isTrue);
+    final boxes = _mediaBoxes('${dir.path}/out.pdf');
+    expect(boxes.length, 3);
+    expect(boxes[0].$1, greaterThan(boxes[0].$2)); // 横
+    expect(boxes[1].$2, greaterThan(boxes[1].$1)); // 竖
+    expect(boxes[2].$1, closeTo(boxes[2].$2, 0.5)); // 方
+    // CBZ 并行产物
+    final cbz = File('${dir.path}/out.cbz');
+    expect(cbz.existsSync(), isTrue);
+    expect(
+        String.fromCharCodes(cbz.readAsBytesSync().sublist(0, 2)), 'PK');
+  });
+
+  test('buildInWorker 与 build 输出一致(同源图库 MediaBox 相同)', () async {
+    final dir = await Directory.systemTemp.createTemp('eh2pdf_pack2');
+    addTearDown(() {
+      try { dir.deleteSync(recursive: true); } catch (_) {}
+    });
+    final paths = <String>[];
+    for (var i = 0; i < 3; i++) {
+      final p = '${dir.path}/p$i.jpg';
+      File(p).writeAsBytesSync(_jpeg(120 + i * 30, 90, i * 80));
+      paths.add(p);
+    }
+    final pool = IsolatePool(size: 2);
+    await PdfBuilder.build(imagePaths: paths, outPath: '${dir.path}/old.pdf');
+    final packPool = IsolatePool(size: 2);
+    await PdfBuilder.buildInWorker(
+      packPool: packPool,
+      options: PdfBuildOptions(imagePaths: paths, outPath: '${dir.path}/new.pdf'),
+    );
+    packPool.dispose();
+    pool.dispose();
+    expect(_mediaBoxes('${dir.path}/old.pdf'), _mediaBoxes('${dir.path}/new.pdf'));
+  });
+
+  test('buildInWorker:内存护栏超限报错(不是静默 OOM)', () async {
+    final dir = await Directory.systemTemp.createTemp('eh2pdf_pack3');
+    addTearDown(() {
+      try { dir.deleteSync(recursive: true); } catch (_) {}
+    });
+    final a = '${dir.path}/001.jpg';
+    File(a).writeAsBytesSync(_jpeg(100, 100, 10));
+    final packPool = IsolatePool(size: 1);
+    await expectLater(
+      PdfBuilder.buildInWorker(
+        packPool: packPool,
+        options: PdfBuildOptions(
+          imagePaths: [a],
+          outPath: '${dir.path}/x.pdf',
+          maxTotalInputBytes: 1,
+        ),
+      ),
+      throwsA(isA<StateError>()),
+    );
+    packPool.dispose();
+  });
+
+  test('buildInWorker:PNG 走转码路径(Isolate.run 桥函数,unsendable 回归)', () async {
+    final dir = await Directory.systemTemp.createTemp('eh2pdf_pack4');
+    addTearDown(() {
+      try { dir.deleteSync(recursive: true); } catch (_) {}
+    });
+    final a = '${dir.path}/001.png';
+    final b = '${dir.path}/002.png';
+    for (final (p, red) in [(a, 10), (b, 20)]) {
+      final im = img.Image(width: 64, height: 48);
+      img.fill(im, color: img.ColorRgb8(red, 80, 80));
+      File(p).writeAsBytesSync(img.encodePng(im));
+    }
+    final packPool = IsolatePool(size: 1);
+    final out = await PdfBuilder.buildInWorker(
+      packPool: packPool,
+      options: PdfBuildOptions(imagePaths: [a, b], outPath: '${dir.path}/png.pdf'),
+    );
+    packPool.dispose();
+    expect(out.existsSync(), isTrue);
+    expect(_mediaBoxes('${dir.path}/png.pdf').length, 2);
+  });
+}

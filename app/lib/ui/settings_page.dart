@@ -267,8 +267,8 @@ class _SettingsPageState extends State<SettingsPage> {
             title: Text('PDF/CBZ 封装并发: $_packConcurrency'),
             subtitle: Slider(
               min: 1,
-              max: 4,
-              divisions: 3,
+              max: 16,
+              divisions: 15,
               value: _packConcurrency.toDouble(),
               label: '$_packConcurrency',
               onChanged: (v) => setState(() => _packConcurrency = v.round()),

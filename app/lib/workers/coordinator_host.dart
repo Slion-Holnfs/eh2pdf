@@ -29,7 +29,11 @@ class CoordinatorHost {
     // 否则 Android 上 worker 会去 XDG 路径读配置(账号丢失 bug 的根源)。
     _isolate = await Isolate.spawn(coordinatorWorkerEntry, [
       rp.sendPort,
-      {'dir_override': Config.dirOverride},
+      {
+        'dir_override': Config.dirOverride,
+        // 静态量不跨 isolate:Android 外部默认目录须显式传给 worker
+        'android_external_dir': Config.androidExternalDir,
+      },
     ]);
     rp.listen((msg) {
       if (msg is! Map) return;

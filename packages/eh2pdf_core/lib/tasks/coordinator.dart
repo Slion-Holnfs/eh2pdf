@@ -1198,6 +1198,9 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
       : const <String, dynamic>{};
   final dirOverride = init['dir_override'] as String?;
   if (dirOverride != null) Config.dirOverride = dirOverride;
+  // Android 外部应用目录同属 isolate 本地静态量,必须显式传递
+  final externalDir = init['android_external_dir'] as String?;
+  if (externalDir != null) Config.androidExternalDir = externalDir;
   final coord = Coordinator();
   final cmdPort = ReceivePort();
   replyTo.send({

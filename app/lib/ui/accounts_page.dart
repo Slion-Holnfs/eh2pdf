@@ -121,6 +121,7 @@ class _AccountsPageState extends State<AccountsPage> {
         TextEditingController(text: '${existing?.throttleSeconds ?? 3.0}');
     final proxyCtrl = TextEditingController(text: existing?.proxy ?? '');
     var enabled = existing?.enabled ?? true;
+    var showSecrets = false;
 
     final saved = await showDialog<bool>(
       context: context,
@@ -142,18 +143,29 @@ class _AccountsPageState extends State<AccountsPage> {
                 ),
                 TextField(
                   controller: idCtrl,
+                  obscureText: !showSecrets,
                   decoration: const InputDecoration(
                       labelText: 'ipb_member_id(必填)'),
                 ),
                 TextField(
                   controller: hashCtrl,
+                  obscureText: !showSecrets,
                   decoration: const InputDecoration(
                       labelText: 'ipb_pass_hash(必填)'),
                 ),
                 TextField(
                   controller: igneousCtrl,
-                  decoration: const InputDecoration(
-                      labelText: 'igneous(可选,exhentai 权限)'),
+                  obscureText: !showSecrets,
+                  decoration: InputDecoration(
+                      labelText: 'igneous(可选,exhentai 权限)',
+                      suffixIcon: IconButton(
+                        icon: Icon(showSecrets
+                            ? Icons.visibility_off
+                            : Icons.visibility),
+                        tooltip: showSecrets ? '隐藏凭据' : '显示凭据',
+                        onPressed: () => setSt(
+                            () => showSecrets = !showSecrets),
+                      )),
                 ),
                 TextField(
                   controller: throttleCtrl,

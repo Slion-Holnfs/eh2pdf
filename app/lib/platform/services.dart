@@ -17,6 +17,10 @@ class PlatformServices {
   static int _noteSeq = 0;
   static bool _fgStarted = false;
 
+  /// 桌面托盘是否成功初始化;为 false 时关闭窗口 = 正常退出,
+  /// 避免「窗口已隐藏但无托盘可恢复」的僵尸态。
+  static bool _trayAvailable = false;
+
   /// 前台服务通知「取消全部任务」按钮回调(由 AppState 注入)。
   static Future<void> Function()? onCancelAll;
 
@@ -160,8 +164,10 @@ class PlatformServices {
       ]);
       await trayManager.setContextMenu(menu);
       trayManager.addListener(_TrayListener());
+      _trayAvailable = true;
     } catch (_) {
-      // 托盘不可用(如无桌面环境)时窗口仍可正常使用
+      // 托盘不可用(如无桌面环境)时窗口仍可正常使用;
+      // _trayAvailable 保持 false → 关闭窗口直接退出而非隐藏
     }
   }
 
@@ -177,8 +183,13 @@ class PlatformServices {
 class _WindowListener extends WindowListener {
   @override
   void onWindowClose() async {
-    // 关闭 = 最小化到托盘(托盘菜单里才有真正的退出)
-    await windowManager.hide();
+    // 关闭 = 最小化到托盘(托盘菜单里才有真正的退出);
+    // 托盘不可用时不可隐藏(否则窗口无法恢复),直接退出
+    if (PlatformServices._trayAvailable) {
+      await windowManager.hide();
+    } else {
+      await PlatformServices.shutdown();
+    }
   }
 }
 

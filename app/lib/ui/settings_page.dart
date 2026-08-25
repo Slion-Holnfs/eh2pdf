@@ -39,6 +39,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late String _archiveDltype;
   late int _maxConcurrency;
   late int _directConcurrency;
+  late int _packConcurrency;
   late bool _pdfCover;
   late double _jpegQuality;
 
@@ -63,6 +64,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _archiveDltype = s.archiveDltype;
     _maxConcurrency = s.maxConcurrency;
     _directConcurrency = s.directConcurrency;
+    _packConcurrency = s.packConcurrency;
     _pdfCover = s.pdfCover;
     _jpegQuality = s.jpegQuality.toDouble();
     // 异步载入本地 EhTagTranslation 版本(设置页展示)
@@ -105,6 +107,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _downloadDir.text.trim().isEmpty ? null : _downloadDir.text.trim(),
       cacheDir: _cacheDir.text.trim().isEmpty ? null : _cacheDir.text.trim(),
       maxConcurrency: _maxConcurrency,
+      packConcurrency: _packConcurrency,
       retry: int.tryParse(_retry.text) ?? s.retry,
       timeoutSeconds: int.tryParse(_timeout.text) ?? s.timeoutSeconds,
       archiveSource: _archiveSource,
@@ -257,6 +260,18 @@ class _SettingsPageState extends State<SettingsPage> {
               value: _maxConcurrency.toDouble(),
               label: '$_maxConcurrency',
               onChanged: (v) => setState(() => _maxConcurrency = v.round()),
+            ),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('PDF/CBZ 封装并发: $_packConcurrency'),
+            subtitle: Slider(
+              min: 1,
+              max: 4,
+              divisions: 3,
+              value: _packConcurrency.toDouble(),
+              label: '$_packConcurrency',
+              onChanged: (v) => setState(() => _packConcurrency = v.round()),
             ),
           ),
           ListTile(

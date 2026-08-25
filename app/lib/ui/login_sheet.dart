@@ -32,6 +32,19 @@ class _LoginSheetState extends State<LoginSheet> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      // 导航白名单:仅允许 EH/EX 论坛与站点本体,拦截外部链接
+      // (避免登录页被诱导跳转到第三方钓鱼/恶意站点,也防凭据外泄)
+      ..setNavigationDelegate(NavigationDelegate(
+        onNavigationRequest: (request) {
+          final uri = Uri.tryParse(request.url);
+          final host = uri?.host.toLowerCase() ?? '';
+          final allowed = RegExp(
+                  r'(^|\.)(e-hentai\.org|exhentai\.org)$')
+              .hasMatch(host);
+          if (allowed) return NavigationDecision.navigate;
+          return NavigationDecision.prevent;
+        },
+      ))
       ..loadRequest(Uri.parse(_forumsLoginUrl));
   }
 

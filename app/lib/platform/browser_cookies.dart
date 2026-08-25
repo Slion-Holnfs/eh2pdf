@@ -12,6 +12,7 @@ library;
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -47,7 +48,15 @@ class BrowserCookieSource {
 }
 
 /// 扫描所有浏览器,返回去重后的登录 Cookie 来源列表。
-Future<List<BrowserCookieSource>> scanBrowserCookies() async {
+///
+/// 扫描主体在独立 isolate 中执行(sqlite/FFI/文件 IO 都是同步阻塞的,
+/// 之前直接在 UI isolate 里跑会卡顿界面);临时目录设置为 0700,
+/// 避免 Firefox 明文 cookie 库被系统其他用户读取。
+Future<List<BrowserCookieSource>> scanBrowserCookies() =>
+    Isolate.run(_scanBrowserCookiesSync);
+
+/// 同步扫描主体(顶层函数,无捕获,可跨 isolate 发送)。
+List<BrowserCookieSource> _scanBrowserCookiesSync() {
   final out = <BrowserCookieSource>[];
   final seen = <String>{};
 
@@ -96,7 +105,7 @@ Future<List<BrowserCookieSource>> scanBrowserCookies() async {
     for (final root in roots) {
       final rootDir = Directory(root);
       if (!rootDir.existsSync()) continue;
-      final keys = await _chromiumKeys(root, isWin);
+      final keys = _chromiumKeys(root, isWin);
       final profiles = rootDir
           .listSync()
           .whereType<Directory>()
@@ -129,8 +138,8 @@ Future<List<BrowserCookieSource>> scanBrowserCookies() async {
 // ---------------------------------------------------------------- Chromium
 
 /// 候选解密密钥:Linux 为 keyring 口令/"peanuts" 派生,Windows 为 DPAPI
-/// 解保护后的 Local State 密钥。
-Future<List<Uint8List>> _chromiumKeys(String root, bool isWin) async {
+/// 解保护后的 Local State 密钥。(在扫描 isolate 内同步执行)
+List<Uint8List> _chromiumKeys(String root, bool isWin) {
   final keys = <Uint8List>[];
   if (isWin) {
     try {
@@ -150,16 +159,16 @@ Future<List<Uint8List>> _chromiumKeys(String root, bool isWin) async {
     } catch (_) {}
   } else {
     // Linux:优先读 keyring(secret-tool),失败退回 Chrome 默认口令 "peanuts"
-    final pass = await _linuxKeyringPassword();
+    final pass = _linuxKeyringPasswordSync();
     if (pass != null) keys.add(_deriveKey(pass));
     keys.add(_deriveKey('peanuts'));
   }
   return keys;
 }
 
-Future<String?> _linuxKeyringPassword() async {
+String? _linuxKeyringPasswordSync() {
   try {
-    final r = await Process.run(
+    final r = Process.runSync(
         'secret-tool', ['lookup', 'application', 'chrome'],
         stdoutEncoding: utf8);
     final out = (r.stdout as String).trim();
@@ -168,11 +177,23 @@ Future<String?> _linuxKeyringPassword() async {
   return null;
 }
 
+/// 安全临时目录:systemTemp 下 0700(浏览器 cookie 库含明文登录凭据,
+/// 系统 /tmp 默认目录权限允许其他用户遍历,必须收紧)。
+Directory _secureTempDir(String prefix) {
+  final d = Directory.systemTemp.createTempSync(prefix);
+  if (!Platform.isWindows) {
+    try {
+      Process.runSync('chmod', ['700', d.path]);
+    } catch (_) {}
+  }
+  return d;
+}
+
 List<BrowserCookieSource> _readChromiumProfile(
     String browser, String profileName, String profileDir, List<Uint8List> keys) {
   final out = <BrowserCookieSource>[];
   try {
-    final tmp = Directory.systemTemp.createTempSync('eh2pdf_cookies');
+    final tmp = _secureTempDir('eh2pdf_cookies');
     try {
       // 新版 Chrome:<profile>/Network/Cookies;旧版:<profile>/Cookies
       final networkOk = _copySqliteSet(
@@ -299,7 +320,7 @@ List<String> _firefoxProfileDirs(String root) {
 List<BrowserCookieSource> _readFirefoxProfile(String browser, String profileName, String profileDir) {
   final out = <BrowserCookieSource>[];
   try {
-    final tmp = Directory.systemTemp.createTempSync('eh2pdf_cookies');
+    final tmp = _secureTempDir('eh2pdf_cookies');
     try {
       if (!_copySqliteSet(Directory(profileDir), 'cookies.sqlite', tmp)) return out;
       final db = sqlite3.open(p.join(tmp.path, 'cookies.sqlite'));

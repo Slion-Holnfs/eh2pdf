@@ -36,6 +36,7 @@ class _KeysPageState extends State<KeysPage> {
   Future<void> _add() async {
     final labelCtrl = TextEditingController();
     final keyCtrl = TextEditingController();
+    var showKey = false;
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -43,19 +44,31 @@ class _KeysPageState extends State<KeysPage> {
         // 固定宽度:输入文本长短不影响对话框尺寸(与添加账号对话框一致)
         content: SizedBox(
           width: 400,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: labelCtrl,
-                decoration: const InputDecoration(labelText: '名称'),
-              ),
-              TextField(
-                controller: keyCtrl,
-                decoration: const InputDecoration(
-                    labelText: 'API Key', hintText: 'sk-...'),
-              ),
-            ],
+          child: StatefulBuilder(
+            builder: (ctx, setSt) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: labelCtrl,
+                  decoration: const InputDecoration(labelText: '名称'),
+                ),
+                TextField(
+                  controller: keyCtrl,
+                  obscureText: !showKey,
+                  decoration: InputDecoration(
+                    labelText: 'API Key',
+                    hintText: 'sk-...',
+                    suffixIcon: IconButton(
+                      icon: Icon(showKey
+                          ? Icons.visibility_off
+                          : Icons.visibility),
+                      tooltip: showKey ? '隐藏密钥' : '显示密钥',
+                      onPressed: () => setSt(() => showKey = !showKey),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
         actions: [

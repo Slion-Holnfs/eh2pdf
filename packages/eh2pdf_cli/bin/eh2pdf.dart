@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:pdf/widgets.dart' as pw;
 
 Future<void> main(List<String> args) async {
-  final runner = CommandRunner<void>(
+  final runner = Eh2pdfRunner(
     'eh2pdf',
     'E-Hentai 图廊转 PDF 工具',
   )
@@ -23,7 +23,47 @@ Future<void> main(List<String> args) async {
   } on UsageException catch (e) {
     stderr.writeln(e);
     exit(64);
+  } catch (e, st) {
+    stderr.writeln('错误: $e');
+    if (const String.fromEnvironment('DEBUG').isNotEmpty) {
+      stderr.writeln(st);
+    }
+    exit(1);
   }
+}
+
+/// 带默认子命令的 runner:args 包在「命令含子命令且未提供」时不会调用
+/// 父命令的 run(),而直接报 Missing subcommand——导致 `accounts`/`keys`/
+/// `tags` 的默认列表行为成为死代码。这里在用户未指定子命令时补插
+/// 默认子命令(list/list/status),恢复文档化行为。
+class Eh2pdfRunner extends CommandRunner<void> {
+  Eh2pdfRunner(String executableName, String description)
+      : super(executableName, description);
+
+  @override
+  Future<void> run(Iterable<String> args) async {
+    final rewritten = applyDefaultSubcommands(args.toList());
+    await super.run(rewritten);
+  }
+}
+
+/// 纯函数:为 `accounts`/`keys`/`tags` 补插默认子命令(可单测)。
+List<String> applyDefaultSubcommands(List<String> args) {
+  if (args.isEmpty) return args;
+  final cmd = args.first;
+  // 仅在「裸命令」或「命令 + --json」时补插;
+  // 已含子命令/帮助(或未知选项)时不动,由 args 正常报错/展示帮助
+  final bare = args.length == 1 ||
+      (args.length == 2 && args[1] == '--json');
+  if (!bare) return args;
+  const defaults = {
+    'accounts': 'list',
+    'keys': 'list',
+    'tags': 'status',
+  };
+  final sub = defaults[cmd];
+  if (sub == null) return args;
+  return [cmd, sub, ...args.skip(1)];
 }
 
 void _log(String msg) => stderr.writeln(msg);
@@ -67,6 +107,10 @@ class ConvertCommand extends Command<void> {
   Future<void> run() async {
     final rest = argResults!.rest;
     if (rest.isEmpty) usageException('缺少 URL 参数:eh2pdf convert <url>');
+    if (rest.length > 1) {
+      _log('[警告] 一次仅转换一个图廊,多余参数已忽略: '
+          '${rest.skip(1).take(3).join(' ')}${rest.length > 4 ? ' ...' : ''}');
+    }
     final parsed = parseUrl(rest.first);
     if (parsed == null) usageException('无法识别的 URL: ${rest.first}');
 
@@ -94,8 +138,9 @@ class ConvertCommand extends Command<void> {
       receiveTimeout: timeout,
       domainFronting: config.settings.domainFronting,
     );
-    final concurrency =
-        int.parse(argResults!['concurrency'] as String).clamp(1, 8);
+    final concurrency = int.tryParse(argResults!['concurrency'] as String)
+            ?.clamp(1, 8) ??
+        4;
     final direct = DirectDownloader(client: client, concurrency: concurrency);
     final pool =
         config.aahKeys.isEmpty ? null : AahKeyPool(keys: config.aahKeys);
@@ -136,14 +181,19 @@ class ConvertCommand extends Command<void> {
     final wantCover = !(argResults!['no-cover'] as bool) &&
         config.settings.pdfCover;
     if (wantCover) {
-      final font = await FontResolver(dataDir: Config.dataDirPath)
-          .resolve(configured: config.settings.cjkFont);
+      final font = await FontResolver(
+        dataDir: Config.dataDirPath,
+        proxy: config.settings.globalProxy,
+        userAgent: config.settings.userAgent,
+      ).resolve(configured: config.settings.cjkFont);
       if (font == null) {
         _log('(未找到 CJK 字体,跳过封面)');
       } else {
         TagDb? tagDb;
         try {
-          tagDb = await TagDb.loadOrFetch(Config.dataDirPath);
+          tagDb = await TagDb.loadOrFetch(Config.dataDirPath,
+              proxy: config.settings.globalProxy,
+              userAgent: config.settings.userAgent);
         } catch (_) {
           tagDb = null;
         }
@@ -152,7 +202,8 @@ class ConvertCommand extends Command<void> {
       }
     }
 
-    final quality = int.parse(argResults!['quality'] as String).clamp(1, 100);
+    final quality =
+        int.tryParse(argResults!['quality'] as String)?.clamp(1, 100) ?? 95;
     final outDir = argResults!['out'] as String? ?? config.downloadDir;
     final outFile = p.join(outDir, '${meta.gid}.pdf');
     final pdfPool = IsolatePool();
@@ -196,8 +247,26 @@ class AccountsCommand extends Command<void> {
   final description = '列出已配置的 E-Hentai 账号(与网页端同源)';
 
   AccountsCommand() {
-    argParser.addFlag('json', help: '以 JSON 输出', negatable: false);
+    addSubcommand(AccountsListCommand());
     addSubcommand(AccountsTestCommand());
+  }
+
+  @override
+  Future<void> run() async {
+    // 默认行为由 runner 补插的 list 子命令承担(见 applyDefaultSubcommands);
+    // 若经 `help` 等路径直接调用,等价于 list
+    await AccountsListCommand().run();
+  }
+}
+
+class AccountsListCommand extends Command<void> {
+  @override
+  final name = 'list';
+  @override
+  final description = '列出已配置的账号';
+
+  AccountsListCommand() {
+    argParser.addFlag('json', help: '以 JSON 输出', negatable: false);
   }
 
   @override

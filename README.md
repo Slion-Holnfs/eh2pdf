@@ -85,6 +85,8 @@ Android 构建前置:JDK 17 + Android SDK(含 `ndk;28.2.13676358`)+
 `build.gradle.kts` 已启用 core library desugaring(flutter_local_notifications 要求)。
 release 构建需签名配置:复制 `app/android/key.properties.example` 为
 `app/android/key.properties` 并填写 keystore 路径与口令(文件不入库)。
+keystore 请放在仓库之外独立目录(如 `~/eh2pdf-signing/`)并整体备份;
+丢失 keystore/口令将无法对已发布版本做升级签名(只能卸载重装)。
 
 App 功能:批量 URL 队列(每行一个)、归档/直下模式(默认直下图廊)、
 直下图片尺寸(重采样 1280x 默认/原图)、封面/CBZ 开关、

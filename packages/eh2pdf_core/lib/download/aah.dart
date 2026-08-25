@@ -27,6 +27,12 @@ class AahAuthException extends AahException {
   AahAuthException() : super('API Key 无效');
 }
 
+/// 归档链接已过期/不存在(404/410)——需要重新解析(force=true)获取新链接,
+/// 与 JHenTai `_check410Or404Reason` 语义一致。
+class AahArchiveGoneException extends AahException {
+  AahArchiveGoneException() : super('归档下载链接已过期(404/410)');
+}
+
 class AahParseResult {
   const AahParseResult({
     required this.cached,
@@ -44,19 +50,19 @@ class AahClient {
     Dio? dio,
     Duration connectTimeout = const Duration(seconds: 10),
     Duration receiveTimeout = const Duration(minutes: 2),
-    Future<List<InternetAddress>> Function(String host)? hostResolver,
   })  : _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: connectTimeout,
               receiveTimeout: receiveTimeout,
-            )),
-        _hostResolver = hostResolver ?? InternetAddress.lookup;
+            ));
 
   static const String baseUrl = 'https://api.archive-at-home.org';
   final Dio _dio;
-  final Future<List<InternetAddress>> Function(String host) _hostResolver;
 
   static const int maxArchiveBytes = 2 << 30;
+
+  /// 下载断流重试上限(指数退避 2/4/8/16s);配合 Range 续传避免重复传输。
+  static const int _maxDownloadRetries = 4;
 
   Map<String, String> _headers(String key) => {
         'Authorization': 'Bearer $key',
@@ -122,22 +128,72 @@ class AahClient {
   }
 
   /// 下载归档 zip 字节。
+  ///
+  /// 参考 JHenTai(j_downloader)采用断点续传:hath 归档节点支持
+  /// `Accept-Ranges: bytes`,连接中断后带 `Range` 头从已下载字节续传,
+  /// 不再从头重来(实测 198.18 假 DNS 环境中 126MB 归档易被沙箱代理
+  /// 中途断流,无续传时必然失败)。重试上限 [_maxDownloadRetries],指数退避。
   Future<Uint8List> downloadArchive(String url) async {
     final parsed = Uri.tryParse(url);
-    if (parsed == null || !await _isPublicHttpsUri(parsed)) {
-      throw AahException('归档下载地址异常(仅允许 https 公网地址): $url');
+    if (parsed == null || !_isDownloadableUri(parsed)) {
+      throw AahException('归档下载地址异常(仅允许 https 地址): $url');
     }
-    var current = parsed;
-    for (var hop = 0; hop < 6; hop++) {
-      if (!await _isPublicHttpsUri(current)) {
-        throw AahException('归档重定向到了非公网 HTTPS 地址: $current');
+    final tmp = File(
+        '${Directory.systemTemp.path}/eh2pdf_aah_${DateTime.now().microsecondsSinceEpoch}.part');
+    var downloaded = 0;
+    int? total;
+    try {
+      var attempt = 0;
+      Object? lastError;
+      while (attempt < _maxDownloadRetries) {
+        attempt++;
+        try {
+          final result = await _downloadOnce(parsed, tmp, downloaded, total);
+          downloaded = result.downloaded;
+          total = result.total;
+          if (result.done) {
+            final bytes = await tmp.readAsBytes();
+            if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+              throw AahException('归档下载内容不是 ZIP');
+            }
+            return bytes;
+          }
+        } catch (e) {
+          lastError = e;
+          if (attempt >= _maxDownloadRetries) rethrow;
+          // 退避后继续:已下载字节保留在 tmp,下轮带 Range 续传
+          await Future<void>.delayed(
+              Duration(seconds: (2 << (attempt - 1)).clamp(2, 16)));
+        }
+      }
+      throw AahException('归档下载失败: $lastError');
+    } finally {
+      try {
+        await tmp.delete();
+      } catch (_) {}
+    }
+  }
+
+  /// 单次下载尝试:处理重定向与 Range 续传。
+  /// [downloaded]/[total] 为本轮开始时的进度;[result.done] 为 true 时完整。
+  Future<({int downloaded, int? total, bool done})> _downloadOnce(
+      Uri initial, File tmp, int downloaded, int? total) async {
+    var current = initial;
+    for (var hop = 0; hop < 8; hop++) {
+      if (!_isDownloadableUri(current)) {
+        throw AahException('归档重定向到了非预期 HTTPS 地址: $current');
       }
       final resp = await _dio.get<ResponseBody>(
         current.toString(),
         options: Options(
           responseType: ResponseType.stream,
           followRedirects: false,
-          validateStatus: (s) => s != null && s >= 200 && s < 400,
+          // 404/410 放行到业务分支:归档链接过期,交由上层强制重解析
+          validateStatus: (s) =>
+              s != null && ((s >= 200 && s < 400) || s == 404 || s == 410),
+          headers: {
+            if (downloaded > 0) 'Range': 'bytes=$downloaded-',
+          },
         ),
       );
       final status = resp.statusCode ?? 0;
@@ -152,43 +208,82 @@ class AahClient {
         current = current.resolve(location);
         continue;
       }
-      if (status != 200) {
+      if (status != 200 && status != 206) {
         final body = resp.data;
         if (body == null) throw AahException('归档响应为空');
         await _drain(body);
+        // JHenTai 语义:404/410 = 链接过期,交由上层强制重解析换新链接
+        if (status == 404 || status == 410) {
+          throw AahArchiveGoneException();
+        }
         throw AahException('归档下载 HTTP $status');
       }
       final body = resp.data;
       if (body == null) throw AahException('归档响应为空');
-      if (body.contentLength > maxArchiveBytes) {
+
+      // 200(服务器忽略 Range→从头)/206(续传)统一处理
+      if (status == 200) {
+        if (downloaded > 0) {
+          downloaded = 0; // 服务器忽略了 Range:从头开始
+        }
+        total = body.contentLength;
+      } else {
+        // Content-Range: bytes {start}-{end}/{total}
+        final cr = resp.headers.value('content-range');
+        if (cr != null) {
+          final m = RegExp(r'/(\d+)$').firstMatch(cr);
+          if (m != null) total = int.parse(m.group(1)!);
+        }
+      }
+      if (total != null && total > maxArchiveBytes) {
         await _drain(body);
         throw AahException('归档超过安全大小上限');
       }
-      final bytes = await _readCapped(body);
-      if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
-        throw AahException('归档下载内容不是 ZIP');
+
+      // 流式写入临时文件(206 时追加;200 从头时截断)
+      final sink = tmp.openSync(
+          mode: downloaded == 0 ? FileMode.writeOnly : FileMode.writeOnlyAppend);
+      try {
+        await for (final chunk in body.stream) {
+          sink.writeFromSync(chunk);
+          downloaded += chunk.length;
+          if (total != null && total > 0 && downloaded > total) {
+            throw AahException('归档下载内容超过声明大小');
+          }
+        }
+      } finally {
+        sink.closeSync();
       }
-      return bytes;
+      // 完成判定:声明大小有效时按大小;否则视为读到流结束即完成
+      final done =
+          (total != null && total > 0) ? downloaded >= total : downloaded > 0;
+      return (downloaded: downloaded, total: total, done: done);
     }
-    throw AahException('归档重定向次数过多: $url');
+    throw AahException('归档重定向次数过多: $initial');
   }
 
-  Future<bool> _isPublicHttpsUri(Uri uri) async {
+  /// 归档下载地址校验(参考 JHenTai:不做 DNS 解析校验——DNS 结果受
+  /// 客户端网络环境影响,如本次事故中真实 hath.network 节点被环境解析为
+  /// 198.18/15 基准段 IP 而误杀):
+  ///  - 仅 https、无用户信息、默认端口(与 URL 白名单策略一致);
+  ///  - host 为字面 IP 时拒绝回环/私网/基准段(防 API 被注入内网裸地址);
+  ///  - 域名放行(归档节点域名由 AAH 服务端下发,与 JHenTai 一致),
+  ///    仅排除明确的本地命名(localhost/.local 等)防本地 SSRF。
+  bool _isDownloadableUri(Uri uri) {
     if (!isSecureHttpsUri(uri)) return false;
-    final literal = InternetAddress.tryParse(uri.host);
+    final host = uri.host.toLowerCase();
+    final literal = InternetAddress.tryParse(host);
     if (literal != null) return !_isPrivateAddress(literal);
-    try {
-      final addresses = await _hostResolver(uri.host).timeout(
-        const Duration(seconds: 5),
-        onTimeout: () => const <InternetAddress>[],
-      );
-      return addresses.isNotEmpty && addresses.every(_isPublicAddress);
-    } catch (_) {
-      return false;
-    }
+    if (_isLocalHostname(host)) return false;
+    return true;
   }
 
-  bool _isPublicAddress(InternetAddress address) => !_isPrivateAddress(address);
+  bool _isLocalHostname(String host) =>
+      host == 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.home.arpa');
 
   bool _isPrivateAddress(InternetAddress address) {
     if (address.isLoopback || address.isLinkLocal || address.isMulticast) {
@@ -221,20 +316,6 @@ class AahClient {
     return false;
   }
 
-  Future<Uint8List> _readCapped(ResponseBody body) async {
-    final builder = BytesBuilder(copy: false);
-    var total = 0;
-    await for (final chunk in body.stream) {
-      total += chunk.length;
-      if (total > maxArchiveBytes) {
-        throw AahException('归档超过安全大小上限');
-      }
-      builder.add(chunk);
-    }
-    final bytes = builder.takeBytes();
-    if (bytes.isEmpty) throw AahException('归档下载失败(空响应)');
-    return bytes;
-  }
 
   Future<void> _drain(ResponseBody body) async {
     await for (final _ in body.stream) {}

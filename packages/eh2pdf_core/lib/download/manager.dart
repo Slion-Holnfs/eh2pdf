@@ -6,6 +6,8 @@
 /// aah=仅密钥池,official=官方归档(需显式选择)。
 library;
 
+import 'dart:typed_data';
+
 import '../client/eh.dart';
 import '../client/limiter.dart';
 import '../client/session.dart';
@@ -89,7 +91,7 @@ class DownloadManager {
           galleryId: u.gid,
           galleryKey: meta.token,
         );
-        final zip = await aahClient.downloadArchive(res.archiveUrl);
+        final zip = await _aahDownload(used, u, meta, res.archiveUrl);
         final paths = await Unpacker().unpackToCache(
           zip,
           u.gid,
@@ -148,6 +150,23 @@ class DownloadManager {
     return DownloadResult(imagePaths: paths, provenance: 'direct(fallback)');
   }
 
+  /// AAH 归档下载:链接 404/410 过期时强制重解析获取新链接
+  /// (JHenTai `_check410Or404Reason` 同款;force=true 会消耗 GP)。
+  Future<Uint8List> _aahDownload(
+      AahKey key, ParsedUrl u, GalleryMeta meta, String url) async {
+    try {
+      return await aahClient.downloadArchive(url);
+    } on AahArchiveGoneException {
+      final res = await aahClient.parse(
+        key: key.key,
+        galleryId: u.gid,
+        galleryKey: meta.token,
+        force: true,
+      );
+      return aahClient.downloadArchive(res.archiveUrl);
+    }
+  }
+
   /// 自动回退链:直下 → AAH 归档 → 官方归档(耗 GP,最后手段)。
   ///
   /// 前一级失败(配额/峰值/站点错误/网络抖动)才尝试下一级;
@@ -181,7 +200,7 @@ class DownloadManager {
           galleryId: u.gid,
           galleryKey: meta.token,
         );
-        final zip = await aahClient.downloadArchive(res.archiveUrl);
+        final zip = await _aahDownload(used, u, meta, res.archiveUrl);
         final paths = await Unpacker().unpackToCache(
           zip,
           u.gid,

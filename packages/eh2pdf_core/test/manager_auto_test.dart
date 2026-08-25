@@ -34,12 +34,7 @@ class _RouterAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-//// 假公网解析:测试用保留域名(如 cdn.example.com)DNS 会失败,
-/// 注入固定公网地址满足用户提交的 DNS 校验实现。
-Future<List<InternetAddress>> _fakeDns(String host) async =>
-    [InternetAddress('8.8.8.8')];
-
-// 生成最小 JPEG + 其 sha1(图片字节与图页 /r/ 哈希一致才能通过校验)。
+/// 生成最小 JPEG + 其 sha1(图片字节与图页 /r/ 哈希一致才能通过校验)。
 (Uint8List, String) _jpg() {
   final im = img.Image(width: 100, height: 100);
   img.fill(im, color: img.ColorRgb8(10, 80, 80));
@@ -154,8 +149,7 @@ void main() {
       direct: DirectDownloader(client: client, retries: 1),
       session: session,
       limiter: limiter,
-      aahClient: AahClient(
-          dio: Dio()..httpClientAdapter = aah, hostResolver: _fakeDns),
+      aahClient: AahClient(dio: Dio()..httpClientAdapter = aah),
       archiver: OfficialArchiver(dio: Dio()..httpClientAdapter = official),
       pool: withPool
           ? AahKeyPool(
@@ -244,5 +238,57 @@ void main() {
         u: parsed, meta: meta, cacheRoot: dir.path,
         mode: DownloadMode.auto, source: 'auto', dltype: 'org');
     expect(r.provenance, 'official(org)');
+  });
+
+  test('AAH 链接过期(404) → 自动 force 重解析换新链接(链接处理回归)', () async {
+    // 状态机:parse#1(cached, url A) → 下载 A 404 → parse#2(force=true, url B) → 成功
+    var parseCount = 0;
+    ({int status, String body, Uint8List? bytes}) aahLifecycle(RequestOptions o) {
+      final path = o.path;
+      if (path.endsWith('/api/v1/parse')) {
+        parseCount++;
+        final data = (o.data as Map?) ?? const {};
+        final force = data['force'] == true;
+        if (parseCount == 1 && !force) {
+          return (
+            status: 200,
+            body: jsonEncode({
+              'cached': true,
+              'archive_url': 'https://expired.example.com/a.zip'
+            }),
+            bytes: null
+          );
+        }
+        return (
+          status: 200,
+          body: jsonEncode({
+            'cached': false,
+            'archive_url': 'https://cdn.example.com/b.zip',
+            'gp_cost': 500,
+          }),
+          bytes: null
+        );
+      }
+      if (path.contains('expired.example.com')) {
+        return (status: 404, body: 'gone', bytes: null);
+      }
+      if (path.contains('cdn.example.com')) {
+        return (status: 200, body: '', bytes: zip);
+      }
+      return (status: -1, body: '', bytes: null);
+    }
+
+    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final a = _RouterAdapter(aahLifecycle);
+    final o = _RouterAdapter(officialOk,
+        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    final dir = await Directory.systemTemp.createTemp('auto_f');
+    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    final r = await manager(direct: d, aah: a, official: o).download(
+        u: parsed, meta: meta, cacheRoot: dir.path,
+        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+    expect(r.provenance, startsWith('aah'));
+    expect(parseCount, 2, reason: '404 后必须 force=false 一次 + force=true 一次');
+    expect(a.calls.where((c) => c.path.endsWith('/api/v1/parse')).length, 2);
   });
 }

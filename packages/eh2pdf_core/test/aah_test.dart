@@ -56,13 +56,17 @@ void main() {
       aah.downloadArchive('https://172.20.0.1/x.zip'),
       throwsA(isA<AahException>()),
     );
+    // RFC2544 基准段(假 DNS 环境常见):字面 IP 仍拒绝
+    expect(
+      aah.downloadArchive('https://198.18.0.136/x.zip'),
+      throwsA(isA<AahException>()),
+    );
   });
 
   test('合法 https 公网地址通过校验(不抛 AahException)', () async {
-    final aah = AahClient(
-      dio: Dio()..httpClientAdapter = _AahAdapter(),
-      hostResolver: (_) async => [InternetAddress('8.8.8.8')],
-    );
+    final aah = AahClient(dio: Dio()..httpClientAdapter = _AahAdapter());
+    // 域名不做 DNS 校验(参考 JHenTai;198.18/15 假 DNS 段误杀真实节点的
+    // 事故回归):保留域名(mock 返回 ZIP)应直接通过并返回到字节
     await expectLater(
       aah.downloadArchive('https://example-archive-at-home.org/x.zip'),
       completion(isA<Uint8List>()),
@@ -70,10 +74,8 @@ void main() {
   });
 
   test('重定向再次校验公网地址,禁止跳入环回地址', () async {
-    final aah = AahClient(
-      dio: Dio()..httpClientAdapter = _AahAdapter(),
-      hostResolver: (_) async => [InternetAddress('8.8.8.8')],
-    );
+    final aah = AahClient(dio: Dio()..httpClientAdapter = _AahAdapter());
+    // 重定向目标为字面环回 IP → 仍拒绝(字面 IP 私网检查保留)
     await expectLater(
       aah.downloadArchive('https://archive.example/start'),
       throwsA(isA<AahException>()),

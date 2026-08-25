@@ -9,6 +9,8 @@ import 'package:archive/archive.dart' as ar;
 import 'package:path/path.dart' as p;
 
 import '../models.dart';
+import '../tags/db.dart';
+import '../tags/translate.dart';
 
 /// XML 文本转义。
 String escapeXml(String s) => s
@@ -64,9 +66,12 @@ String? _languageIso(Iterable<String> tags) {
 }
 
 /// 生成 ComicInfo.xml 内容(ComicRack 标准)。
+/// [tagDb] 提供时,「Tags」字段输出为汉化显示名(EhTagTranslation,
+/// 保留命名空间前缀,如「语言: 汉语」),阅读器插件内可直接展示中文。
 String buildComicInfoXml({
   required GalleryMeta meta,
   required int pageCount,
+  TagDb? tagDb,
 }) {
   final artist = <String>[];
   final group = <String>[];
@@ -74,6 +79,9 @@ String buildComicInfoXml({
     if (t.startsWith('artist:')) artist.add(t.substring(7).trim());
     if (t.startsWith('group:')) group.add(t.substring(6).trim());
   }
+  final tagsText = tagDb == null
+      ? meta.tags.join(', ')
+      : translateTags(meta.tags, tagDb).map((e) => e.display).join(', ');
   final category = meta.category ?? '';
   final isWestern =
       category.toLowerCase().contains('western') || category == 'Non-H';
@@ -117,7 +125,7 @@ String buildComicInfoXml({
     ..writeln('  <Manga>$manga</Manga>')
     ..writeln('  <PageCount>$pageCount</PageCount>')
     ..writeln('  <Web>${escapeXml(meta.galleryUrl)}</Web>')
-    ..writeln('  <Tags>${escapeXml(meta.tags.join(', '))}</Tags>')
+    ..writeln('  <Tags>${escapeXml(tagsText)}</Tags>')
     ..writeln('</ComicInfo>');
   return b.toString();
 }
@@ -127,17 +135,19 @@ class CbzExporter {
 
   /// [imagePaths] 按页序;输出 {outPath}(.cbz)。
   ///
-  /// [meta] 提供时,在包内写入 ComicInfo.xml(ComicRack 标准元数据)。
+  /// [meta] 提供时,在包内写入 ComicInfo.xml(ComicRack 标准元数据);
+  /// [tagDb] 提供时 ComicInfo 的 Tags 字段输出汉化标签。
   static Future<File> export({
     required List<String> imagePaths,
     required String outPath,
     GalleryMeta? meta,
+    TagDb? tagDb,
   }) async {
     final archive = ar.Archive();
 
     if (meta != null) {
-      final xml = utf8
-          .encode(buildComicInfoXml(meta: meta, pageCount: imagePaths.length));
+      final xml = utf8.encode(buildComicInfoXml(
+          meta: meta, pageCount: imagePaths.length, tagDb: tagDb));
       final f = ar.ArchiveFile('ComicInfo.xml', xml.length, xml);
       f.compression = ar.CompressionType.none;
       archive.addFile(f);

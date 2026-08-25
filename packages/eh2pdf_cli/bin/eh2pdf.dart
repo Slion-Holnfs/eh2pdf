@@ -187,6 +187,18 @@ class ConvertCommand extends Command<void> {
     pw.Page? coverPage;
     final wantCover =
         !(argResults!['no-cover'] as bool) && config.settings.pdfCover;
+    // 标签汉化库:封面标签与 CBZ ComicInfo 统一使用;均不需要时跳过联网
+    final needTags = wantCover || (argResults!['cbz'] as bool);
+    TagDb? tagDb;
+    if (needTags) {
+      try {
+        tagDb = await TagDb.loadOrFetch(Config.dataDirPath,
+            proxy: config.settings.globalProxy,
+            userAgent: config.settings.userAgent);
+      } catch (_) {
+        tagDb = null;
+      }
+    }
     if (wantCover) {
       final font = await FontResolver(
         dataDir: Config.dataDirPath,
@@ -196,16 +208,8 @@ class ConvertCommand extends Command<void> {
       if (font == null) {
         _log('(未找到 CJK 字体,跳过封面)');
       } else {
-        TagDb? tagDb;
-        try {
-          tagDb = await TagDb.loadOrFetch(Config.dataDirPath,
-              proxy: config.settings.globalProxy,
-              userAgent: config.settings.userAgent);
-        } catch (_) {
-          tagDb = null;
-        }
-        coverPage =
-            CoverBuilder.buildPage(meta: meta, font: font, tagDb: tagDb);
+        coverPage = CoverBuilder.buildPage(
+            meta: meta, font: font, tagDb: tagDb);
         if (tagDb == null) _log('(标签汉化库不可用,封面标签显示原文)');
       }
     }
@@ -213,7 +217,8 @@ class ConvertCommand extends Command<void> {
     final quality =
         int.tryParse(argResults!['quality'] as String)?.clamp(1, 100) ?? 95;
     final outDir = argResults!['out'] as String? ?? config.downloadDir;
-    final outFile = p.join(outDir, '${meta.gid}.pdf');
+    final outBase = galleryOutputBaseName(meta);
+    final outFile = p.join(outDir, '$outBase.pdf');
     final pdfPool = IsolatePool();
     _log('组装 PDF(转码 isolate 池: ${pdfPool.size} 线程,流水线并行)...');
     await PdfBuilder.build(
@@ -228,9 +233,10 @@ class ConvertCommand extends Command<void> {
 
     String? cbzFile;
     if (argResults!['cbz'] as bool) {
-      cbzFile = p.join(outDir, '${meta.gid}.cbz');
+      cbzFile = p.join(outDir, '$outBase.cbz');
       await CbzExporter.export(
-          imagePaths: result.imagePaths, outPath: cbzFile, meta: meta);
+          imagePaths: result.imagePaths, outPath: cbzFile,
+          meta: meta, tagDb: tagDb);
       _log('CBZ: $cbzFile');
     }
 

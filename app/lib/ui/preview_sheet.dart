@@ -90,7 +90,12 @@ class PreviewSheet extends StatelessWidget {
                     _chip('分类', preview['category']),
                     _chip('上传者', preview['uploader']),
                     _chip('页数', preview['filecount']?.toString()),
-                    _chip('体积', preview['size_human']),
+                    _chip('体积',
+                        preview['size_human'] == null
+                            ? null
+                            : preview['size_estimated'] == true
+                                ? '约 ${preview['size_human']}'
+                                : preview['size_human'] as String?),
                     _chip('评分', preview['rating']?.toString()),
                     _chip('发布', _fmtDate(preview['posted'] as int?)),
                   ],

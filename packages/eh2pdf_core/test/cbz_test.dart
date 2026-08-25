@@ -64,4 +64,38 @@ void main() {
     final xml = buildComicInfoXml(meta: meta, pageCount: 5);
     expect(xml, contains('<Manga>No</Manga>'));
   });
+
+  test('ComicInfo.xml:TagDb 提供时 Tags 输出汉化标签', () {
+    const meta = GalleryMeta(
+      gid: 5,
+      token: 'eeeeeeeeee',
+      site: EhSite.ehentai,
+      title: '汉化测试',
+      tags: [
+        'language:chinese',
+        'artist:someartist',
+        'female:tanlines',
+        'unknown:tag',
+      ],
+    );
+    final db = TagDb(
+      namespaces: {
+        'language': '语言',
+        'artist': '作者',
+        'female': '女性',
+        'unknown': '未知',
+      },
+      tags: {
+        'language:chinese': '汉语',
+        'female:tanlines': '晒痕',
+        'unknown:tag': '未知名',
+      },
+      version: 'test',
+    );
+    final xml = buildComicInfoXml(meta: meta, pageCount: 1, tagDb: db);
+    expect(xml, contains('<Tags>语言:汉语, 作者:someartist, 女性:晒痕, 未知:未知名</Tags>'));
+    // 无汉化库时不改变原文行为
+    final raw = buildComicInfoXml(meta: meta, pageCount: 1);
+    expect(raw, contains('<Tags>language:chinese, artist:someartist, female:tanlines, unknown:tag</Tags>'));
+  });
 }

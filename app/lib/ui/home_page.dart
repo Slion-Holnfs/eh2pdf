@@ -419,14 +419,14 @@ class _HomePageState extends State<HomePage> {
             SegmentedButton<String>(
               segments: const [
                 ButtonSegment(
-                  value: 'direct',
-                  label: Text('直下'),
-                  icon: Icon(Icons.download_outlined),
-                ),
-                ButtonSegment(
                   value: 'auto',
                   label: Text('自动(推荐)'),
                   icon: Icon(Icons.auto_awesome),
+                ),
+                ButtonSegment(
+                  value: 'direct',
+                  label: Text('直下'),
+                  icon: Icon(Icons.download_outlined),
                 ),
                 ButtonSegment(
                   value: 'archive',

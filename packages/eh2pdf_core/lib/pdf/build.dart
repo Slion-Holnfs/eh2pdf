@@ -62,11 +62,17 @@ Future<Uint8List> _runTranscode(Uint8List raw, int quality) =>
     Isolate.run(() => _convertToJpeg(raw, quality));
 
 /// CBZ 并行打包桥(封装 worker 内使用);File 不可跨 isolate,闭包返回路径。
-Future<String> _runCbz(
-        List<String> imagePaths, String outPath, GalleryMeta? meta) =>
-    Isolate.run(() =>
-        CbzExporter.export(imagePaths: imagePaths, outPath: outPath, meta: meta)
-            .then((_) => outPath));
+/// [ns]/[tags] 为 EhTagTranslation 数据(空则 ComicInfo 标签不汉化)。
+Future<String> _runCbz(List<String> imagePaths, String outPath, GalleryMeta? meta,
+        Map<String, String> ns, Map<String, String> tags) =>
+    Isolate.run(() {
+      final tagDb = (ns.isEmpty && tags.isEmpty)
+          ? null
+          : TagDb(namespaces: ns, tags: tags, version: '');
+      return CbzExporter.export(
+              imagePaths: imagePaths, outPath: outPath, meta: meta, tagDb: tagDb)
+          .then((_) => outPath);
+    });
 
 class PdfBuilder {
   const PdfBuilder._();
@@ -256,8 +262,9 @@ Future<File> _packWorker(PdfBuildOptions o) async {
 
   // CBZ 与 PDF 并行(CBZ 在临时 isolate 中执行;File 不可跨 isolate,
   // 闭包返回路径字符串)
-  final cbzF =
-      o.cbzPath == null ? null : _runCbz(o.imagePaths, o.cbzPath!, o.meta);
+  final cbzF = o.cbzPath == null
+      ? null
+      : _runCbz(o.imagePaths, o.cbzPath!, o.meta, o.tagNamespaces, o.tagTags);
 
   // 有界窗口流水线:窗口 4 页在途,非 JPEG 经 Isolate.run 并行转码
   const window = 4;

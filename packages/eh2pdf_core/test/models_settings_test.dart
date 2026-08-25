@@ -93,4 +93,35 @@ void main() {
       expect(identical(noJpn.withDisplayTitle(true), noJpn), isTrue);
     });
   });
+
+  group('galleryOutputBaseName / estimateDownloadedSize', () {
+    GalleryMeta meta(String? jpn, String title) => GalleryMeta(
+        gid: 42, token: 'aaaaaaaaaa', site: EhSite.ehentai,
+        title: title, titleJpn: jpn, filesize: 100000000);
+
+    test('输出文件名优先日文标题并净化非法字符', () {
+      expect(galleryOutputBaseName(meta('日文タイトル', 'Romaji Title')),
+          '日文タイトル');
+      expect(galleryOutputBaseName(meta(null, 'Romaji Title')),
+          'Romaji Title');
+      expect(galleryOutputBaseName(meta('a/b:c?d*', 'x')),
+          'a_b_c_d_');
+      expect(galleryOutputBaseName(meta('  spaced  out  ', 'x')),
+          'spaced out');
+    });
+
+    test('标题缺失/仅符号时回退 gid;超长截断', () {
+      expect(galleryOutputBaseName(meta('', '')), '42');
+      expect(galleryOutputBaseName(meta('<>:"|?*', '')), '42');
+      final long = galleryOutputBaseName(meta('日' * 200, 'x'));
+      expect(long.length, lessThanOrEqualTo(80));
+    });
+
+    test('预览体积按尺寸估算', () {
+      expect(estimateDownloadedSize(100000000, 'original'), 100000000);
+      expect(estimateDownloadedSize(100000000, 'resample'),
+          100000000 * 0.25);
+      expect(estimateDownloadedSize(null, 'resample'), isNull);
+    });
+  });
 }

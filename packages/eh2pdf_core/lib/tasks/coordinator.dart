@@ -756,7 +756,10 @@ class Coordinator {
         data: {
           'task': t.toJson(),
           'preview': _previewData(meta, tagDb,
-              coverUrl: coverUrl, tagStyles: tagStyles, myTags: myTags),
+              coverUrl: coverUrl,
+              tagStyles: tagStyles,
+              myTags: myTags,
+              imageSize: t.options.imageSize),
         },
       ));
       if (t.options.requireConfirm &&
@@ -908,20 +911,26 @@ class Coordinator {
       t.message = '组装 PDF...';
       _emit(t);
       final wantCover = t.options.cover && config.settings.pdfCover;
+      final needTags = wantCover || t.options.cbz; // CBZ 的 ComicInfo 也汉化
       final font = wantCover ? await _font() : null;
-      final tagDb = wantCover ? await _tagDb() : null;
+      final tagDb = needTags ? await _tagDb() : null;
       final outDir = t.options.outputDir ?? config.downloadDir;
       await Directory(outDir).create(recursive: true);
-      final outFile = p.join(outDir, '${meta.gid}.pdf');
-      final cbzFile = t.options.cbz ? p.join(outDir, '${meta.gid}.cbz') : null;
+      final outBase = galleryOutputBaseName(meta);
+      final outFile = p.join(outDir, '$outBase.pdf');
+      final cbzFile = t.options.cbz ? p.join(outDir, '$outBase.cbz') : null;
+      // 检测输出文件冲突(同名标题/同 gid 不同站点 → 同一目标文件):
+      // 并发封装同一目标会互相覆盖,拒绝后一个
       final conflicting = _tasks.where((other) =>
           !identical(other, t) &&
           _isActive(other) &&
-          (other.meta?.gid ?? other.parsed?.gid) == meta.gid &&
-          (other.options.outputDir ?? config.downloadDir) == outDir &&
-          other.parsed?.site != t.parsed?.site);
+          other.meta != null &&
+          p.normalize(p.join(
+                  other.options.outputDir ?? config.downloadDir,
+                  '${galleryOutputBaseName(other.meta!)}.pdf')) ==
+              p.normalize(outFile));
       if (conflicting.isNotEmpty) {
-        throw StateError('相同 gid 的不同站点任务会写入同一输出文件,已拒绝并发封装: ${meta.gid}');
+        throw StateError('相同输出文件名的任务已在队列中,已拒绝并发封装: $outFile');
       }
       await PdfBuilder.buildInWorker(
         packPool: _packPool,
@@ -1060,11 +1069,12 @@ class Coordinator {
       if (identical(other, task) || !_isActive(other)) {
         return false;
       }
-      final gid = other.meta?.gid ?? other.parsed?.gid;
-      if (gid == null) return false;
+      final otherMeta = other.meta;
+      if (otherMeta == null) return false;
       final outDir = other.options.outputDir ?? config.downloadDir;
-      return target == p.normalize(p.join(outDir, '$gid.pdf')) ||
-          target == p.normalize(p.join(outDir, '$gid.cbz'));
+      final base = galleryOutputBaseName(otherMeta);
+      return target == p.normalize(p.join(outDir, '$base.pdf')) ||
+          target == p.normalize(p.join(outDir, '$base.cbz'));
     });
   }
 
@@ -1078,8 +1088,11 @@ class Coordinator {
   Map<String, dynamic> _previewData(GalleryMeta meta, TagDb? db,
       {String? coverUrl,
       Map<String, GalleryTagStyle> tagStyles = const {},
-      MyTags? myTags}) {
+      MyTags? myTags,
+      String imageSize = 'resample'}) {
     final info = db == null ? null : translateTags(meta.tags, db);
+    // 预览体积跟随直下图片尺寸:原图=元数据大小;重采样按估算系数
+    final estSize = estimateDownloadedSize(meta.filesize, imageSize);
     return {
       'gid': meta.gid,
       'url': meta.galleryUrl,
@@ -1093,10 +1106,11 @@ class Coordinator {
       'uploader': meta.uploader,
       'posted': meta.posted,
       'filecount': meta.filecount,
-      'filesize': meta.filesize,
+      'filesize': estSize,
+      'size_estimated': estSize != meta.filesize,
       'rating': meta.rating,
       'size_human':
-          meta.filesize != null ? humanReadableSize(meta.filesize!) : null,
+          estSize != null ? humanReadableSize(estSize) : null,
       'tags': [
         if (info != null)
           for (final i in info)

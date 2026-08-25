@@ -137,6 +137,37 @@ class GalleryMeta {
       'GalleryMeta(gid: $gid, title: $title, filecount: $filecount, tags: ${tags.length})';
 }
 
+/// 输出文件名基名:优先日文原版画廊标题,净化跨平台非法字符并截断;
+/// 标题为空/无法净化时回退 '{gid}'。
+///
+/// 文件名同时用于 PDF({base}.pdf)与 CBZ({base}.cbz)。
+String galleryOutputBaseName(GalleryMeta meta) {
+  final raw = (meta.titleJpn != null && meta.titleJpn!.isNotEmpty)
+      ? meta.titleJpn!
+      : meta.title;
+  var name = raw
+      .trim()
+      // Windows 保留字符 + 控制字符(C0/DEL)统一替换为下划线
+      .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F\x7F]'), '_')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  // 全符号/全下划线标题(如 "<>:" 全被替换)无意义,回退 gid
+  if (name.replaceAll('_', '').trim().isEmpty) return '${meta.gid}';
+  if (name.length <= 1) return '${meta.gid}';
+  if (name.length > 80) name = name.substring(0, 80).trim();
+  return name;
+}
+
+/// 按直下图片尺寸估算的下载体积(预览用;归档模式为原图,不受影响)。
+///
+/// resample(1280px)与原图的比例按典型 EH 图页估算,取 0.25 的保守系数;
+/// 返回 null 表示原图大小未知。
+int? estimateDownloadedSize(int? filesize, String imageSize) {
+  if (filesize == null) return null;
+  if (imageSize == 'original') return filesize;
+  return (filesize * 0.25).round();
+}
+
 /// E-Hentai 账号(登录 cookie)。
 class Account {
   const Account({

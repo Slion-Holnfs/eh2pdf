@@ -79,8 +79,10 @@ class OfficialArchiver {
       final loc = current.headers.value('location');
       if (loc == null || loc.isEmpty) break;
       final next = currentUri.resolve(loc);
-      if (!isSecureHttpsUri(next)) {
-        throw OfficialArchiveException('官方归档重定向到了非 HTTPS 地址: $next');
+      // 归档重定位到 *.hath.network(H@H 节点,实测 /archive/ 路径);
+      // 与图片服务同策略:EH 自有域名 + HTTPS,端口不限
+      if (!isAllowedImageUri(next)) {
+        throw OfficialArchiveException('官方归档重定向到了非预期地址: $next');
       }
       await limiter.acquire();
       final r2 = await _dio.get(

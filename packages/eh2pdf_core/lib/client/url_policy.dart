@@ -25,7 +25,8 @@ bool isEhSiteHost(String host) =>
 bool isAllowedEhSiteUri(Uri uri) =>
     isSecureHttpsUri(uri) && isEhSiteHost(uri.host);
 
-/// 图片服务白名单。原图/重采样图只应来自 EH 自有域名或官方图片 CDN。
+/// 图片服务白名单。原图/重采样图只应来自 EH 自有域名或官方图片 CDN:
+/// e-hentai.org / exhentai.org / ehgt.org / *.hath.network(H@H 节点)。
 bool isAllowedImageHost(String host) => _hostMatches(host, const [
       'e-hentai.org',
       'exhentai.org',
@@ -33,5 +34,15 @@ bool isAllowedImageHost(String host) => _hostMatches(host, const [
       'hath.network',
     ]);
 
+/// 图片 URL 策略:HTTPS + EH 自有图片域名 + 无用户信息。
+///
+/// 与 [isSecureHttpsUri] 的差异:不限制端口。H@H 节点直连出图使用任意
+/// 自定义端口(实测 :1064 / :8686 / :18000 / :50123 / :51212 / :52431 /
+/// :54538 / :58008),此前强制 443 会使图页解析报
+/// 「图页图片地址不在 HTTPS 图片服务白名单内」。JHenTai 对图片 URL 不做
+/// 任何校验,本库保留主机限制作为下载侧 SSRF 防线,仅放宽端口约束。
 bool isAllowedImageUri(Uri uri) =>
-    isSecureHttpsUri(uri) && isAllowedImageHost(uri.host);
+    uri.scheme.toLowerCase() == 'https' &&
+    uri.host.isNotEmpty &&
+    uri.userInfo.isEmpty &&
+    isAllowedImageHost(uri.host);

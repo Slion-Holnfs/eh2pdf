@@ -47,8 +47,9 @@ void main() {
   test('单跳 302 → zip:只跟随一次,不重复下载', () async {
     final zip = Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4]);
     final ad = _RedirectAdapter([
-      ('/archiver.php', 302, 'https://cdn.example.com/dl.zip', null),
-      ('/dl.zip', 200, '', zip),
+      ('/archiver.php', 302,
+          'https://taopjgvkhp.hath.network/archive/3917062/abc/token/dl.zip', null),
+      ('/archive/3917062/abc/token/dl.zip', 200, '', zip),
     ]);
     final bytes = await makeArchiver(ad).download(
       session: session,
@@ -64,9 +65,13 @@ void main() {
   test('多跳 302 → 302 → zip:修复前永远失败,现在成功', () async {
     final zip = Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 9, 9, 9, 9]);
     final ad = _RedirectAdapter([
-      ('/archiver.php', 302, 'https://a.example.com/signed', null),
-      ('/signed', 302, 'https://b.example.com/final.zip', null),
-      ('/final.zip', 200, '', zip),
+      ('/archiver.php', 302,
+          'https://taopjgvkhp.hath.network/archive/2/abc/signed', null),
+      // 第二跳为 H@H 自定义端口直连(回归:端口不再被 HTTPS 政策误杀)
+      ('/signed', 302,
+          'https://osobeyt.oweynbpvqcek.hath.network:54538/archive/2/def/final.zip',
+          null),
+      ('/archive/2/def/final.zip', 200, '', zip),
     ]);
     final bytes = await makeArchiver(ad).download(
       session: session,
@@ -81,7 +86,7 @@ void main() {
 
   test('最终响应仍非 zip → 抛 OfficialArchiveException', () async {
     final ad = _RedirectAdapter([
-      ('/archiver.php', 302, 'https://c.example.com/error', null),
+      ('/archiver.php', 302, 'https://e-hentai.org/error', null),
       ('/error', 200, '', Uint8List.fromList('页面没有找到'.codeUnits)),
     ]);
     expect(
@@ -94,5 +99,22 @@ void main() {
       ),
       throwsA(isA<OfficialArchiveException>()),
     );
+  });
+
+  test('重定向到非 EH 域名 → 拒绝跟随(SSRF 防线)', () async {
+    final ad = _RedirectAdapter([
+      ('/archiver.php', 302, 'https://evil.example/dl.zip', null),
+    ]);
+    await expectLater(
+      makeArchiver(ad).download(
+        session: session,
+        limiter: limiter,
+        gid: 4,
+        token: 'dddddddddd',
+        dltype: 'org',
+      ),
+      throwsA(isA<OfficialArchiveException>()),
+    );
+    expect(ad.getCalls, 1, reason: '篡改目标不被跟随');
   });
 }

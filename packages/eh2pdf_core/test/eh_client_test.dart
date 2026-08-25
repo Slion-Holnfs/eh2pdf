@@ -39,6 +39,15 @@ void main() {
       expect(info.downloadUrl, info.originalUrl);
     });
 
+    test('H@H 自定义端口直连图页(回归:端口被 HTTPS 白名单误杀)', () {
+      final info = client.extractImagePage(_pageHtml(
+        imgUrl:
+            'https://eqqjkwj.snjzqvlmaymm.hath.network:54538/h/f285be213fbcf1d78958ddee1b250c3a463ffeed-84932-1280-1871-wbp/keystamp=1787661600-f23b16ecaa;fileindex=259910540;xres=1280/1.webp',
+      ));
+      expect(info.url, contains('hath.network:54538/h/'));
+      expect(info.url, contains('xres=1280'));
+    });
+
     test('509 配额页 → EHParseException(exceedLimit)', () {
       expect(
         () => client
@@ -189,12 +198,25 @@ void main() {
     expect(isEhSiteHost('e-hentai.org:443'), isFalse);
   });
 
-  test('图片 URL 只允许 HTTPS 官方图片域名', () {
+  test('图片 URL 只允许 HTTPS 官方图片域名(端口不设限:H@H 直连)', () {
     expect(isAllowedImageUri(Uri.parse('https://ehgt.org/g/1/a.jpg')), isTrue);
     expect(isAllowedImageUri(Uri.parse('https://hath.network/a.jpg')), isTrue);
     expect(isAllowedImageUri(Uri.parse('http://ehgt.org/g/1/a.jpg')), isFalse);
     expect(isAllowedImageUri(Uri.parse('https://evil.example/a.jpg')), isFalse);
     expect(isAllowedImageUri(Uri.parse('https://ehgt.org.evil.example/a.jpg')),
+        isFalse);
+    // 回归:2025+ H@H 节点在自定义端口直连出图(实测 :1064/:8686/:18000/
+    // :50123/:51212/:52431/:54538/:58008),此前强制 443 整批误杀
+    expect(
+        isAllowedImageUri(Uri.parse(
+            'https://eqqjkwj.snjzqvlmaymm.hath.network:54538/h/f285be213fbcf1d78958ddee1b250c3a463ffeed-84932-1280-1871-wbp/keystamp=1787661600-f23b16ecaa;fileindex=259910540;xres=1280/1.webp')),
+        isTrue);
+    expect(
+        isAllowedImageUri(Uri.parse(
+            'https://cyelmie.sglanhoqbmpn.hath.network:1064/h/x.webp')),
+        isTrue);
+    // 页面/API 域名仍要求 443(带端口的页面地址视为异常)
+    expect(isAllowedEhSiteUri(Uri.parse('https://exhentai.org:8443/s/xxx')),
         isFalse);
   });
 

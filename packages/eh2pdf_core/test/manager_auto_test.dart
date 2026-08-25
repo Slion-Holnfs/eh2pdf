@@ -109,13 +109,13 @@ void main() {
         status: 200,
         body: jsonEncode({
           'cached': true,
-          'archive_url': 'https://cdn.example.com/download.zip'
+          'archive_url': 'https://taopjgvkhp.hath.network/download.zip'
         }),
         bytes: null
       );
     }
     if (path.contains('/download.zip') ||
-        path.contains('cdn.example.com')) {
+        path.contains('taopjgvkhp.hath.network')) {
       return (status: 200, body: '', bytes: zip);
     }
     return (status: -1, body: '', bytes: null);
@@ -174,7 +174,7 @@ void main() {
     final d = _RouterAdapter(galleryOk);
     final a = _RouterAdapter(aahOk);
     final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     final dir = await Directory.systemTemp.createTemp('auto_d');
     addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
     final r = await manager(direct: d, aah: a, official: o).download(
@@ -189,7 +189,7 @@ void main() {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter(aahOk);
     final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     final dir = await Directory.systemTemp.createTemp('auto_b');
     addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
     final r = await manager(direct: d, aah: a, official: o).download(
@@ -203,7 +203,7 @@ void main() {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     final dir = await Directory.systemTemp.createTemp('auto_c');
     addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
     final r = await manager(direct: d, aah: a, official: o).download(
@@ -230,7 +230,7 @@ void main() {
   test('自动:无 AAH 密钥 → 直下失败后直接官方', () async {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     final dir = await Directory.systemTemp.createTemp('auto_e');
     addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
     final r = await manager(direct: d, aah: _RouterAdapter(aahOk),
@@ -254,7 +254,7 @@ void main() {
             status: 200,
             body: jsonEncode({
               'cached': true,
-              'archive_url': 'https://expired.example.com/a.zip'
+              'archive_url': 'https://sunvxqrqcj.hath.network/a.zip'
             }),
             bytes: null
           );
@@ -263,16 +263,16 @@ void main() {
           status: 200,
           body: jsonEncode({
             'cached': false,
-            'archive_url': 'https://cdn.example.com/b.zip',
+            'archive_url': 'https://taopjgvkhp.hath.network/b.zip',
             'gp_cost': 500,
           }),
           bytes: null
         );
       }
-      if (path.contains('expired.example.com')) {
+      if (path.contains('sunvxqrqcj.hath.network')) {
         return (status: 404, body: 'gone', bytes: null);
       }
-      if (path.contains('cdn.example.com')) {
+      if (path.contains('taopjgvkhp.hath.network')) {
         return (status: 200, body: '', bytes: zip);
       }
       return (status: -1, body: '', bytes: null);
@@ -281,7 +281,7 @@ void main() {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter(aahLifecycle);
     final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     final dir = await Directory.systemTemp.createTemp('auto_f');
     addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
     final r = await manager(direct: d, aah: a, official: o).download(
@@ -305,7 +305,7 @@ void main() {
         return (status: 200, body: '', bytes: zip);
       }
       return (status: -1, body: '', bytes: null);
-    }, headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    }, headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     final dir = await Directory.systemTemp.createTemp('arch_auto');
     addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
     final r = await manager(direct: d, aah: a, official: o).download(
@@ -328,7 +328,7 @@ void main() {
         return (status: 200, body: '', bytes: zip);
       }
       return (status: -1, body: '', bytes: null);
-    }, headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    }, headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     // 让第一次官方请求失败:adapter 之外用抛错标志——直接让 archiver.php 第一次 500
     final o2 = _RouterAdapter((req) {
       if (req.path.contains('/dl.zip') && officialCalls == 1) {
@@ -342,7 +342,7 @@ void main() {
         return (status: 200, body: '', bytes: zip);
       }
       return (status: -1, body: '', bytes: null);
-    }, headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    }, headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     final dir = await Directory.systemTemp.createTemp('arch_auto2');
     addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
     final r = await manager(direct: d, aah: a, official: o2).download(
@@ -356,7 +356,7 @@ void main() {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter(aahOk);
     final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     final dir = await Directory.systemTemp.createTemp('arch_auto3');
     addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
     final r = await manager(direct: d, aah: a, official: o).download(

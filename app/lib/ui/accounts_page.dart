@@ -23,10 +23,16 @@ class AccountsPage extends StatefulWidget {
 class _AccountsPageState extends State<AccountsPage> {
   List<Account> _accounts = const [];
 
+  /// 各账号余额(按账号 id;取数成功前为 null)。
+  final Map<String, AccountBalance> _balances = {};
+  final Map<String, String> _balanceErrors = {};
+  final Set<String> _balanceLoading = {};
+
   @override
   void initState() {
     super.initState();
     _load();
+    _refreshBalances();
   }
 
   void _load() => setState(() => _accounts = Config.load().accounts);
@@ -40,6 +46,52 @@ class _AccountsPageState extends State<AccountsPage> {
     ).save();
     CoordinatorHost.instance.reloadConfig();
     _load();
+    _refreshBalances();
+  }
+
+  /// 逐账号拉取余额(GP/Credits/Hath,移植 JHenTai:exchange.php?t=gp +
+  /// hathperks.php)。
+  void _refreshBalances() {
+    for (final a in _accounts) {
+      _fetchBalance(a);
+    }
+  }
+
+  Future<void> _fetchBalance(Account a) async {
+    if (_balanceLoading.contains(a.id)) return;
+    setState(() {
+      _balanceLoading.add(a.id);
+      _balanceErrors.remove(a.id);
+    });
+    try {
+      final b = await AccountBalanceChecker().check(a);
+      if (!mounted) return;
+      setState(() => _balances[a.id] = b);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _balanceErrors[a.id] = '$e');
+    } finally {
+      if (mounted) {
+        setState(() => _balanceLoading.remove(a.id));
+      }
+    }
+  }
+
+  String _balanceLine(Account a) {
+    if (_balanceLoading.contains(a.id)) return '余额查询中…';
+    if (_balanceErrors.containsKey(a.id)) return '余额:获取失败(点右侧刷新重试)';
+    final b = _balances[a.id];
+    if (b == null) return '余额:未获取(点右侧刷新)';
+    final parts = [
+      'GP: ${b.gp ?? '?'}',
+      'Credits: ${b.credits ?? '?'}',
+      if (b.hath != null) 'Hath: ${b.hath}',
+    ];
+    var line = parts.join(' · ');
+    if (!b.complete && b.notes.isNotEmpty) {
+      line += ' · ${b.notes.join('; ')}';
+    }
+    return line;
   }
 
   void _snack(String msg) {
@@ -352,19 +404,47 @@ class _AccountsPageState extends State<AccountsPage> {
               itemBuilder: (_, i) {
                 final a = _accounts[i];
                 return ListTile(
+                  isThreeLine: true,
                   leading: Icon(
                     a.enabled ? Icons.person : Icons.person_off_outlined,
                     color: a.enabled ? null : Colors.grey,
                   ),
                   title: Text(a.name),
-                  subtitle: Text(
-                    [
-                      if (a.exhentaiOk == true) 'EX ✓',
-                      if (a.exhentaiOk == false) 'EX ✗',
-                      if (a.igneous != null) '含 igneous',
-                      '限速 ${a.throttleSeconds}s',
-                      if (a.proxy != null) '代理',
-                    ].join(' · '),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        [
+                          if (a.exhentaiOk == true) 'EX ✓',
+                          if (a.exhentaiOk == false) 'EX ✗',
+                          if (a.igneous != null) '含 igneous',
+                          '限速 ${a.throttleSeconds}s',
+                          if (a.proxy != null) '代理',
+                        ].join(' · '),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _balanceLine(a),
+                              style: Theme.of(context).textTheme.bodySmall,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 18,
+                            tooltip: '刷新余额',
+                            icon: const Icon(Icons.refresh),
+                            onPressed: _balanceLoading.contains(a.id)
+                                ? null
+                                : () => _fetchBalance(a),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,

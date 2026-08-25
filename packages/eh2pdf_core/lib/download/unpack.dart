@@ -59,8 +59,14 @@ class Unpacker {
     final dir = Directory(p.join(cacheRoot, '$gid'));
     await dir.create(recursive: true);
     final out = <String>[];
+    var actualTotal = 0;
     for (var n = 1; n <= entries.length; n++) {
       final bytes = entries[n - 1].file.content;
+      // 中央目录声明的尺寸不可信(zip 炸弹可虚报),按实际解压字节二次校验
+      actualTotal += bytes.length;
+      if (actualTotal > maxTotalBytes) {
+        throw StateError('归档实际解压内容超出安全上限(${maxTotalBytes >> 30}GB)');
+      }
       final ext = detectImageExt(bytes);
       final dest = p.join(dir.path, '${n.toString().padLeft(3, '0')}.$ext');
       await File(dest).writeAsBytes(bytes, flush: true);

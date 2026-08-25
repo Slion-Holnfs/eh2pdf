@@ -63,8 +63,11 @@ class EHImageExceptionMatcher {
         operation: EHImageExceptionAfterOperation.reParse,
       );
     }
+    // 归一化(小写 + 空白压缩)后匹配,避免站点文案大小写/换行导致的漏判
+    final normalized =
+        imageFileData.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
     for (final m in _matchers) {
-      if (imageFileData.contains(m.pattern)) {
+      if (normalized.contains(m.pattern.toLowerCase())) {
         return EHImageException(
           type: m.type,
           message: m.message,

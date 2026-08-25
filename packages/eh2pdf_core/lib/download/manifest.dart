@@ -92,7 +92,9 @@ class GalleryManifest {
     try {
       final f = File(pathFor(cacheRoot, gid));
       f.parent.createSync(recursive: true);
-      final tmp = File('${f.path}.tmp');
+      // 唯一临时名 + rename:崩溃残留不会覆盖未来新清单,rename 保证原子
+      final tmp = File(
+          '${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
       tmp.writeAsStringSync(jsonEncode({
         'gid': gid,
         'token': token,

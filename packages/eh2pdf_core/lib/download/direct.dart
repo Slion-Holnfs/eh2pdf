@@ -140,27 +140,38 @@ class DirectDownloader {
         .length
         .clamp(0, pages.length);
     final total = pages.length;
+    var fatal = false;
     // 立即汇报断点进度(UI 进度条在恢复时从既有进度继续)
     onProgress?.call(done, total);
 
+    // 单页处理结果:复用缓存(已计入起始进度)还是新完成。
     Future<void> worker() async {
-      while (queue.isNotEmpty) {
+      while (queue.isNotEmpty && !fatal) {
         final i = queue.removeFirst();
         final (pagePath, n) = pages[i];
-        final outcome = await _downloadOne(
-          pagePath,
-          dir.path,
-          n,
-          manifest,
-          imageSize: size,
-          onPageDone: () => manifest.save(cacheRoot),
-        );
+        final PageOutcome outcome;
+        try {
+          outcome = await _downloadOne(
+            pagePath,
+            dir.path,
+            n,
+            manifest,
+            imageSize: size,
+            onPageDone: () => manifest.save(cacheRoot),
+          );
+        } catch (e) {
+          // 一个 worker 遭遇不可恢复错误 → 停止其余 worker 领取新页
+          // (此前 Future.wait(eagerError:false) 会等全部页下完才收尾,
+          // 浪费请求且失败页残留)。最终错误仍由 Future.wait 上抛。
+          fatal = true;
+          rethrow;
+        }
         if (outcome == PageOutcome.completed) {
           done++;
           if (done > total) done = total; // 陈旧清单条目被重新下载的护栏
           onProgress?.call(done, total);
         }
-        if (queue.isNotEmpty) {
+        if (queue.isNotEmpty && !fatal) {
           await Future<void>.delayed(Duration(
               milliseconds: pageDelayMs ~/ 2 + _rand.nextInt(pageDelayMs)));
         }
@@ -235,10 +246,19 @@ class DirectDownloader {
     for (var attempt = 0; attempt < retries; attempt++) {
       try {
         final cand = candidates.first;
+        // 图片下载同样受账号限速器约束(此前仅图页请求限速,
+        // 下载绕过会把实际请求频率推高到并发 × 随机延迟)
+        await client.limiter.acquire();
+        final hdrs = client.session.headers();
+        // 仅向 EH 及其图片服务域携带登录 Cookie;第三方图床/CDN 不需要
+        // 凭据,带过去反而跨源泄露风险
+        if (!_cookieAllowedFor(Uri.parse(cand.url).host)) {
+          hdrs.remove('Cookie');
+        }
         await _dio.download(
           cand.url,
           part,
-          options: Options(headers: client.session.headers()),
+          options: Options(headers: hdrs),
         );
         final bytes = await File(part).readAsBytes();
         if (!isImageMagic(bytes)) {
@@ -252,6 +272,8 @@ class DirectDownloader {
             candidates.removeAt(0);
             continue;
           }
+          // 错误页内容没有续传价值,清理 .part 后上抛
+          await File(part).delete();
           throw err;
         }
         // 原图哈希校验(/r/<sha1> 内容寻址):不符 = 损坏或被替换
@@ -296,4 +318,14 @@ class DirectDownloader {
       return String.fromCharCodes(bytes);
     }
   }
+
+  /// 是否允许向该图片主机携带登录 Cookie:
+  /// EH 两站 + 站内图片服务(ehgt.org 显示图 / hath.network 原图 CDN)。
+  static final RegExp _cookieAllowedHostRe = RegExp(
+    r'(^|\.)(e-hentai\.org|exhentai\.org|ehgt\.org|hath\.network)$',
+    caseSensitive: false,
+  );
+
+  static bool _cookieAllowedFor(String host) =>
+      _cookieAllowedHostRe.hasMatch(host.toLowerCase());
 }

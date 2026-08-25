@@ -484,7 +484,14 @@ class EhClient {
       if (status >= 300 && status < 400) {
         final loc = resp.headers.value('location');
         if (loc == null || loc.isEmpty) return (resp.data as String?) ?? '';
-        current = Uri.parse(current).resolve(loc).toString();
+        final next = Uri.parse(current).resolve(loc);
+        // 重定向目标限定在 EH/EX 本体(含子域):
+        // 开放重定向会把登录 Cookie 发往任意主机,必须中止
+        if (!_isEhHost(next.host) || next.scheme == 'file') {
+          throw EhApiException(
+              '重定向到了非预期主机(${next.host}),请求已中止');
+        }
+        current = next.toString();
         continue;
       }
       final body = resp.data as String? ?? '';
@@ -825,4 +832,17 @@ class EhClient {
     }
     return out;
   }
+
+  /// 重定向目标主机白名单:EH/EX 本体及其子域。
+  static final RegExp _ehHostRe = RegExp(
+    r'(^|\.)(e-hentai\.org|exhentai\.org)$',
+    caseSensitive: false,
+  );
+
+  static bool _isEhHost(String host) => _ehHostRe.hasMatch(host.toLowerCase());
 }
+
+/// 是否为 EH/EX 站点 host(含子域);重定向白名单判定,供测试断言。
+bool isEhSiteHost(String host) =>
+    RegExp(r'(^|\.)(e-hentai\.org|exhentai\.org)$', caseSensitive: false)
+        .hasMatch(host.toLowerCase());

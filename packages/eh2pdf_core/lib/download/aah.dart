@@ -51,6 +51,9 @@ class AahClient {
   Options _opts(Map<String, String> headers) => Options(
         headers: headers,
         responseType: ResponseType.plain,
+        // API 不跟随重定向:3xx 会被 statusCode != 200 分支捕获,
+        // 避免 Authorization: Bearer <key> 随跳转被转发到其他主机
+        followRedirects: false,
         validateStatus: (s) => s != null && s < 500,
       );
 
@@ -102,8 +105,21 @@ class AahClient {
     return (body['balance'] as num?)?.toInt() ?? 0;
   }
 
+  /// 归档 URL 的 host 禁止本机/私网地址(SSRF 防御);仅允许 https。
+  static final RegExp _privateHostRe = RegExp(
+    r'^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|169\.254\.|\[::1\]|::1)',
+    caseSensitive: false,
+  );
+
   /// 下载归档 zip 字节。
   Future<Uint8List> downloadArchive(String url) async {
+    final u = Uri.tryParse(url);
+    if (u == null ||
+        u.scheme != 'https' ||
+        u.host.isEmpty ||
+        _privateHostRe.hasMatch(u.host.toLowerCase())) {
+      throw AahException('归档下载地址异常(仅允许 https 公网地址): $url');
+    }
     final resp = await _dio.get(
       url,
       options: Options(responseType: ResponseType.bytes),

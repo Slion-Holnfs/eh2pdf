@@ -57,16 +57,20 @@ class OfficialArchiver {
     var bytes = resp.data;
     // 归档就绪后可能 3xx 跳转到真实下载地址
     var hops = 0;
-    while ((resp.statusCode ?? 0) >= 300 &&
-        (resp.statusCode ?? 0) < 400 &&
+    var current = resp;
+    while ((current.statusCode ?? 0) >= 300 &&
+        (current.statusCode ?? 0) < 400 &&
         hops < 5) {
-      final loc = resp.headers.value('location');
+      final loc = current.headers.value('location');
       if (loc == null || loc.isEmpty) break;
       await limiter.acquire();
       final r2 = await _dio.get(
         Uri.parse(url).resolve(loc).toString(),
         options: _opts(session.headers()),
       );
+      // 必须把循环条件与 location 更新为跳转后的响应,
+      // 否则单跳链会重复下载同一 zip、多跳链永远拿不到文件
+      current = r2;
       bytes = r2.data;
       hops++;
     }

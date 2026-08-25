@@ -13,6 +13,9 @@ class _KeyState {
   DateTime? balanceAt;
   DateTime? cooldownUntil;
   int failures = 0;
+
+  /// 是否正被某任务租用(并发 acquire 排他)。
+  bool inUse = false;
 }
 
 class PoolExhaustedException implements Exception {
@@ -82,31 +85,43 @@ class AahKeyPool {
       final cooldown = st.cooldownUntil;
       final inCooldown = cooldown != null && now.isBefore(cooldown);
       final drained = st.balance != null && st.balance! <= 0;
-      return !inCooldown && !drained;
+      return !inCooldown && !drained && !st.inUse;
     }).toList();
     if (candidates.isEmpty) {
       throw PoolExhaustedException(
-          '所有 AAH 密钥均不可用(余额耗尽或冷却中)');
+          '所有 AAH 密钥均不可用(余额耗尽、冷却中或正在被其他任务使用)');
     }
 
     final pick = candidates[_cursor % candidates.length];
     _cursor = (_cursor + 1) % math.max(1, candidates.length);
+    _stateOf(pick).inUse = true;
     return pick;
+  }
+
+  /// 释放租约(失败但并非密钥本身问题,如网络抖动——不计数不冷却)。
+  void release(AahKey k) {
+    _stateOf(k).inUse = false;
   }
 
   /// 上报失败:标记冷却(指数放大);[auth] 为密钥失效时加重。
   void reportFailure(AahKey k, {bool auth = false}) {
     final st = _stateOf(k);
+    st.inUse = false;
     st.failures++;
     final factor = auth ? 10 : math.pow(2, math.min(st.failures, 6)).toInt();
-    st.cooldownUntil =
-        DateTime.now().add(baseCooldown * factor);
-    if (auth) st.balance = 0; // 失效密钥不再被选中
+    st.cooldownUntil = DateTime.now().add(baseCooldown * factor);
+    if (auth) {
+      // 认证失败:不再永久置零弃用(瞬时 401 会误封),置为"余额未知"
+      // 使其在快照 TTL 过期后重新查询;10× 冷却保证不会立即重试
+      st.balance = null;
+      st.balanceAt = null;
+    }
   }
 
   /// 重置失败计数(成功后调用)。
   void reportSuccess(AahKey k) {
     final st = _stateOf(k);
+    st.inUse = false;
     st.failures = 0;
   }
 

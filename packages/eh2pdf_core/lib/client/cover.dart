@@ -37,8 +37,12 @@ class CoverFetcher {
 
   /// 拉取图片字节;失败返回 null(UI 显示占位图,不影响主流程)。
   Future<Uint8List?> fetch(String url) {
-    final hit = _cache[url];
-    if (hit != null) return Future.value(hit);
+    final hit = _cache.remove(url);
+    if (hit != null) {
+      // 访问刷新时效(LRU):移到队尾,淘汰时优先逐出最久未用的
+      _cache[url] = hit;
+      return Future.value(hit);
+    }
     final inflight = _inflight[url];
     if (inflight != null) return inflight;
     // 注意:whenComplete 回调若返回 Future 会被等待——remove 返回被移除的

@@ -92,6 +92,12 @@ class DownloadManager {
         // auto:落回回退链
       } on PoolExhaustedException {
         if (source == 'aah') rethrow;
+      } catch (_) {
+        // AAH API 网络抖动(DioException)/解析失败(FormatException)/
+        // 解包失败(StateError)等瞬态异常:auto 落回直下兜底,避免整次失败;
+        // source=aah 时显式重抛,让用户看到真实错误
+        if (used != null) pool!.release(used);
+        if (source == 'aah') rethrow;
       }
     }
 

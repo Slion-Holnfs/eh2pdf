@@ -29,7 +29,12 @@ class AccountCheckResult {
 }
 
 class AccountChecker {
-  AccountChecker({Dio? dio}) : _dio = dio ?? Dio();
+  AccountChecker({Dio? dio})
+      : _dio = dio ??
+            Dio(BaseOptions(
+              connectTimeout: const Duration(seconds: 20),
+              receiveTimeout: const Duration(seconds: 20),
+            ));
 
   final Dio _dio;
 

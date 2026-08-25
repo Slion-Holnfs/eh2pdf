@@ -25,7 +25,12 @@ void main() {
       ..createSync(recursive: true);
     File(p.join(dir.path, 'config.json')).writeAsStringSync(jsonEncode({
       'accounts': [
-        {'id': '1', 'name': '好账号', 'ipb_member_id': '123', 'ipb_pass_hash': 'abc'},
+        {
+          'id': '1',
+          'name': '好账号',
+          'ipb_member_id': '123',
+          'ipb_pass_hash': 'abc'
+        },
         {'id': '2', 'name': 42}, // 类型错误条目
         {'id': 3, 'name': '坏id类型'},
       ],
@@ -56,10 +61,7 @@ void main() {
     final j = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
     expect((j['accounts'] as List).length, 1);
     // 原子写不残留 tmp 文件
-    expect(
-        tmp
-            .listSync(recursive: true)
-            .where((e) => e.path.endsWith('.tmp')),
+    expect(tmp.listSync(recursive: true).where((e) => e.path.endsWith('.tmp')),
         isEmpty);
   });
 }

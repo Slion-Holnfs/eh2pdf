@@ -31,10 +31,12 @@ class AppState extends ChangeNotifier {
   Map<String, dynamic>? previewOf(String id) => _previews[id];
 
   int get activeCount => tasks
-      .where((t) =>
-          t.state == TaskState.queued ||
-          t.state == TaskState.running ||
-          t.state == TaskState.awaitingConfirm)
+      .where(
+        (t) =>
+            t.state == TaskState.queued ||
+            t.state == TaskState.running ||
+            t.state == TaskState.awaitingConfirm,
+      )
       .length;
 
   Future<void> init() async {
@@ -67,8 +69,7 @@ class AppState extends ChangeNotifier {
       case 'done':
       case 'failed':
       case 'cancelled':
-        final data =
-            (m['data'] as Map?)?.cast<String, dynamic>() ?? const {};
+        final data = (m['data'] as Map?)?.cast<String, dynamic>() ?? const {};
         final taskJson = (data['task'] as Map?)?.cast<String, dynamic>();
         if (taskJson != null) {
           final t = ConvertTask.fromJson(taskJson);
@@ -78,8 +79,7 @@ class AppState extends ChangeNotifier {
         }
         notifyListeners();
       case 'preview':
-        final data =
-            (m['data'] as Map?)?.cast<String, dynamic>() ?? const {};
+        final data = (m['data'] as Map?)?.cast<String, dynamic>() ?? const {};
         _previews[m['task_id'] as String? ?? ''] =
             (data['preview'] as Map?)?.cast<String, dynamic>() ?? const {};
         final taskJson = (data['task'] as Map?)?.cast<String, dynamic>();
@@ -193,8 +193,11 @@ class AppState extends ChangeNotifier {
     browseLoading = true;
     browseError = null;
     notifyListeners();
-    CoordinatorHost.instance
-        .browse(kind: 'favorites', page: page, accountName: accountName);
+    CoordinatorHost.instance.browse(
+      kind: 'favorites',
+      page: page,
+      accountName: accountName,
+    );
   }
 
   void browseSearch(String term, {int page = 0, String? accountName}) {
@@ -202,7 +205,11 @@ class AppState extends ChangeNotifier {
     browseError = null;
     notifyListeners();
     CoordinatorHost.instance.browse(
-        kind: 'search', term: term, page: page, accountName: accountName);
+      kind: 'search',
+      term: term,
+      page: page,
+      accountName: accountName,
+    );
   }
 
   /// 追加多个 URL 入队(批量队列)。

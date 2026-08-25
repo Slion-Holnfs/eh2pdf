@@ -49,7 +49,8 @@ class PlatformServices {
     if (Platform.isAndroid) {
       await _notifications
           .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin>()
+            AndroidFlutterLocalNotificationsPlugin
+          >()
           ?.requestNotificationsPermission();
     }
   }
@@ -123,7 +124,9 @@ class PlatformServices {
         _fgStarted = true;
       } else {
         await FlutterForegroundTask.updateService(
-            notificationTitle: title, notificationText: text);
+          notificationTitle: title,
+          notificationText: text,
+        );
       }
     } catch (_) {
       // 前台服务不可用(权限/系统限制)时静默降级为普通通知
@@ -157,11 +160,13 @@ class PlatformServices {
 
     try {
       await trayManager.setIcon('assets/images/tray_icon.png');
-      final menu = Menu(items: [
-        MenuItem(key: 'show', label: '显示主窗口'),
-        MenuItem.separator(),
-        MenuItem(key: 'exit', label: '退出'),
-      ]);
+      final menu = Menu(
+        items: [
+          MenuItem(key: 'show', label: '显示主窗口'),
+          MenuItem.separator(),
+          MenuItem(key: 'exit', label: '退出'),
+        ],
+      );
       await trayManager.setContextMenu(menu);
       trayManager.addListener(_TrayListener());
       _trayAvailable = true;

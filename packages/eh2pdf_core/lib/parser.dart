@@ -49,7 +49,9 @@ ParsedUrl? parseUrl(String input) {
     final gid = int.tryParse(g.group(2)!);
     if (gid == null) return null; // 超出 int 范围的畸形 gid
     return ParsedUrl(
-      site: g.group(1) == 'exhentai' ? EhSite.exhentai : EhSite.ehentai,
+      site: g.group(1)!.toLowerCase() == 'exhentai'
+          ? EhSite.exhentai
+          : EhSite.ehentai,
       gid: gid,
       token: g.group(3)!,
     );
@@ -63,7 +65,9 @@ ParsedUrl? parseUrl(String input) {
     final pageNum = s.group(4) != null ? int.tryParse(s.group(4)!) : null;
     if (s.group(4) != null && pageNum == null) return null;
     return ParsedUrl(
-      site: s.group(1) == 'exhentai' ? EhSite.exhentai : EhSite.ehentai,
+      site: s.group(1)!.toLowerCase() == 'exhentai'
+          ? EhSite.exhentai
+          : EhSite.ehentai,
       gid: gid,
       token: s.group(2)!,
       pageNum: pageNum,

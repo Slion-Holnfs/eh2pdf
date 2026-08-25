@@ -13,7 +13,8 @@ Uint8List _jpeg(int w, int h, int red) {
 }
 
 List<(double, double)> _mediaBoxes(String pdfPath) {
-  final text = latin1.decode(File(pdfPath).readAsBytesSync(), allowInvalid: true);
+  final text =
+      latin1.decode(File(pdfPath).readAsBytesSync(), allowInvalid: true);
   return RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)')
       .allMatches(text)
       .map((m) => (double.parse(m.group(1)!), double.parse(m.group(2)!)))
@@ -24,7 +25,9 @@ void main() {
   test('buildInWorker:混合方向页序保持 + DCTDecode 直嵌(CBZ 并行)', () async {
     final dir = await Directory.systemTemp.createTemp('eh2pdf_pack');
     addTearDown(() {
-      try { dir.deleteSync(recursive: true); } catch (_) {}
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
     });
     final a = '${dir.path}/001.jpg';
     final b = '${dir.path}/002.jpg';
@@ -59,14 +62,15 @@ void main() {
     // CBZ 并行产物
     final cbz = File('${dir.path}/out.cbz');
     expect(cbz.existsSync(), isTrue);
-    expect(
-        String.fromCharCodes(cbz.readAsBytesSync().sublist(0, 2)), 'PK');
+    expect(String.fromCharCodes(cbz.readAsBytesSync().sublist(0, 2)), 'PK');
   });
 
   test('buildInWorker 与 build 输出一致(同源图库 MediaBox 相同)', () async {
     final dir = await Directory.systemTemp.createTemp('eh2pdf_pack2');
     addTearDown(() {
-      try { dir.deleteSync(recursive: true); } catch (_) {}
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
     });
     final paths = <String>[];
     for (var i = 0; i < 3; i++) {
@@ -79,17 +83,21 @@ void main() {
     final packPool = IsolatePool(size: 2);
     await PdfBuilder.buildInWorker(
       packPool: packPool,
-      options: PdfBuildOptions(imagePaths: paths, outPath: '${dir.path}/new.pdf'),
+      options:
+          PdfBuildOptions(imagePaths: paths, outPath: '${dir.path}/new.pdf'),
     );
     packPool.dispose();
     pool.dispose();
-    expect(_mediaBoxes('${dir.path}/old.pdf'), _mediaBoxes('${dir.path}/new.pdf'));
+    expect(
+        _mediaBoxes('${dir.path}/old.pdf'), _mediaBoxes('${dir.path}/new.pdf'));
   });
 
   test('buildInWorker:内存护栏超限报错(不是静默 OOM)', () async {
     final dir = await Directory.systemTemp.createTemp('eh2pdf_pack3');
     addTearDown(() {
-      try { dir.deleteSync(recursive: true); } catch (_) {}
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
     });
     final a = '${dir.path}/001.jpg';
     File(a).writeAsBytesSync(_jpeg(100, 100, 10));
@@ -111,7 +119,9 @@ void main() {
   test('buildInWorker:PNG 走转码路径(Isolate.run 桥函数,unsendable 回归)', () async {
     final dir = await Directory.systemTemp.createTemp('eh2pdf_pack4');
     addTearDown(() {
-      try { dir.deleteSync(recursive: true); } catch (_) {}
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
     });
     final a = '${dir.path}/001.png';
     final b = '${dir.path}/002.png';
@@ -123,7 +133,8 @@ void main() {
     final packPool = IsolatePool(size: 1);
     final out = await PdfBuilder.buildInWorker(
       packPool: packPool,
-      options: PdfBuildOptions(imagePaths: [a, b], outPath: '${dir.path}/png.pdf'),
+      options:
+          PdfBuildOptions(imagePaths: [a, b], outPath: '${dir.path}/png.pdf'),
     );
     packPool.dispose();
     expect(out.existsSync(), isTrue);

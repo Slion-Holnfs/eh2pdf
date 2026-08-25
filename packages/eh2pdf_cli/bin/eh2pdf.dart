@@ -53,8 +53,7 @@ List<String> applyDefaultSubcommands(List<String> args) {
   final cmd = args.first;
   // 仅在「裸命令」或「命令 + --json」时补插;
   // 已含子命令/帮助(或未知选项)时不动,由 args 正常报错/展示帮助
-  final bare = args.length == 1 ||
-      (args.length == 2 && args[1] == '--json');
+  final bare = args.length == 1 || (args.length == 2 && args[1] == '--json');
   if (!bare) return args;
   const defaults = {
     'accounts': 'list',
@@ -78,8 +77,7 @@ class ConvertCommand extends Command<void> {
     argParser
       ..addOption('out', abbr: 'o', help: '输出目录(默认当前目录)')
       ..addOption('account', abbr: 'a', help: '使用的账号名(默认第一个启用的账号)')
-      ..addOption('concurrency',
-          abbr: 'c', defaultsTo: '4', help: '图片下载并发路数')
+      ..addOption('concurrency', abbr: 'c', defaultsTo: '4', help: '图片下载并发路数')
       ..addOption('mode',
           defaultsTo: 'direct',
           allowed: ['auto', 'archive', 'direct'],
@@ -136,12 +134,20 @@ class ConvertCommand extends Command<void> {
       limiter: limiter,
       connectTimeout: timeout,
       receiveTimeout: timeout,
+      retryAttempts: config.settings.retryAttempts,
       domainFronting: config.settings.domainFronting,
     );
-    final concurrency = int.tryParse(argResults!['concurrency'] as String)
-            ?.clamp(1, 8) ??
-        4;
-    final direct = DirectDownloader(client: client, concurrency: concurrency);
+    final concurrency =
+        int.tryParse(argResults!['concurrency'] as String)?.clamp(1, 8) ?? 4;
+    final direct = DirectDownloader(
+      client: client,
+      concurrency: concurrency,
+      retries: config.settings.retryAttempts,
+      pageDelayMinMs:
+          (config.settings.normalizedDelayJitter.first * 1000).round(),
+      pageDelayMaxMs:
+          (config.settings.normalizedDelayJitter.last * 1000).round(),
+    );
     final pool =
         config.aahKeys.isEmpty ? null : AahKeyPool(keys: config.aahKeys);
     final manager = DownloadManager(
@@ -150,6 +156,7 @@ class ConvertCommand extends Command<void> {
       session: session,
       limiter: limiter,
       pool: pool,
+      networkTimeout: timeout,
     );
 
     _log('解析图廊 ${parsed.gid}(${parsed.site.host})...');
@@ -157,8 +164,8 @@ class ConvertCommand extends Command<void> {
     _log('标题: ${meta.title}');
     _log('页数: ${meta.filecount ?? '未知'}  标签: ${meta.tags.length}');
 
-    final mode = DownloadMode.values
-        .firstWhere((m) => m.name == argResults!['mode']);
+    final mode =
+        DownloadMode.values.firstWhere((m) => m.name == argResults!['mode']);
     final source = argResults!['source'] as String;
     final dltype = argResults!['dltype'] as String;
 
@@ -178,8 +185,8 @@ class ConvertCommand extends Command<void> {
 
     // 封面(可选):CJK 字体解析链 + 汉化标签库
     pw.Page? coverPage;
-    final wantCover = !(argResults!['no-cover'] as bool) &&
-        config.settings.pdfCover;
+    final wantCover =
+        !(argResults!['no-cover'] as bool) && config.settings.pdfCover;
     if (wantCover) {
       final font = await FontResolver(
         dataDir: Config.dataDirPath,
@@ -197,7 +204,8 @@ class ConvertCommand extends Command<void> {
         } catch (_) {
           tagDb = null;
         }
-        coverPage = CoverBuilder.buildPage(meta: meta, font: font, tagDb: tagDb);
+        coverPage =
+            CoverBuilder.buildPage(meta: meta, font: font, tagDb: tagDb);
         if (tagDb == null) _log('(标签汉化库不可用,封面标签显示原文)');
       }
     }
@@ -359,8 +367,7 @@ class KeysListCommand extends Command<void> {
     }
     for (final k in config.aahKeys) {
       final masked = k.key.length <= 8 ? '***' : '${k.key.substring(0, 5)}...';
-      stdout.writeln(
-          '${k.enabled ? '[启用]' : '[禁用]'} ${k.label}  $masked'
+      stdout.writeln('${k.enabled ? '[启用]' : '[禁用]'} ${k.label}  $masked'
           '${k.balance != null ? '  余额=${k.balance}' : ''}');
     }
   }

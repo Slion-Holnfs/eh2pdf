@@ -18,9 +18,9 @@ int? parsePageNumber(String filename) {
 }
 
 class Unpacker {
-  Unpacker({this.maxTotalBytes = 30 << 30});
+  Unpacker({this.maxTotalBytes = 8 << 30});
 
-  /// 解压后总字节数上限(防 zip 炸弹),默认 30GB。
+  /// 解压后总字节数上限(防 zip 炸弹),默认 8GB。
   final int maxTotalBytes;
 
   /// 解压 zip 到 cacheRoot/{gid}/,输出按页码排序的文件路径列表。
@@ -41,12 +41,26 @@ class Unpacker {
       if (total > maxTotalBytes) {
         throw StateError('归档解压后超出安全上限(${maxTotalBytes >> 30}GB)');
       }
+      // ComicInfo.xml、目录文件等不是页面，不能计入页数或落盘成伪图片。
+      final name = f.name.toLowerCase();
+      if (!(name.endsWith('.jpg') ||
+          name.endsWith('.jpeg') ||
+          name.endsWith('.png') ||
+          name.endsWith('.gif') ||
+          name.endsWith('.webp') ||
+          name.endsWith('.avif') ||
+          name.endsWith('.bmp') ||
+          name.endsWith('.tif') ||
+          name.endsWith('.tiff'))) {
+        continue;
+      }
+      final content = f.content;
+      if (content is! Uint8List || !isImageMagic(content)) continue;
       entries.add((page: parsePageNumber(f.name), file: f));
     }
     if (entries.isEmpty) throw StateError('归档内没有文件');
     if (expectCount != null && entries.length != expectCount) {
-      stderr.writeln(
-          '[警告] 归档内文件数(${entries.length})与图廊页数($expectCount)不一致');
+      stderr.writeln('[警告] 归档内文件数(${entries.length})与图廊页数($expectCount)不一致');
     }
 
     entries.sort((a, b) {

@@ -50,12 +50,14 @@ class TagDb {
     final tags = <String, String>{};
     final version = json['version']?.toString() ?? '';
     final updatedRaw = json['updated_at'];
-    final updatedAt = updatedRaw is String ? DateTime.tryParse(updatedRaw) : null;
+    final updatedAt =
+        updatedRaw is String ? DateTime.tryParse(updatedRaw) : null;
     for (final entry in json['data'] as List? ?? const []) {
       final e = (entry as Map).cast<String, dynamic>();
       final ns = e['namespace'] as String?;
       if (ns == null) continue;
-      final fm = (e['frontMatters'] as Map?)?.cast<String, dynamic>() ?? const {};
+      final fm =
+          (e['frontMatters'] as Map?)?.cast<String, dynamic>() ?? const {};
       final data = (e['data'] as Map?)?.cast<String, dynamic>() ?? const {};
       if (ns == 'rows') {
         // rows 是"命名空间本身"的汉化,不产生标签
@@ -72,7 +74,9 @@ class TagDb {
       });
     }
     return TagDb(
-        namespaces: namespaces, tags: tags, version: version,
+        namespaces: namespaces,
+        tags: tags,
+        version: version,
         updatedAt: updatedAt);
   }
 
@@ -136,7 +140,8 @@ class TagDb {
             'namespace': ns,
             'frontMatters': {'name': namespaces[ns]},
             'data': {
-              for (final e in tags.entries.where((e) => e.key.startsWith('$ns:')))
+              for (final e
+                  in tags.entries.where((e) => e.key.startsWith('$ns:')))
                 e.key.substring(ns.length + 1): {'name': e.value},
             },
           },
@@ -322,6 +327,5 @@ class TagAutocomplete {
   final int score;
 
   /// 插入搜索框的完整文本(镜像 JHenTai:`ns:"key$"`,精确匹配语法)。
-  String get insert =>
-      '${operator ?? ''}$namespace:"$key\$" ';
+  String get insert => '${operator ?? ''}$namespace:"$key\$" ';
 }

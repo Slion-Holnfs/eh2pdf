@@ -1,4 +1,5 @@
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:html/parser.dart' as html_parser;
 import 'package:test/test.dart';
 
 /// 夹具按真实 EH 图页结构:#i6 内 4 个 div 锚点(f_shash/#/loadfail/原图),
@@ -40,10 +41,10 @@ void main() {
 
     test('509 配额页 → EHParseException(exceedLimit)', () {
       expect(
-        () => client.extractImagePage(
-            _pageHtml(imgUrl: 'https://ehgt.org/g/509.gif')),
-        throwsA(isA<EHParseException>().having(
-            (e) => e.type, 'type', EHParseExceptionType.exceedLimit)),
+        () => client
+            .extractImagePage(_pageHtml(imgUrl: 'https://ehgt.org/g/509.gif')),
+        throwsA(isA<EHParseException>()
+            .having((e) => e.type, 'type', EHParseExceptionType.exceedLimit)),
       );
     });
 
@@ -78,8 +79,8 @@ void main() {
     });
 
     test('配额文案 → exceedLimit(默认暂停全部)', () {
-      final e =
-          EhClient.classifySiteError('You have exceeded your image viewing limits.');
+      final e = EhClient.classifySiteError(
+          'You have exceeded your image viewing limits.');
       expect(e?.type, EHSiteExceptionType.exceedLimit);
       expect(e?.shouldPauseAllDownloadTasks, isTrue);
     });
@@ -120,7 +121,8 @@ void main() {
           'PROXY 127.0.0.1:7890');
       expect(EhClient.proxyDirective('socks5://127.0.0.1:1080'),
           'SOCKS5 127.0.0.1:1080');
-      expect(EhClient.proxyDirective('socks5://127.0.0.1'), 'SOCKS5 127.0.0.1:1080');
+      expect(EhClient.proxyDirective('socks5://127.0.0.1'),
+          'SOCKS5 127.0.0.1:1080');
       expect(EhClient.proxyDirective('direct'), 'DIRECT');
       expect(EhClient.proxyDirective(null), 'DIRECT');
       expect(EhClient.proxyDirective('localhost:8080'), 'PROXY localhost:8080');
@@ -157,7 +159,7 @@ void main() {
       final client = EhClient(session: EhSession(), limiter: RateLimiter());
       final meta = client.parseGalleryPage(
         '<html><head><title>Romanized Title - E-Hentai Galleries</title></head>'
-        '<body><h1 id="gn">Romanized Title</h1><h1 id="gj">日本語タイトル</h1></body></html>',
+            '<body><h1 id="gn">Romanized Title</h1><h1 id="gj">日本語タイトル</h1></body></html>',
         parseUrl('https://e-hentai.org/g/123456/abcdef1234/')!,
         'abcdef1234',
       );
@@ -185,5 +187,23 @@ void main() {
     expect(isEhSiteHost('evil.com'), isFalse);
     expect(isEhSiteHost('e-hentai.org.evil.com'), isFalse);
     expect(isEhSiteHost('e-hentai.org:443'), isFalse);
+  });
+
+  test('图片 URL 只允许 HTTPS 官方图片域名', () {
+    expect(isAllowedImageUri(Uri.parse('https://ehgt.org/g/1/a.jpg')), isTrue);
+    expect(isAllowedImageUri(Uri.parse('https://hath.network/a.jpg')), isTrue);
+    expect(isAllowedImageUri(Uri.parse('http://ehgt.org/g/1/a.jpg')), isFalse);
+    expect(isAllowedImageUri(Uri.parse('https://evil.example/a.jpg')), isFalse);
+    expect(isAllowedImageUri(Uri.parse('https://ehgt.org.evil.example/a.jpg')),
+        isFalse);
+  });
+
+  test('图页链接提取会丢弃外部主机', () {
+    final doc = html_parser.parse('''
+      <a href="https://e-hentai.org/s/aaaaaaaaaa/123456-1">ok</a>
+      <a href="https://evil.example/s/bbbbbbbbbb/123456-2">bad</a>
+    ''');
+    final links = client.extractImagePageLinks(doc, 123456);
+    expect(links, [("https://e-hentai.org/s/aaaaaaaaaa/123456-1", 1)]);
   });
 }

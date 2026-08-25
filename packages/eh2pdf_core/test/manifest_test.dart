@@ -26,7 +26,11 @@ void main() {
     test('保存/加载往返', () {
       final m = GalleryManifest(gid: 4143087, token: 'b6f80c73df');
       m.pages[1] = ManifestPage(
-          page: 1, sha1: 'a' * 40, file: '001.webp', fshash: 'b' * 40);
+          page: 1,
+          sha1: 'a' * 40,
+          file: '001.webp',
+          fshash: 'b' * 40,
+          url: 'https://e-hentai.org/s/aaaaaaaaaa/4143087-1');
       m.save(tmp.path);
       expect(File(p.join(tmp.path, '4143087', 'manifest.json')).existsSync(),
           isTrue);
@@ -36,6 +40,8 @@ void main() {
       expect(loaded.pages[1]!.sha1, 'a' * 40);
       expect(loaded.pages[1]!.file, '001.webp');
       expect(loaded.pages[1]!.fshash, 'b' * 40);
+      expect(
+          loaded.pages[1]!.url, 'https://e-hentai.org/s/aaaaaaaaaa/4143087-1');
     });
 
     test('损坏的清单不致命', () {
@@ -60,6 +66,15 @@ void main() {
       expect(isManifestEntryCompatible(original, 'original'), isTrue);
       expect(isManifestEntryCompatible(legacy, 'resample'), isTrue,
           reason: '旧清单没有尺寸字段，维持向后兼容');
+    });
+
+    test('token 变化会使旧清单失效', () {
+      final m = GalleryManifest(gid: 4143087, token: 'oldtoken');
+      m.pages[1] = ManifestPage(page: 1, sha1: 'a' * 40);
+      m.save(tmp.path);
+      final loaded = GalleryManifest.load(tmp.path, 4143087, token: 'newtoken');
+      expect(loaded.token, 'newtoken');
+      expect(loaded.pages, isEmpty);
     });
   });
 }

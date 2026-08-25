@@ -176,8 +176,8 @@ class IsolatePool {
     _workers++;
     _spawnFailures++;
     final wid = _nextWorkerId++;
-    Isolate.spawn<List<Object?>>(_workerMain,
-            [_readyPort.sendPort, _replyPort.sendPort, wid],
+    Isolate.spawn<List<Object?>>(
+            _workerMain, [_readyPort.sendPort, _replyPort.sendPort, wid],
             errorsAreFatal: false)
         .then((iso) {
       if (_disposed) {

@@ -13,8 +13,7 @@ Future<T> retry<T>(
     try {
       return await fn();
     } catch (e) {
-      final canRetry =
-          attempt < maxAttempts && (retryIf?.call(e) ?? true);
+      final canRetry = attempt < maxAttempts && (retryIf?.call(e) ?? true);
       if (!canRetry) rethrow;
       onRetry?.call(e, attempt);
       final backoff = delay?.call(attempt) ??

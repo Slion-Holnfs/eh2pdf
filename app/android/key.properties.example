@@ -1,0 +1,6 @@
+# Copy this file to app/android/key.properties and fill in real values.
+# key.properties is ignored by git; never commit passwords or keystores.
+storePassword=change-me
+keyPassword=change-me
+keyAlias=upload
+storeFile=/absolute/path/to/upload-keystore.jks

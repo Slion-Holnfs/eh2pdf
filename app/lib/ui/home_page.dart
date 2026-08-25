@@ -96,10 +96,12 @@ class _HomePageState extends State<HomePage> {
     switch (action) {
       case 'pause_all':
         final active = state.tasks
-            .where((t) =>
-                t.state == TaskState.queued ||
-                t.state == TaskState.running ||
-                t.state == TaskState.awaitingConfirm)
+            .where(
+              (t) =>
+                  t.state == TaskState.queued ||
+                  t.state == TaskState.running ||
+                  t.state == TaskState.awaitingConfirm,
+            )
             .length;
         if (active == 0) {
           _snack('没有进行中的任务');
@@ -108,8 +110,9 @@ class _HomePageState extends State<HomePage> {
         // 暂停为非破坏性操作,不弹确认(与 JHenTai 下载页一致)
         state.pauseAll();
       case 'resume_all':
-        final paused =
-            state.tasks.where((t) => t.state == TaskState.paused).length;
+        final paused = state.tasks
+            .where((t) => t.state == TaskState.paused)
+            .length;
         if (paused == 0) {
           _snack('没有已暂停的任务');
           return;
@@ -117,19 +120,23 @@ class _HomePageState extends State<HomePage> {
         state.resumeAll();
       case 'clear_finished':
         final finished = state.tasks
-            .where((t) =>
-                t.state == TaskState.done ||
-                t.state == TaskState.failed ||
-                t.state == TaskState.cancelled)
+            .where(
+              (t) =>
+                  t.state == TaskState.done ||
+                  t.state == TaskState.failed ||
+                  t.state == TaskState.cancelled,
+            )
             .length;
         if (finished == 0) {
           _snack('没有已完成/失败的任务');
           return;
         }
-        final ok = await showEhConfirm(context,
-            title: '清空终态任务',
-            content: '移除 $finished 个已完成/失败的任务?',
-            okText: '清空');
+        final ok = await showEhConfirm(
+          context,
+          title: '清空终态任务',
+          content: '移除 $finished 个已完成/失败的任务?',
+          okText: '清空',
+        );
         if (ok) state.clearFinished();
       case 'clear_all':
         if (state.tasks.isEmpty) {
@@ -137,13 +144,15 @@ class _HomePageState extends State<HomePage> {
           return;
         }
         final active = state.activeCount;
-        final ok = await showEhConfirm(context,
-            title: '清空全部队列',
-            content: active > 0
-                ? '将取消并移除全部任务(运行中的任务在阶段边界停止),确定?'
-                : '移除全部 ${state.tasks.length} 个任务?',
-            okText: '清空',
-            danger: true);
+        final ok = await showEhConfirm(
+          context,
+          title: '清空全部队列',
+          content: active > 0
+              ? '将取消并移除全部任务(运行中的任务在阶段边界停止),确定?'
+              : '移除全部 ${state.tasks.length} 个任务?',
+          okText: '清空',
+          danger: true,
+        );
         if (ok) state.clearAll();
     }
   }
@@ -181,15 +190,19 @@ class _HomePageState extends State<HomePage> {
     bool ok = true;
     bool deleteFiles = false;
     if (op == 'cancel') {
-      ok = await showEhConfirm(context,
-          title: '批量取消',
-          content: '取消选中的 $n 个任务?',
-          okText: '取消',
-          danger: true);
+      ok = await showEhConfirm(
+        context,
+        title: '批量取消',
+        content: '取消选中的 $n 个任务?',
+        okText: '取消',
+        danger: true,
+      );
     } else if (op == 'delete') {
-      final r = await showEhDeleteConfirm(context,
-          title: '批量删除',
-          content: '删除选中的 $n 个任务(运行中的会先取消)?');
+      final r = await showEhDeleteConfirm(
+        context,
+        title: '批量删除',
+        content: '删除选中的 $n 个任务(运行中的会先取消)?',
+      );
       if (r == null) {
         ok = false;
       } else {
@@ -234,19 +247,22 @@ class _HomePageState extends State<HomePage> {
             tooltip: '账号',
             icon: const Icon(Icons.person_outline),
             onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const AccountsPage())),
+              MaterialPageRoute<void>(builder: (_) => const AccountsPage()),
+            ),
           ),
           IconButton(
             tooltip: '归档密钥',
             icon: const Icon(Icons.key_outlined),
-            onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const KeysPage())),
+            onPressed: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => const KeysPage())),
           ),
           IconButton(
             tooltip: '设置',
             icon: const Icon(Icons.settings_outlined),
             onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const SettingsPage())),
+              MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
+            ),
           ),
           PopupMenuButton<String>(
             tooltip: '队列管理',
@@ -325,22 +341,28 @@ class _HomePageState extends State<HomePage> {
           ? null
           : SafeArea(
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
                 color: Theme.of(context).colorScheme.surfaceContainerHighest,
                 child: Row(
                   children: [
                     TextButton.icon(
                       onPressed: _selectAll,
                       icon: const Icon(Icons.select_all),
-                      label: Text(_selected.length == state.tasks.length &&
-                              state.tasks.isNotEmpty
-                          ? '取消全选'
-                          : '全选'),
+                      label: Text(
+                        _selected.length == state.tasks.length &&
+                                state.tasks.isNotEmpty
+                            ? '取消全选'
+                            : '全选',
+                      ),
                     ),
                     const Spacer(),
-                    Text('已选 ${_selected.length} 个',
-                        style: Theme.of(context).textTheme.bodyMedium),
+                    Text(
+                      '已选 ${_selected.length} 个',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
                     const SizedBox(width: 8),
                     IconButton(
                       tooltip: '批量暂停',
@@ -397,8 +419,7 @@ class _HomePageState extends State<HomePage> {
                 items: const [
                   DropdownMenuItem(value: 'direct', child: Text('模式: 直下')),
                   DropdownMenuItem(value: 'auto', child: Text('模式: 自动')),
-                  DropdownMenuItem(
-                      value: 'archive', child: Text('模式: 归档')),
+                  DropdownMenuItem(value: 'archive', child: Text('模式: 归档')),
                 ],
                 onChanged: (v) => setState(() => _mode = v ?? 'direct'),
               ),
@@ -406,7 +427,9 @@ class _HomePageState extends State<HomePage> {
                 value: _imageSize,
                 items: const [
                   DropdownMenuItem(
-                      value: 'resample', child: Text('尺寸: 重采样(默认)')),
+                    value: 'resample',
+                    child: Text('尺寸: 重采样(默认)'),
+                  ),
                   DropdownMenuItem(value: 'original', child: Text('尺寸: 原图')),
                 ],
                 onChanged: (v) => setState(() => _imageSize = v ?? 'resample'),
@@ -417,7 +440,9 @@ class _HomePageState extends State<HomePage> {
                   DropdownMenuItem(value: 'auto', child: Text('来源: 自动')),
                   DropdownMenuItem(value: 'aah', child: Text('来源: AAH')),
                   DropdownMenuItem(
-                      value: 'official', child: Text('来源: 官方(耗GP)')),
+                    value: 'official',
+                    child: Text('来源: 官方(耗GP)'),
+                  ),
                 ],
                 onChanged: (v) => setState(() => _source = v ?? 'auto'),
               ),
@@ -461,27 +486,28 @@ class _TaskCard extends StatelessWidget {
   final ValueChanged<bool?> onSelectChanged;
 
   IconData get _icon => switch (task.state) {
-        TaskState.queued => Icons.hourglass_empty,
-        TaskState.running => Icons.downloading,
-        TaskState.awaitingConfirm => Icons.rate_review_outlined,
-        TaskState.paused => Icons.pause_circle_outline,
-        TaskState.done => Icons.check_circle_outline,
-        TaskState.failed => Icons.error_outline,
-        TaskState.cancelled => Icons.block,
-      };
+    TaskState.queued => Icons.hourglass_empty,
+    TaskState.running => Icons.downloading,
+    TaskState.awaitingConfirm => Icons.rate_review_outlined,
+    TaskState.paused => Icons.pause_circle_outline,
+    TaskState.done => Icons.check_circle_outline,
+    TaskState.failed => Icons.error_outline,
+    TaskState.cancelled => Icons.block,
+  };
 
   Color get _color => switch (task.state) {
-        TaskState.done => Colors.green,
-        TaskState.failed => Colors.red,
-        TaskState.cancelled => Colors.grey,
-        TaskState.paused => Colors.orange,
-        _ => ThemeData().colorScheme.primary,
-      };
+    TaskState.done => Colors.green,
+    TaskState.failed => Colors.red,
+    TaskState.cancelled => Colors.grey,
+    TaskState.paused => Colors.orange,
+    _ => ThemeData().colorScheme.primary,
+  };
 
   @override
   Widget build(BuildContext context) {
     final title = task.meta?.title ?? task.url;
-    final subtitle = task.error ??
+    final subtitle =
+        task.error ??
         [
           if (task.stage.isNotEmpty && task.stage != 'queued')
             '${task.stage} · ',
@@ -535,8 +561,7 @@ class _TaskCard extends StatelessWidget {
                 ),
               ),
             ],
-            if (task.state == TaskState.done &&
-                task.outputPath != null) ...[
+            if (task.state == TaskState.done && task.outputPath != null) ...[
               const SizedBox(height: 4),
               Padding(
                 padding: const EdgeInsets.only(left: 12),
@@ -570,13 +595,15 @@ class _TaskCard extends StatelessWidget {
       tooltip: '取消',
       icon: const Icon(Icons.close),
       onPressed: () async {
-        final ok = await showEhConfirm(context,
-            title: '取消任务',
-            content: task.state == TaskState.running
-                ? '任务正在下载,取消将在当前页面完成后生效(已下载 .part 保留)。'
-                : '取消该任务?',
-            okText: '取消',
-            danger: true);
+        final ok = await showEhConfirm(
+          context,
+          title: '取消任务',
+          content: task.state == TaskState.running
+              ? '任务正在下载,取消将在当前页面完成后生效(已下载 .part 保留)。'
+              : '取消该任务?',
+          okText: '取消',
+          danger: true,
+        );
         if (ok) AppState.instance.cancel(task.id);
       },
     );
@@ -584,11 +611,13 @@ class _TaskCard extends StatelessWidget {
       tooltip: '删除任务',
       icon: const Icon(Icons.delete_outline),
       onPressed: () async {
-        final r = await showEhDeleteConfirm(context,
-            title: '删除任务',
-            content: task.state == TaskState.running
-                ? '任务正在下载,删除将同时取消(在阶段边界生效)。'
-                : '从队列中删除该任务?');
+        final r = await showEhDeleteConfirm(
+          context,
+          title: '删除任务',
+          content: task.state == TaskState.running
+              ? '任务正在下载,删除将同时取消(在阶段边界生效)。'
+              : '从队列中删除该任务?',
+        );
         if (r != null) {
           AppState.instance.removeTask(task.id, deleteFiles: r.deleteFiles);
         }
@@ -601,42 +630,44 @@ class _TaskCard extends StatelessWidget {
         final files = <XFile>[XFile(task.outputPath!)];
         if (task.cbzPath != null) files.add(XFile(task.cbzPath!));
         try {
-          await SharePlus.instance.share(ShareParams(
-            files: files,
-            subject: task.meta?.title,
-            sharePositionOrigin: null,
-          ));
+          await SharePlus.instance.share(
+            ShareParams(
+              files: files,
+              subject: task.meta?.title,
+              sharePositionOrigin: null,
+            ),
+          );
         } catch (_) {}
       },
     );
     return switch (task.state) {
       TaskState.awaitingConfirm => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextButton(
-              onPressed: () => showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                builder: (_) => PreviewSheet(task: task),
-              ),
-              child: const Text('预览'),
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextButton(
+            onPressed: () => showModalBottomSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              builder: (_) => PreviewSheet(task: task),
             ),
-            cancel,
-            delete,
-          ],
-        ),
+            child: const Text('预览'),
+          ),
+          cancel,
+          delete,
+        ],
+      ),
       TaskState.running || TaskState.queued => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [pause, cancel, delete],
-        ),
+        mainAxisSize: MainAxisSize.min,
+        children: [pause, cancel, delete],
+      ),
       TaskState.paused => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [resume, cancel, delete],
-        ),
+        mainAxisSize: MainAxisSize.min,
+        children: [resume, cancel, delete],
+      ),
       TaskState.done when task.outputPath != null && Platform.isAndroid => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [share, delete],
-        ),
+        mainAxisSize: MainAxisSize.min,
+        children: [share, delete],
+      ),
       TaskState.done || TaskState.failed || TaskState.cancelled => delete,
     };
   }

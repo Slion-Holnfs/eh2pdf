@@ -21,14 +21,38 @@ String escapeXml(String s) => s
 /// 常用 EH 语言标签 → ISO 639-1。
 String? _languageIso(Iterable<String> tags) {
   const map = {
-    'chinese': 'zh', 'english': 'en', 'japanese': 'ja', 'korean': 'ko',
-    'french': 'fr', 'german': 'de', 'spanish': 'es', 'italian': 'it',
-    'russian': 'ru', 'portuguese': 'pt', 'polish': 'pl', 'dutch': 'nl',
-    'danish': 'da', 'finnish': 'fi', 'norwegian': 'no', 'swedish': 'sv',
-    'turkish': 'tr', 'indonesian': 'id', 'arabic': 'ar', 'czech': 'cs',
-    'greek': 'el', 'hebrew': 'he', 'romanian': 'ro', 'ukrainian': 'uk',
-    'thai': 'th', 'vietnamese': 'vi', 'hungarian': 'hu', 'malay': 'ms',
-    'hindi': 'hi', 'bengali': 'bn', 'urdu': 'ur', 'persian': 'fa',
+    'chinese': 'zh',
+    'english': 'en',
+    'japanese': 'ja',
+    'korean': 'ko',
+    'french': 'fr',
+    'german': 'de',
+    'spanish': 'es',
+    'italian': 'it',
+    'russian': 'ru',
+    'portuguese': 'pt',
+    'polish': 'pl',
+    'dutch': 'nl',
+    'danish': 'da',
+    'finnish': 'fi',
+    'norwegian': 'no',
+    'swedish': 'sv',
+    'turkish': 'tr',
+    'indonesian': 'id',
+    'arabic': 'ar',
+    'czech': 'cs',
+    'greek': 'el',
+    'hebrew': 'he',
+    'romanian': 'ro',
+    'ukrainian': 'uk',
+    'thai': 'th',
+    'vietnamese': 'vi',
+    'hungarian': 'hu',
+    'malay': 'ms',
+    'hindi': 'hi',
+    'bengali': 'bn',
+    'urdu': 'ur',
+    'persian': 'fa',
   };
   for (final t in tags) {
     if (t.startsWith('language:')) {
@@ -112,8 +136,8 @@ class CbzExporter {
     final archive = ar.Archive();
 
     if (meta != null) {
-      final xml = utf8.encode(
-          buildComicInfoXml(meta: meta, pageCount: imagePaths.length));
+      final xml = utf8
+          .encode(buildComicInfoXml(meta: meta, pageCount: imagePaths.length));
       final f = ar.ArchiveFile('ComicInfo.xml', xml.length, xml);
       f.compression = ar.CompressionType.none;
       archive.addFile(f);

@@ -52,31 +52,27 @@ class MyTags {
       };
 
   /// 标签是否处于关注(watched)状态。
-  bool isWatched(String ns, String key) =>
-      byTag['$ns:$key']?.watched ?? false;
+  bool isWatched(String ns, String key) => byTag['$ns:$key']?.watched ?? false;
 
   /// 解析 mytags.php HTML(选择器与 JHenTai
   /// myTagsPage2TagSetNamesAndTagSetsAndApikey 一致)。
   static MyTags parse(String html) {
     final doc = html_parser.parse(html);
     final enabled = doc.querySelector('#tagset_enable[checked]') != null;
-    final defaultColor =
-        doc.querySelector('#tagcolor')?.attributes['value'];
+    final defaultColor = doc.querySelector('#tagcolor')?.attributes['value'];
     final tags = <WatchedTag>[];
     for (final div in doc.querySelectorAll('#usertags_outer > div')) {
       final id = div.attributes['id'] ?? '';
       if (id == 'usertag_0') continue;
       final tagId = id.startsWith('usertag_') ? id.substring(8) : id;
-      final title = div
-              .querySelector('#tagpreview_$tagId')
-              ?.attributes['title'] ??
-          '';
+      final title =
+          div.querySelector('#tagpreview_$tagId')?.attributes['title'] ?? '';
       if (title.isEmpty) continue;
       final idx = title.indexOf(':');
       final ns = idx < 0 ? 'temp' : title.substring(0, idx);
       final key = idx < 0 ? title : title.substring(idx + 1);
-      final color = _cleanHex(
-          div.querySelector('#tagcolor_$tagId')?.attributes['value']);
+      final color =
+          _cleanHex(div.querySelector('#tagcolor_$tagId')?.attributes['value']);
       tags.add(WatchedTag(
         ns: ns,
         key: key,

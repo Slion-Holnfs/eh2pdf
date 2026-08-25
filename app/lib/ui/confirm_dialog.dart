@@ -81,8 +81,7 @@ Future<({bool deleteFiles})?> showEhDeleteConfirm(
               backgroundColor: Theme.of(ctx).colorScheme.error,
               foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
-            onPressed: () =>
-                Navigator.of(ctx).pop((deleteFiles: deleteFiles)),
+            onPressed: () => Navigator.of(ctx).pop((deleteFiles: deleteFiles)),
             child: Text(okText),
           ),
         ],

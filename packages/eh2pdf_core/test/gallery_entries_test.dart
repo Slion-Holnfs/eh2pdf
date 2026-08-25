@@ -64,12 +64,10 @@ void main() {
 </tr></table>
 </body></html>
 ''';
-    final entries =
-        client.parseGalleryEntries(fixture, EhSite.ehentai);
+    final entries = client.parseGalleryEntries(fixture, EhSite.ehentai);
     final e = entries.single;
     expect(e.gid, 444444);
-    expect(e.tags,
-        ['language:english', 'artist:someone', 'male:yaoi']);
+    expect(e.tags, ['language:english', 'artist:someone', 'male:yaoi']);
     expect(e.tagStyles['artist:someone']?.color, '#ffffff');
     expect(e.tagStyles['artist:someone']?.background, '#2b0a4a');
     // 无内联样式的普通标签不进 tagStyles
@@ -88,8 +86,7 @@ void main() {
             color: '#ffffff', background: '#2b0a4a', vote: 'up'),
       },
     );
-    final r = GalleryEntry.fromJson(
-        e.toJson().cast<String, dynamic>());
+    final r = GalleryEntry.fromJson(e.toJson().cast<String, dynamic>());
     expect(r.tags, ['artist:someone']);
     expect(r.tagStyles['artist:someone']?.background, '#2b0a4a');
     expect(r.tagStyles['artist:someone']?.vote, 'up');

@@ -1,7 +1,6 @@
 /// AAH 多密钥池:余额快照(TTL)+ 失败冷却 + 轮询,自动按密钥使用情况切换。
 library;
 
-
 import 'dart:math' as math;
 
 import '../models.dart';
@@ -88,8 +87,7 @@ class AahKeyPool {
       return !inCooldown && !drained && !st.inUse;
     }).toList();
     if (candidates.isEmpty) {
-      throw PoolExhaustedException(
-          '所有 AAH 密钥均不可用(余额耗尽、冷却中或正在被其他任务使用)');
+      throw PoolExhaustedException('所有 AAH 密钥均不可用(余额耗尽、冷却中或正在被其他任务使用)');
     }
 
     final pick = candidates[_cursor % candidates.length];

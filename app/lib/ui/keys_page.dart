@@ -27,8 +27,11 @@ class _KeysPageState extends State<KeysPage> {
 
   Future<void> _save(List<AahKey> keys) async {
     final cfg = Config.load();
-    await Config(accounts: cfg.accounts, aahKeys: keys, settings: cfg.settings)
-        .save();
+    await Config(
+      accounts: cfg.accounts,
+      aahKeys: keys,
+      settings: cfg.settings,
+    ).save();
     CoordinatorHost.instance.reloadConfig();
     _load();
   }
@@ -59,9 +62,9 @@ class _KeysPageState extends State<KeysPage> {
                     labelText: 'API Key',
                     hintText: 'sk-...',
                     suffixIcon: IconButton(
-                      icon: Icon(showKey
-                          ? Icons.visibility_off
-                          : Icons.visibility),
+                      icon: Icon(
+                        showKey ? Icons.visibility_off : Icons.visibility,
+                      ),
                       tooltip: showKey ? '隐藏密钥' : '显示密钥',
                       onPressed: () => setSt(() => showKey = !showKey),
                     ),
@@ -131,7 +134,10 @@ class _KeysPageState extends State<KeysPage> {
             tooltip: '刷新全部余额',
             icon: _refreshing
                 ? const SizedBox(
-                    width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
                 : const Icon(Icons.refresh),
             onPressed: _keys.isEmpty ? null : _refreshAll,
           ),
@@ -144,7 +150,9 @@ class _KeysPageState extends State<KeysPage> {
       body: _keys.isEmpty
           ? const Center(
               child: Text(
-                '尚未配置密钥\n在 archive-at-home.org 用 Telegram 登录获取 sk- 开头的 API Key\n多密钥会自动轮换(余额快照 + 429 冷却)'))
+                '尚未配置密钥\n在 archive-at-home.org 用 Telegram 登录获取 sk- 开头的 API Key\n多密钥会自动轮换(余额快照 + 429 冷却)',
+              ),
+            )
           : ListView.builder(
               itemCount: _keys.length,
               itemBuilder: (_, i) {
@@ -155,13 +163,15 @@ class _KeysPageState extends State<KeysPage> {
                 return ListTile(
                   leading: const Icon(Icons.key_outlined),
                   title: Text(k.label),
-                  subtitle: Text([
-                    masked,
-                    if (k.balance != null) '余额 ${k.balance}',
-                    if (k.cooldownUntil != null &&
-                        k.cooldownUntil!.isAfter(DateTime.now()))
-                      '冷却至 ${k.cooldownUntil!.toLocal().toString().substring(0, 19)}',
-                  ].join(' · ')),
+                  subtitle: Text(
+                    [
+                      masked,
+                      if (k.balance != null) '余额 ${k.balance}',
+                      if (k.cooldownUntil != null &&
+                          k.cooldownUntil!.isAfter(DateTime.now()))
+                        '冷却至 ${k.cooldownUntil!.toLocal().toString().substring(0, 19)}',
+                    ].join(' · '),
+                  ),
                   trailing: IconButton(
                     tooltip: '删除',
                     icon: const Icon(Icons.delete_outline),

@@ -48,6 +48,19 @@ void main() {
       expect(r.tagDbAutoUpdateHours, 24);
       expect(r.enablePreview, isTrue);
     });
+
+    test('重试次数、超时和延迟配置会被限制/规范化', () {
+      final r = AppSettings.fromJson(const {
+        'retry': 99,
+        'timeout_seconds': 9999,
+        'direct': {
+          'delay_jitter_s': [-1, 4, 2],
+        },
+      });
+      expect(r.retryAttempts, 10);
+      expect(r.timeoutSeconds, 600);
+      expect(r.normalizedDelayJitter, [2, 4]);
+    });
   });
 
   group('GalleryMeta.withDisplayTitle', () {

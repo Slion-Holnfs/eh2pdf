@@ -586,6 +586,7 @@ class Coordinator {
       limiter: limiter,
       connectTimeout: timeout,
       receiveTimeout: timeout,
+      retryAttempts: config.settings.retryAttempts,
       domainFronting: config.settings.domainFronting,
     );
   }
@@ -606,8 +607,7 @@ class Coordinator {
           next = t;
           break;
         }
-        final cands =
-            _accountCandidates(parsed.site, t.options.accountName);
+        final cands = _accountCandidates(parsed.site, t.options.accountName);
         if (cands.isEmpty) {
           next = t; // 无可用账号 → 启动并快速失败给出明确错误
           break;
@@ -689,17 +689,25 @@ class Coordinator {
         limiter: limiter,
         connectTimeout: timeout,
         receiveTimeout: timeout,
+        retryAttempts: config.settings.retryAttempts,
         domainFronting: config.settings.domainFronting,
       );
       final direct = DirectDownloader(
-          client: client,
-          concurrency: config.settings.directConcurrency.clamp(1, 16));
+        client: client,
+        concurrency: config.settings.directConcurrency.clamp(1, 16),
+        retries: config.settings.retryAttempts,
+        pageDelayMinMs:
+            (config.settings.normalizedDelayJitter.first * 1000).round(),
+        pageDelayMaxMs:
+            (config.settings.normalizedDelayJitter.last * 1000).round(),
+      );
       final manager = DownloadManager(
         client: client,
         direct: direct,
         session: session,
         limiter: limiter,
         pool: _aahPool(),
+        networkTimeout: timeout,
       );
 
       // 1. 元数据
@@ -906,6 +914,15 @@ class Coordinator {
       await Directory(outDir).create(recursive: true);
       final outFile = p.join(outDir, '${meta.gid}.pdf');
       final cbzFile = t.options.cbz ? p.join(outDir, '${meta.gid}.cbz') : null;
+      final conflicting = _tasks.where((other) =>
+          !identical(other, t) &&
+          _isActive(other) &&
+          (other.meta?.gid ?? other.parsed?.gid) == meta.gid &&
+          (other.options.outputDir ?? config.downloadDir) == outDir &&
+          other.parsed?.site != t.parsed?.site);
+      if (conflicting.isNotEmpty) {
+        throw StateError('相同 gid 的不同站点任务会写入同一输出文件,已拒绝并发封装: ${meta.gid}');
+      }
       await PdfBuilder.buildInWorker(
         packPool: _packPool,
         options: PdfBuildOptions(
@@ -1040,9 +1057,7 @@ class Coordinator {
   bool _outputUsedByActivePeer(ConvertTask task, String outputPath) {
     final target = p.normalize(outputPath);
     return _tasks.any((other) {
-      if (identical(other, task) ||
-          !_isActive(other) ||
-          !_sameGallery(other, task.parsed)) {
+      if (identical(other, task) || !_isActive(other)) {
         return false;
       }
       final gid = other.meta?.gid ?? other.parsed?.gid;
@@ -1144,7 +1159,7 @@ class Coordinator {
       final hasActivePeer = _tasks.any((other) =>
           !identical(other, t) &&
           _isActive(other) &&
-          _sameGallery(other, t.parsed));
+          (other.meta?.gid ?? other.parsed?.gid) == gid);
       if (gid != null && !hasActivePeer) {
         final dir = Directory(p.join(config.cacheRootDir, '$gid'));
         if (await dir.exists()) await dir.delete(recursive: true);

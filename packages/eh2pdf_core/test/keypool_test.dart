@@ -47,8 +47,7 @@ void main() {
     pool.reportFailure(k1, auth: true); // 释放 + 长冷却
     final k2 = await pool.acquire(); // k2 被租用
     // k2 未释放 + k1 冷却中 → 无可租密钥(而非并发取到同一把)
-    await expectLater(pool.acquire(),
-        throwsA(isA<PoolExhaustedException>()));
+    await expectLater(pool.acquire(), throwsA(isA<PoolExhaustedException>()));
     pool.release(k2);
     // 释放后可继续租用 k2
     final k3 = await pool.acquire();

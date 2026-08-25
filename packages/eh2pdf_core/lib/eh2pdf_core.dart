@@ -10,6 +10,7 @@ export 'client/limiter.dart';
 export 'client/retry.dart';
 export 'client/fronting.dart';
 export 'client/session.dart';
+export 'client/url_policy.dart';
 export 'client/eh.dart';
 export 'client/cover.dart';
 export 'client/mytags.dart';

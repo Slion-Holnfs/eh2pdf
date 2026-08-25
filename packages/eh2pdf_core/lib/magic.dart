@@ -13,8 +13,14 @@ bool isImageMagic(Uint8List b) =>
     (b.length >= 4 && b[0] == 0x89 && b[1] == 0x50) || // png
     (b.length >= 4 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) || // gif
     (b.length >= 12 &&
-        b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 && // webp
-        b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50) ||
+        b[0] == 0x52 &&
+        b[1] == 0x49 &&
+        b[2] == 0x46 &&
+        b[3] == 0x46 && // webp
+        b[8] == 0x57 &&
+        b[9] == 0x45 &&
+        b[10] == 0x42 &&
+        b[11] == 0x50) ||
     _isAvif(b) ||
     _isBmp(b) ||
     _isTiff(b);
@@ -30,8 +36,8 @@ bool _isAvif(Uint8List b) {
   if (!(b[4] == 0x66 && b[5] == 0x74 && b[6] == 0x79 && b[7] == 0x70)) {
     return false; // ftyp
   }
-  final brand = String.fromCharCodes(
-      b.sublist(8, b.length < 12 ? b.length : 12));
+  final brand =
+      String.fromCharCodes(b.sublist(8, b.length < 12 ? b.length : 12));
   return brand.startsWith('avif') ||
       brand.startsWith('avis') ||
       brand.startsWith('heic') ||
@@ -51,10 +57,17 @@ bool _isTiff(Uint8List b) =>
 String detectImageExt(Uint8List b) {
   if (_isJpeg(b)) return 'jpg';
   if (b.length >= 4 && b[0] == 0x89 && b[1] == 0x50) return 'png';
-  if (b.length >= 4 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) return 'gif';
+  if (b.length >= 4 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46)
+    return 'gif';
   if (b.length >= 12 &&
-      b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 &&
-      b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50) {
+      b[0] == 0x52 &&
+      b[1] == 0x49 &&
+      b[2] == 0x46 &&
+      b[3] == 0x46 &&
+      b[8] == 0x57 &&
+      b[9] == 0x45 &&
+      b[10] == 0x42 &&
+      b[11] == 0x50) {
     return 'webp';
   }
   if (_isAvif(b)) return 'avif';

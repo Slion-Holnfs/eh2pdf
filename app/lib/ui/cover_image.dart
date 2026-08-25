@@ -11,7 +11,7 @@ import 'package:flutter/material.dart';
 
 /// 根据账号名/全局设置组装封面抓取参数(Cookie/代理/UA/前置)。
 ({String? cookie, String? proxy, String? userAgent, bool fronting})
-    ehCoverParams(String? accountName) {
+ehCoverParams(String? accountName) {
   final cfg = Config.load();
   Account? acc;
   if (accountName != null) acc = cfg.findAccount(accountName);
@@ -102,8 +102,13 @@ class _EhCoverImageState extends State<EhCoverImage> {
     if (bytes != null) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(4),
-        child: Image.memory(bytes,
-            width: w, height: h, fit: widget.fit, gaplessPlayback: true),
+        child: Image.memory(
+          bytes,
+          width: w,
+          height: h,
+          fit: widget.fit,
+          gaplessPlayback: true,
+        ),
       );
     }
     return Container(

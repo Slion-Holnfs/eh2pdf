@@ -16,7 +16,8 @@ Uint8List _zip(Map<String, Uint8List> files) {
 }
 
 final _jpg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0]);
-final _png = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+final _png =
+    Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 final _webp = Uint8List.fromList(
     [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x00]);
 
@@ -37,8 +38,7 @@ void main() {
     final zip = _zip({'01_a.jpg': Uint8List.fromList(List.filled(64, 1))});
     final dir = await Directory.systemTemp.createTemp('unpack_test');
     expect(
-      () => Unpacker(maxTotalBytes: 32)
-          .unpackToCache(zip, 999, dir.path),
+      () => Unpacker(maxTotalBytes: 32).unpackToCache(zip, 999, dir.path),
       throwsStateError,
     );
     await dir.delete(recursive: true);
@@ -56,7 +56,9 @@ void main() {
         throwsA(isA<StateError>()),
       );
     } finally {
-      try { dir.deleteSync(recursive: true); } catch (_) {}
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
     }
   });
 }

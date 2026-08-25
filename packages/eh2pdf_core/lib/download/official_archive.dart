@@ -8,6 +8,7 @@ import 'package:dio/dio.dart';
 
 import '../client/limiter.dart';
 import '../client/session.dart';
+import '../client/url_policy.dart';
 import '../models.dart';
 
 class OfficialArchiveException implements Exception {
@@ -18,13 +19,22 @@ class OfficialArchiveException implements Exception {
 }
 
 class OfficialArchiver {
-  OfficialArchiver({Dio? dio}) : _dio = dio ?? Dio();
+  OfficialArchiver({
+    Dio? dio,
+    Duration connectTimeout = const Duration(seconds: 10),
+    Duration receiveTimeout = const Duration(minutes: 2),
+  }) : _dio = dio ??
+            Dio(BaseOptions(
+              connectTimeout: connectTimeout,
+              receiveTimeout: receiveTimeout,
+            ));
 
   final Dio _dio;
+  static const int maxArchiveBytes = 2 << 30;
 
   Options _opts(Map<String, String> headers) => Options(
         headers: headers,
-        responseType: ResponseType.bytes,
+        responseType: ResponseType.stream,
         followRedirects: false,
         validateStatus: (s) => s != null && s < 400,
       );
@@ -43,6 +53,10 @@ class OfficialArchiver {
   }) async {
     await limiter.acquire();
     final url = 'https://${site.host}/archiver.php?gid=$gid&token=$token';
+    final initial = Uri.parse(url);
+    if (!isAllowedEhSiteUri(initial)) {
+      throw OfficialArchiveException('官方归档地址不在 EH/EX HTTPS 白名单内');
+    }
     final resp = await _dio.post(
       url,
       data: FormData.fromMap({
@@ -54,32 +68,68 @@ class OfficialArchiver {
       options: _opts(session.headers()),
     );
 
-    var bytes = resp.data;
+    var bytes = await _readOrEmpty(resp.data);
     // 归档就绪后可能 3xx 跳转到真实下载地址
     var hops = 0;
     var current = resp;
+    var currentUri = initial;
     while ((current.statusCode ?? 0) >= 300 &&
         (current.statusCode ?? 0) < 400 &&
         hops < 5) {
       final loc = current.headers.value('location');
       if (loc == null || loc.isEmpty) break;
+      final next = currentUri.resolve(loc);
+      if (!isSecureHttpsUri(next)) {
+        throw OfficialArchiveException('官方归档重定向到了非 HTTPS 地址: $next');
+      }
       await limiter.acquire();
       final r2 = await _dio.get(
-        Uri.parse(url).resolve(loc).toString(),
-        options: _opts(session.headers()),
+        next.toString(),
+        options: _opts(_headersFor(session, next)),
       );
       // 必须把循环条件与 location 更新为跳转后的响应,
       // 否则单跳链会重复下载同一 zip、多跳链永远拿不到文件
       current = r2;
-      bytes = r2.data;
+      bytes = await _readOrEmpty(r2.data);
+      currentUri = next;
       hops++;
     }
 
-    if (bytes is Uint8List && bytes.length > 2 && bytes[0] == 0x50 && bytes[1] == 0x4B) {
+    if (bytes is Uint8List &&
+        bytes.length > 2 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B) {
       return bytes; // PK.. zip
     }
     final text = _extractErrorText(bytes);
     throw OfficialArchiveException(text.isEmpty ? '官方归档失败(未知原因)' : text);
+  }
+
+  Map<String, String> _headersFor(EhSession session, Uri uri) {
+    final headers = session.headers();
+    if (!isEhSiteHost(uri.host)) headers.remove('Cookie');
+    return headers;
+  }
+
+  Future<Uint8List> _readOrEmpty(ResponseBody body) async {
+    if (body.contentLength > maxArchiveBytes) {
+      await _drain(body);
+      throw OfficialArchiveException('官方归档超过安全大小上限');
+    }
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final chunk in body.stream) {
+      total += chunk.length;
+      if (total > maxArchiveBytes) {
+        throw OfficialArchiveException('官方归档超过安全大小上限');
+      }
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  Future<void> _drain(ResponseBody body) async {
+    await for (final _ in body.stream) {}
   }
 
   String _extractErrorText(dynamic bytes) {

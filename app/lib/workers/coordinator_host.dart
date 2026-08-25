@@ -53,11 +53,7 @@ class CoordinatorHost {
   }
 
   void submit(String url, ConvertOptions options) {
-    _cmdPort?.send({
-      'cmd': 'submit',
-      'url': url,
-      'options': options.toJson(),
-    });
+    _cmdPort?.send({'cmd': 'submit', 'url': url, 'options': options.toJson()});
   }
 
   void cancel(String taskId) =>
@@ -77,10 +73,10 @@ class CoordinatorHost {
   void resumeAll() => _cmdPort?.send({'cmd': 'resume_all'});
 
   void remove(String taskId, {bool deleteFiles = false}) => _cmdPort?.send({
-        'cmd': 'remove',
-        'task_id': taskId,
-        'delete_files': deleteFiles,
-      });
+    'cmd': 'remove',
+    'task_id': taskId,
+    'delete_files': deleteFiles,
+  });
 
   void clearFinished() => _cmdPort?.send({'cmd': 'clear_finished'});
 

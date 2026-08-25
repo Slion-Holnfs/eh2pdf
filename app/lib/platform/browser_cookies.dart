@@ -41,7 +41,10 @@ class BrowserCookieSource {
   final String? igneous;
 
   EhCookie get ehCookie => EhCookie(
-      ipbMemberId: ipbMemberId, ipbPassHash: ipbPassHash, igneous: igneous);
+    ipbMemberId: ipbMemberId,
+    ipbPassHash: ipbPassHash,
+    igneous: igneous,
+  );
 
   String get display =>
       '$browser · $profile · ${site.host} · id:${ipbMemberId.substring(0, ipbMemberId.length.clamp(0, 2))}•••';
@@ -69,7 +72,8 @@ List<BrowserCookieSource> _scanBrowserCookiesSync() {
   final isLinux = Platform.isLinux;
   if (!isWin && !isLinux) return out;
 
-  final home = Platform.environment['HOME'] ??
+  final home =
+      Platform.environment['HOME'] ??
       Platform.environment['USERPROFILE'] ??
       '.';
   final configRoot = isLinux
@@ -77,25 +81,47 @@ List<BrowserCookieSource> _scanBrowserCookiesSync() {
       : Platform.environment['LOCALAPPDATA'] ?? '.';
   final firefoxRoot = isLinux
       ? [p.join(home, '.mozilla', 'firefox')]
-      : [p.join(Platform.environment['APPDATA'] ?? '.', 'Mozilla', 'Firefox', 'Profiles')];
+      : [
+          p.join(
+            Platform.environment['APPDATA'] ?? '.',
+            'Mozilla',
+            'Firefox',
+            'Profiles',
+          ),
+        ];
 
   final chromiumSpecs = isLinux
       ? <(String, List<String>)>[
           ('Google Chrome', [p.join(configRoot, 'google-chrome')]),
-          ('Chromium', [
-            p.join(configRoot, 'chromium'),
-            p.join(home, 'snap', 'chromium', 'common', 'chromium'),
-          ]),
+          (
+            'Chromium',
+            [
+              p.join(configRoot, 'chromium'),
+              p.join(home, 'snap', 'chromium', 'common', 'chromium'),
+            ],
+          ),
           ('Microsoft Edge', [p.join(configRoot, 'microsoft-edge')]),
           ('Brave', [p.join(configRoot, 'BraveSoftware', 'Brave-Browser')]),
           ('Vivaldi', [p.join(configRoot, 'vivaldi')]),
-          ('Opera', [p.join(configRoot, 'opera'), p.join(configRoot, 'opera-beta')]),
+          (
+            'Opera',
+            [p.join(configRoot, 'opera'), p.join(configRoot, 'opera-beta')],
+          ),
         ]
       : <(String, List<String>)>[
-          ('Google Chrome', [p.join(configRoot, 'Google', 'Chrome', 'User Data')]),
+          (
+            'Google Chrome',
+            [p.join(configRoot, 'Google', 'Chrome', 'User Data')],
+          ),
           ('Chromium', [p.join(configRoot, 'Chromium', 'User Data')]),
-          ('Microsoft Edge', [p.join(configRoot, 'Microsoft', 'Edge', 'User Data')]),
-          ('Brave', [p.join(configRoot, 'BraveSoftware', 'Brave-Browser', 'User Data')]),
+          (
+            'Microsoft Edge',
+            [p.join(configRoot, 'Microsoft', 'Edge', 'User Data')],
+          ),
+          (
+            'Brave',
+            [p.join(configRoot, 'BraveSoftware', 'Brave-Browser', 'User Data')],
+          ),
           ('Vivaldi', [p.join(configRoot, 'Vivaldi', 'User Data')]),
           ('Opera', [p.join(configRoot, 'Opera Software', 'Opera Stable')]),
         ];
@@ -109,14 +135,20 @@ List<BrowserCookieSource> _scanBrowserCookiesSync() {
       final profiles = rootDir
           .listSync()
           .whereType<Directory>()
-          .where((d) =>
-              p.basename(d.path) == 'Default' ||
-              RegExp(r'^Profile \d+$').hasMatch(p.basename(d.path)))
+          .where(
+            (d) =>
+                p.basename(d.path) == 'Default' ||
+                RegExp(r'^Profile \d+$').hasMatch(p.basename(d.path)),
+          )
           .toList();
       if (profiles.isEmpty) continue;
       for (final profile in profiles) {
         for (final source in _readChromiumProfile(
-            browser, p.basename(profile.path), profile.path, keys)) {
+          browser,
+          p.basename(profile.path),
+          profile.path,
+          keys,
+        )) {
           add(source);
         }
       }
@@ -127,7 +159,11 @@ List<BrowserCookieSource> _scanBrowserCookiesSync() {
   for (final root in firefoxRoot) {
     if (!Directory(root).existsSync()) continue;
     for (final profile in _firefoxProfileDirs(root)) {
-      for (final source in _readFirefoxProfile('Firefox', p.basename(profile), profile)) {
+      for (final source in _readFirefoxProfile(
+        'Firefox',
+        p.basename(profile),
+        profile,
+      )) {
         add(source);
       }
     }
@@ -145,8 +181,11 @@ List<Uint8List> _chromiumKeys(String root, bool isWin) {
     try {
       final state = File(p.join(root, 'Local State'));
       if (state.existsSync()) {
-        final json = jsonDecode(state.readAsStringSync()) as Map<String, dynamic>;
-        final b64 = ((json['os_crypt'] as Map?) ?? const {})['encrypted_key'] as String?;
+        final json =
+            jsonDecode(state.readAsStringSync()) as Map<String, dynamic>;
+        final b64 =
+            ((json['os_crypt'] as Map?) ?? const {})['encrypted_key']
+                as String?;
         if (b64 != null && b64.isNotEmpty) {
           final raw = base64Decode(b64);
           if (raw.length > 5 &&
@@ -168,9 +207,11 @@ List<Uint8List> _chromiumKeys(String root, bool isWin) {
 
 String? _linuxKeyringPasswordSync() {
   try {
-    final r = Process.runSync(
-        'secret-tool', ['lookup', 'application', 'chrome'],
-        stdoutEncoding: utf8);
+    final r = Process.runSync('secret-tool', [
+      'lookup',
+      'application',
+      'chrome',
+    ], stdoutEncoding: utf8);
     final out = (r.stdout as String).trim();
     if (r.exitCode == 0 && out.isNotEmpty) return out;
   } catch (_) {}
@@ -190,14 +231,21 @@ Directory _secureTempDir(String prefix) {
 }
 
 List<BrowserCookieSource> _readChromiumProfile(
-    String browser, String profileName, String profileDir, List<Uint8List> keys) {
+  String browser,
+  String profileName,
+  String profileDir,
+  List<Uint8List> keys,
+) {
   final out = <BrowserCookieSource>[];
   try {
     final tmp = _secureTempDir('eh2pdf_cookies');
     try {
       // 新版 Chrome:<profile>/Network/Cookies;旧版:<profile>/Cookies
       final networkOk = _copySqliteSet(
-          Directory(p.join(profileDir, 'Network')), 'Cookies', tmp);
+        Directory(p.join(profileDir, 'Network')),
+        'Cookies',
+        tmp,
+      );
       if (!networkOk) {
         _copySqliteSet(Directory(profileDir), 'Cookies', tmp);
       }
@@ -230,25 +278,31 @@ List<BrowserCookieSource> _readChromiumProfile(
           final text = _utf8Safe(bytes).trim();
           if (name == 'ipb_member_id') memberId ??= text;
           if (name == 'ipb_pass_hash') passHash ??= text;
-          if (name == 'igneous' && host.contains('exhentai.org')) igneous ??= text;
+          if (name == 'igneous' && host.contains('exhentai.org')) {
+            igneous ??= text;
+          }
         }
         if (_validId(memberId) && passHash != null && passHash.isNotEmpty) {
-          out.add(BrowserCookieSource(
-            browser: browser,
-            profile: profileName,
-            site: EhSite.ehentai,
-            ipbMemberId: memberId!,
-            ipbPassHash: passHash,
-          ));
-          if (_validIgneous(igneous)) {
-            out.add(BrowserCookieSource(
+          out.add(
+            BrowserCookieSource(
               browser: browser,
               profile: profileName,
-              site: EhSite.exhentai,
-              ipbMemberId: memberId,
+              site: EhSite.ehentai,
+              ipbMemberId: memberId!,
               ipbPassHash: passHash,
-              igneous: igneous,
-            ));
+            ),
+          );
+          if (_validIgneous(igneous)) {
+            out.add(
+              BrowserCookieSource(
+                browser: browser,
+                profile: profileName,
+                site: EhSite.exhentai,
+                ipbMemberId: memberId,
+                ipbPassHash: passHash,
+                igneous: igneous,
+              ),
+            );
           }
         }
       } finally {
@@ -293,7 +347,9 @@ List<String> _firefoxProfileDirs(String root) {
         final t = line.trim();
         if (t.startsWith('[') && t.endsWith(']')) {
           current = t.substring(1, t.length - 1);
-        } else if (current != null && current.startsWith('Profile') && t.startsWith('Path=')) {
+        } else if (current != null &&
+            current.startsWith('Profile') &&
+            t.startsWith('Path=')) {
           paths.add(t.substring(5));
         }
       }
@@ -305,24 +361,34 @@ List<String> _firefoxProfileDirs(String root) {
   }
   if (out.isEmpty) {
     try {
-      out.addAll(Directory(root)
-          .listSync()
-          .whereType<Directory>()
-          .where((d) =>
-              p.basename(d.path).endsWith('.default') ||
-              p.basename(d.path).endsWith('.default-release'))
-          .map((d) => d.path));
+      out.addAll(
+        Directory(root)
+            .listSync()
+            .whereType<Directory>()
+            .where(
+              (d) =>
+                  p.basename(d.path).endsWith('.default') ||
+                  p.basename(d.path).endsWith('.default-release'),
+            )
+            .map((d) => d.path),
+      );
     } catch (_) {}
   }
   return out;
 }
 
-List<BrowserCookieSource> _readFirefoxProfile(String browser, String profileName, String profileDir) {
+List<BrowserCookieSource> _readFirefoxProfile(
+  String browser,
+  String profileName,
+  String profileDir,
+) {
   final out = <BrowserCookieSource>[];
   try {
     final tmp = _secureTempDir('eh2pdf_cookies');
     try {
-      if (!_copySqliteSet(Directory(profileDir), 'cookies.sqlite', tmp)) return out;
+      if (!_copySqliteSet(Directory(profileDir), 'cookies.sqlite', tmp)) {
+        return out;
+      }
       final db = sqlite3.open(p.join(tmp.path, 'cookies.sqlite'));
       try {
         final rows = db.select(
@@ -337,25 +403,31 @@ List<BrowserCookieSource> _readFirefoxProfile(String browser, String profileName
           final text = '${row['value'] ?? ''}'.trim();
           if (name == 'ipb_member_id') memberId ??= text;
           if (name == 'ipb_pass_hash') passHash ??= text;
-          if (name == 'igneous' && host.contains('exhentai.org')) igneous ??= text;
+          if (name == 'igneous' && host.contains('exhentai.org')) {
+            igneous ??= text;
+          }
         }
         if (_validId(memberId) && passHash != null && passHash.isNotEmpty) {
-          out.add(BrowserCookieSource(
-            browser: browser,
-            profile: profileName,
-            site: EhSite.ehentai,
-            ipbMemberId: memberId!,
-            ipbPassHash: passHash,
-          ));
-          if (_validIgneous(igneous)) {
-            out.add(BrowserCookieSource(
+          out.add(
+            BrowserCookieSource(
               browser: browser,
               profile: profileName,
-              site: EhSite.exhentai,
-              ipbMemberId: memberId,
+              site: EhSite.ehentai,
+              ipbMemberId: memberId!,
               ipbPassHash: passHash,
-              igneous: igneous,
-            ));
+            ),
+          );
+          if (_validIgneous(igneous)) {
+            out.add(
+              BrowserCookieSource(
+                browser: browser,
+                profile: profileName,
+                site: EhSite.exhentai,
+                ipbMemberId: memberId,
+                ipbPassHash: passHash,
+                igneous: igneous,
+              ),
+            );
           }
         }
       } finally {
@@ -390,8 +462,10 @@ Uint8List? decryptChromiumV10(Uint8List blob, List<Uint8List> keys) {
   for (final key in keys) {
     try {
       final cipher = pc.CBCBlockCipher(pc.AESEngine())
-        ..init(false,
-            pc.ParametersWithIV<pc.KeyParameter>(pc.KeyParameter(key), iv));
+        ..init(
+          false,
+          pc.ParametersWithIV<pc.KeyParameter>(pc.KeyParameter(key), iv),
+        );
       // pointycastle 4.x:process 仅处理单块,多块需逐块 processBlock
       final padded = Uint8List(ct.length);
       for (var off = 0; off < ct.length; off += 16) {
@@ -419,16 +493,24 @@ Uint8List? decryptChromiumV10(Uint8List blob, List<Uint8List> keys) {
 Uint8List? _dpapiUnprotect(Uint8List data) {
   try {
     final dataIn = ffi.calloc.allocate<CRYPT_INTEGER_BLOB>(
-        sizeOf<CRYPT_INTEGER_BLOB>());
+      sizeOf<CRYPT_INTEGER_BLOB>(),
+    );
     final dataOut = ffi.calloc.allocate<CRYPT_INTEGER_BLOB>(
-        sizeOf<CRYPT_INTEGER_BLOB>());
+      sizeOf<CRYPT_INTEGER_BLOB>(),
+    );
     final blob = ffi.calloc.allocate<Uint8>(data.length);
     try {
       blob.asTypedList(data.length).setAll(0, data);
       dataIn.ref.cbData = data.length;
       dataIn.ref.pbData = blob;
       final result = CryptUnprotectData(
-          dataIn, nullptr, nullptr, nullptr, 0, dataOut);
+        dataIn,
+        nullptr,
+        nullptr,
+        nullptr,
+        0,
+        dataOut,
+      );
       if (!result.value || dataOut.ref.pbData == nullptr) return null;
       final bytes = dataOut.ref.pbData.asTypedList(dataOut.ref.cbData);
       return Uint8List.fromList(bytes);
@@ -447,10 +529,13 @@ Uint8List? _dpapiUnprotect(Uint8List data) {
 
 // ---------------------------------------------------------------- 工具
 
-bool _validId(String? s) => s != null && s.isNotEmpty && s != '0' && RegExp(r'^\d+$').hasMatch(s);
+bool _validId(String? s) =>
+    s != null && s.isNotEmpty && s != '0' && RegExp(r'^\d+$').hasMatch(s);
 
 bool _validIgneous(String? s) =>
-    s != null && s.isNotEmpty && !const {'null', 'mystery', 'deleted'}.contains(s);
+    s != null &&
+    s.isNotEmpty &&
+    !const {'null', 'mystery', 'deleted'}.contains(s);
 
 String _utf8Safe(Uint8List bytes) {
   try {

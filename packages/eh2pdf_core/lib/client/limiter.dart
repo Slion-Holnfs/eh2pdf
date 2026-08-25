@@ -5,7 +5,8 @@ library;
 import 'dart:math';
 
 class RateLimiter {
-  RateLimiter({this.minInterval = const Duration(seconds: 3), this.jitter = 0.2});
+  RateLimiter(
+      {this.minInterval = const Duration(seconds: 3), this.jitter = 0.2});
 
   /// 请求最小间隔。
   final Duration minInterval;
@@ -15,17 +16,28 @@ class RateLimiter {
 
   final Random _rand = Random();
   DateTime? _nextAllowed;
+  Future<void>? _tail;
 
   /// 等待直到可以发起下一次请求。
-  Future<void> acquire() async {
-    final now = DateTime.now();
-    final next = _nextAllowed;
-    if (next != null && now.isBefore(next)) {
-      await Future<void>.delayed(next.difference(now));
-    }
-    final extra =
-        minInterval.inMilliseconds * jitter * _rand.nextDouble();
-    _nextAllowed =
-        DateTime.now().add(minInterval + Duration(milliseconds: extra.round()));
+  Future<void> acquire() {
+    // 多路图片下载会并发调用 acquire。把每次等待串成队列，避免所有
+    // 调用同时读到同一个 _nextAllowed 后一起放行。
+    final previous = _tail ?? Future<void>.value();
+    final current = previous.then<void>((_) async {
+      final now = DateTime.now();
+      final next = _nextAllowed;
+      if (next != null && now.isBefore(next)) {
+        await Future<void>.delayed(next.difference(now));
+      }
+      final interval = minInterval.isNegative ? Duration.zero : minInterval;
+      final boundedJitter = jitter.isFinite ? jitter.clamp(0, 1) : 0.0;
+      final extra =
+          interval.inMilliseconds * boundedJitter * _rand.nextDouble();
+      _nextAllowed =
+          DateTime.now().add(interval + Duration(milliseconds: extra.round()));
+    });
+    // 队列中的一次异常不应阻塞后续请求；current 本身仍把异常交给调用者。
+    _tail = current.catchError((_) {});
+    return current;
   }
 }

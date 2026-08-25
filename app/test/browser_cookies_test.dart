@@ -6,8 +6,9 @@ import 'package:pointycastle/export.dart' as pc;
 
 Uint8List _deriveKey() {
   final d = pc.PBKDF2KeyDerivator(pc.HMac(pc.SHA1Digest(), 64))
-    ..init(pc.Pbkdf2Parameters(
-        Uint8List.fromList('saltysalt'.codeUnits), 1, 16));
+    ..init(
+      pc.Pbkdf2Parameters(Uint8List.fromList('saltysalt'.codeUnits), 1, 16),
+    );
   return d.process(Uint8List.fromList('peanuts'.codeUnits));
 }
 
@@ -18,8 +19,9 @@ Uint8List _encryptV10(Uint8List key, Uint8List plain) {
     ..setAll(0, plain)
     ..fillRange(plain.length, plain.length + padLen, padLen);
   final iv = Uint8List.fromList(List.generate(16, (i) => i + 1));
-  final cipher = pc.CBCBlockCipher(pc.AESEngine())
-    ..init(true, pc.ParametersWithIV<pc.KeyParameter>(pc.KeyParameter(key), iv));
+  final cipher = pc.CBCBlockCipher(
+    pc.AESEngine(),
+  )..init(true, pc.ParametersWithIV<pc.KeyParameter>(pc.KeyParameter(key), iv));
   final ct = Uint8List(padded.length);
   for (var off = 0; off < padded.length; off += 16) {
     cipher.processBlock(padded, off, ct, off);
@@ -45,8 +47,10 @@ void main() {
 
   test('v20/短数据返回 null', () {
     final key = _deriveKey();
-    expect(decryptChromiumV10(Uint8List.fromList('v20'.codeUnits), [key]),
-        isNull);
+    expect(
+      decryptChromiumV10(Uint8List.fromList('v20'.codeUnits), [key]),
+      isNull,
+    );
     expect(decryptChromiumV10(Uint8List(10), [key]), isNull);
   });
 }

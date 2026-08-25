@@ -30,15 +30,33 @@ String _formatDate(int? epochSeconds) {
 /// (emoji、生僻文字等),替换为 '?',避免 pw.Text 静默丢弃造成"缺字/乱码"。
 String _sanitize(String input) {
   const extraWinAnsi = {
-    0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2020, 0x2021,
-    0x2022, 0x2026, 0x2030, 0x2039, 0x203A, 0x20AC, 0x2122,
+    0x2013,
+    0x2014,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2020,
+    0x2021,
+    0x2022,
+    0x2026,
+    0x2030,
+    0x2039,
+    0x203A,
+    0x20AC,
+    0x2122,
   };
 
   bool supported(int r) {
     if (r == 0x0A || r == 0x09) return true; // 换行/制表
     if (r >= 0x20 && r <= 0x7E) return true; // ASCII
-    if (r >= 0xA0 && r <= 0xFF &&
-        r != 0x81 && r != 0x8D && r != 0x8F && r != 0x90 && r != 0x9D) {
+    if (r >= 0xA0 &&
+        r <= 0xFF &&
+        r != 0x81 &&
+        r != 0x8D &&
+        r != 0x8F &&
+        r != 0x90 &&
+        r != 0x9D) {
       return true; // Latin-1(cp1252 可映射部分)
     }
     if (extraWinAnsi.contains(r)) return true;
@@ -111,8 +129,7 @@ class CoverBuilder {
         children: [
           pw.Text(_sanitize(meta.title), style: style(20)),
           pw.SizedBox(height: 6),
-          pw.Text(meta.galleryUrl,
-              style: style(9, color: PdfColors.grey700)),
+          pw.Text(meta.galleryUrl, style: style(9, color: PdfColors.grey700)),
           pw.SizedBox(height: 10),
           pw.Divider(),
           for (final line in metaLines) ...[

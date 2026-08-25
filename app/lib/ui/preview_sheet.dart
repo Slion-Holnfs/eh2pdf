@@ -35,8 +35,10 @@ class PreviewSheet extends StatelessWidget {
         children: [
           const Padding(
             padding: EdgeInsets.all(8),
-            child: Text('转前预览',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            child: Text(
+              '转前预览',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+            ),
           ),
           Expanded(
             child: ListView(
@@ -62,18 +64,24 @@ class PreviewSheet extends StatelessWidget {
                 Text(
                   preview['title'] as String? ?? task.meta?.title ?? task.url,
                   style: const TextStyle(
-                      fontSize: 20, fontWeight: FontWeight.w600),
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 if (preview['title_jpn'] is String &&
                     (preview['title_jpn'] as String).isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Text(preview['title_jpn'] as String,
-                        style: Theme.of(context).textTheme.bodyMedium),
+                    child: Text(
+                      preview['title_jpn'] as String,
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
                   ),
                 const SizedBox(height: 8),
-                SelectableText(preview['url'] as String? ?? task.url,
-                    style: Theme.of(context).textTheme.bodySmall),
+                SelectableText(
+                  preview['url'] as String? ?? task.url,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -88,8 +96,10 @@ class PreviewSheet extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 12),
-                Text('标签(${tags.length}${tags.length > maxTags ? ',显示前 $maxTags' : ''})',
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                Text(
+                  '标签(${tags.length}${tags.length > maxTags ? ',显示前 $maxTags' : ''})',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
                 const SizedBox(height: 4),
                 Wrap(
                   spacing: 6,

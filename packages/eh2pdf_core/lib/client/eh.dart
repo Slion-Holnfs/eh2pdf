@@ -21,6 +21,7 @@ import 'limiter.dart';
 import 'mytags.dart';
 import 'retry.dart';
 import 'session.dart';
+import 'url_policy.dart';
 
 class EhApiException implements Exception {
   EhApiException(this.message);
@@ -64,8 +65,9 @@ class ImagePageInfo {
   String get downloadUrl => originalUrl ?? url;
 
   /// 指定下载 URL 对应的期望 SHA-1(原图/重采样各自校验)。
-  String? expectedHashFor(String url) =>
-      url == originalUrl ? originalHash : (url == this.url ? resampleHash : null);
+  String? expectedHashFor(String url) => url == originalUrl
+      ? originalHash
+      : (url == this.url ? resampleHash : null);
 }
 
 class EhClient {
@@ -74,6 +76,7 @@ class EhClient {
     required this.limiter,
     this.connectTimeout = const Duration(seconds: 6),
     this.receiveTimeout = const Duration(seconds: 6),
+    this.retryAttempts = 3,
     this.domainFronting = false,
     HostIpProvider? ipProvider,
     Dio? dio,
@@ -106,6 +109,7 @@ class EhClient {
   final HostIpProvider ipProvider;
   final Duration connectTimeout;
   final Duration receiveTimeout;
+  final int retryAttempts;
 
   late final Dio _dio;
 
@@ -138,7 +142,8 @@ class EhClient {
     if (text.isEmpty || text == 'direct') return 'DIRECT';
     final uri = Uri.tryParse(text.contains('://') ? text : 'http://$text');
     if (uri == null || uri.host.isEmpty) return null;
-    final port = uri.hasPort ? uri.port : (uri.scheme == 'socks5' ? 1080 : 8080);
+    final port =
+        uri.hasPort ? uri.port : (uri.scheme == 'socks5' ? 1080 : 8080);
     if (uri.scheme == 'socks5') return 'SOCKS5 ${uri.host}:$port';
     if (uri.scheme == 'http' || uri.scheme == 'https') {
       return 'PROXY ${uri.host}:$port';
@@ -147,9 +152,11 @@ class EhClient {
   }
 
   /// 构造与 [EhClient] 相同网络栈的独立 dio(代理/域名前置/TLS 豁免/
-  /// Cookie/UA),供封面缩略图等轻量抓取复用(CoverFetcher 等)。
+  /// UA),供封面缩略图等轻量抓取复用(CoverFetcher 等)。
+  ///
+  /// Cookie 不再放入 BaseOptions 全局头部。调用方必须在确认 URL 通过
+  /// [isAllowedImageUri] 后，按请求添加 Cookie，避免重定向跨源泄露。
   static Dio buildDio({
-    String? cookie,
     String? proxy,
     String? userAgent,
     bool domainFronting = false,
@@ -161,7 +168,6 @@ class EhClient {
       receiveTimeout: receiveTimeout,
       headers: {
         'User-Agent': userAgent ?? EhSession.defaultUserAgent,
-        if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
       },
     ));
     final provider = HostIpProvider(ehHostIps);
@@ -214,7 +220,10 @@ class EhClient {
     handler.next(options.copyWith(
       path: options.path.replaceFirst(host, ip),
       headers: {...options.headers, 'host': host},
-      extra: {...options.extra, _frontingExtraKey: {'host': host, 'ip': ip}},
+      extra: {
+        ...options.extra,
+        _frontingExtraKey: {'host': host, 'ip': ip}
+      },
     ));
   }
 
@@ -250,7 +259,8 @@ class EhClient {
     try {
       return jsonDecode(raw) as Map<String, dynamic>;
     } catch (_) {
-      throw EhApiException('$method 响应非 JSON: ${raw.length > 120 ? raw.substring(0, 120) : raw}');
+      throw EhApiException(
+          '$method 响应非 JSON: ${raw.length > 120 ? raw.substring(0, 120) : raw}');
     }
   }
 
@@ -296,7 +306,8 @@ class EhClient {
         message: '站点响应为空(疑似 sad panda 或网络问题)',
       );
     }
-    if (data.startsWith('Your IP address') || data.startsWith('This IP address')) {
+    if (data.startsWith('Your IP address') ||
+        data.startsWith('This IP address')) {
       return EHSiteException(
         type: EHSiteExceptionType.banned,
         message: 'IP 已被站点封禁,请更换网络或使用代理',
@@ -349,7 +360,8 @@ class EhClient {
     final text = doc.querySelector('.d > p')?.text.trim() ?? '';
     if (text.isEmpty) return null;
     if (text.contains('This gallery has been removed')) return '该图廊已被移除';
-    final m = RegExp(r'This gallery is unavailable due to a copyright claim by (.*)\.')
+    final m = RegExp(
+            r'This gallery is unavailable due to a copyright claim by (.*)\.')
         .firstMatch(text);
     if (m != null) return '该图廊因版权申诉不可用(申诉方:${m.group(1)})';
     return null;
@@ -359,8 +371,7 @@ class EhClient {
 
   /// 获取图廊元数据:优先 gdata API,失败回退画廊页解析。
   Future<GalleryMeta> metadata(ParsedUrl u) async {
-    final galleryToken =
-        u.isImagePage ? await _resolveToken(u) : u.token;
+    final galleryToken = u.isImagePage ? await _resolveToken(u) : u.token;
     try {
       return await _metadataViaGdata(u.gid, galleryToken, u.site);
     } on EhApiException {
@@ -386,7 +397,7 @@ class EhClient {
           options: _opts(type: ResponseType.plain),
         );
       },
-      maxAttempts: 3,
+      maxAttempts: retryAttempts.clamp(1, 10),
       retryIf: isTransientError,
     );
     _absorbCookies(resp);
@@ -424,7 +435,7 @@ class EhClient {
           options: _opts(type: ResponseType.plain),
         );
       },
-      maxAttempts: 3,
+      maxAttempts: retryAttempts.clamp(1, 10),
       retryIf: isTransientError,
     );
     _absorbCookies(resp);
@@ -448,14 +459,16 @@ class EhClient {
   ///
   /// 画廊可能带内容警告插页(Offensive For Everyone),此时页面不含图片列表;
   /// 按站点机制携带 nw=session(必要时 nw=always)重新请求以获得真实页面。
-  Future<String> galleryPageHtml(
-      ParsedUrl u, String galleryToken, {required int page}) async {
+  Future<String> galleryPageHtml(ParsedUrl u, String galleryToken,
+      {required int page}) async {
     final uri = session.galleryPageUri(u, galleryToken, page: page);
     var body = await _get(uri.toString());
     if (body.contains('Content Warning')) {
-      body = await _get('${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=session');
+      body = await _get(
+          '${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=session');
       if (body.contains('Content Warning')) {
-        body = await _get('${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=always');
+        body = await _get(
+            '${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=always');
       }
     }
     return body;
@@ -467,6 +480,10 @@ class EhClient {
   Future<String> _get(String url) async {
     var current = url;
     for (var hop = 0; hop < 6; hop++) {
+      final currentUri = Uri.tryParse(current);
+      if (currentUri == null || !isAllowedEhSiteUri(currentUri)) {
+        throw EhApiException('请求地址不在 EH/EX HTTPS 白名单内: $current');
+      }
       await limiter.acquire();
       final Response resp;
       try {
@@ -487,9 +504,8 @@ class EhClient {
         final next = Uri.parse(current).resolve(loc);
         // 重定向目标限定在 EH/EX 本体(含子域):
         // 开放重定向会把登录 Cookie 发往任意主机,必须中止
-        if (!_isEhHost(next.host) || next.scheme == 'file') {
-          throw EhApiException(
-              '重定向到了非预期主机(${next.host}),请求已中止');
+        if (!isAllowedEhSiteUri(next)) {
+          throw EhApiException('重定向到了非预期主机(${next.host}),请求已中止');
         }
         current = next.toString();
         continue;
@@ -534,6 +550,13 @@ class EhClient {
     }
     final style = img.attributes['style'] ?? '';
     final url = img.attributes['src'] ?? '';
+    final imageUri = Uri.tryParse(url);
+    if (imageUri == null || !isAllowedImageUri(imageUri)) {
+      throw EHParseException(
+        type: EHParseExceptionType.getMetaDataFailed,
+        message: '图页图片地址不在 HTTPS 图片服务白名单内',
+      );
+    }
     if (url == 'https://ehgt.org/g/509.gif' ||
         url == 'https://exhentai.org/img/509.gif') {
       throw EHParseException(
@@ -554,9 +577,17 @@ class EhClient {
     originalHash = hm2?.group(1);
 
     String? originalUrl;
-    final originalAnchor =
-        doc.querySelector('#i6 a[id]')?.parent?.nextElementSibling?.querySelector('a');
-    originalUrl = originalAnchor?.attributes['href'];
+    final originalAnchor = doc
+        .querySelector('#i6 a[id]')
+        ?.parent
+        ?.nextElementSibling
+        ?.querySelector('a');
+    final rawOriginalUrl = originalAnchor?.attributes['href'];
+    final originalUri =
+        rawOriginalUrl == null ? null : Uri.tryParse(rawOriginalUrl);
+    originalUrl = originalUri != null && isAllowedImageUri(originalUri)
+        ? originalUri.toString()
+        : null;
 
     // 重采样 SHA-1 = 「复制图片地址」的 /r/<sha1> token(仅取 #i6 内
     // onclick 提示里的 token,避免误取页面其他链接)
@@ -571,8 +602,7 @@ class EhClient {
     }
 
     String? reloadKey;
-    final onclick =
-        doc.querySelector('#loadfail')?.attributes['onclick'] ?? '';
+    final onclick = doc.querySelector('#loadfail')?.attributes['onclick'] ?? '';
     final rm = RegExp(r"return nl\('(.*)'\)").firstMatch(onclick);
     reloadKey = rm?.group(1);
 
@@ -586,7 +616,6 @@ class EhClient {
       reloadKey: reloadKey,
     );
   }
-
 
   /// 解析列表页(收藏夹/搜索结果)中的图廊条目。
   ///
@@ -625,8 +654,7 @@ class EhClient {
                 ? cs
                 : null;
         final gpc = container.querySelector('.gpc')?.text.trim();
-        pages = int.tryParse(
-            gpc?.replaceAll(RegExp(r'[^0-9]'), '') ?? '');
+        pages = int.tryParse(gpc?.replaceAll(RegExp(r'[^0-9]'), '') ?? '');
         final img = container.querySelector('img');
         thumbUrl = img?.attributes['data-src'] ?? img?.attributes['src'];
         if (thumbUrl != null && thumbUrl.startsWith('//')) {
@@ -680,7 +708,8 @@ class EhClient {
   }
 
   /// `ns:key` 或裸 key → 规范 'ns:key'(无命名空间按 JHenTai 归入 temp)。
-  static String? _tagFromPair(String pair) {    final idx = pair.indexOf(':');
+  static String? _tagFromPair(String pair) {
+    final idx = pair.indexOf(':');
     if (idx < 0) return pair.isEmpty ? null : 'temp:$pair';
     final ns = pair.substring(0, idx);
     final key = pair.substring(idx + 1);
@@ -695,7 +724,8 @@ class EhClient {
     final style = div.attributes['style'] ?? '';
     final color =
         RegExp(r'color:\s*#([0-9a-fA-F]{3,8})').firstMatch(style)?.group(1);
-    final bg = RegExp(r'radial-gradient\(\s*#[0-9a-fA-F]{3,8}\s*,\s*#([0-9a-fA-F]{3,8})')
+    final bg = RegExp(
+            r'radial-gradient\(\s*#[0-9a-fA-F]{3,8}\s*,\s*#([0-9a-fA-F]{3,8})')
         .firstMatch(style)
         ?.group(1);
     final aClass = div.querySelector('a')?.attributes['class'] ?? '';
@@ -726,7 +756,8 @@ class EhClient {
       final body = id.substring(3); // artist:xxx
       final idx = body.indexOf(':');
       final ns = idx < 0 ? 'temp' : body.substring(0, idx);
-      final key = (idx < 0 ? body : body.substring(idx + 1)).replaceAll('_', ' ');
+      final key =
+          (idx < 0 ? body : body.substring(idx + 1)).replaceAll('_', ' ');
       final st = _tagStyleFrom(div);
       if (st.color == null && st.background == null && st.vote == null) {
         continue;
@@ -769,15 +800,17 @@ class EhClient {
     final doc = html_parser.parse(html);
     final titleNode = doc.querySelector('title');
     var title = titleNode?.text.trim() ?? '';
-    title = title.replaceFirst(RegExp(r'\s*-\s*(E-Hentai|ExHentai) Galleries\s*$'), '');
+    title = title.replaceFirst(
+        RegExp(r'\s*-\s*(E-Hentai|ExHentai) Galleries\s*$'), '');
     if (title.isEmpty) title = 'Gallery ${u.gid}';
     // 日语原版标题(#gj,与 JHenTai detailPage2GalleryAndDetailAndApikey 一致)
     final jpn = doc.querySelector('#gj')?.text.trim();
     final titleJpn = (jpn == null || jpn.isEmpty) ? null : jpn;
 
     final pageLinks = extractImagePageLinks(doc, u.gid);
-    final filecount =
-        pageLinks.isEmpty ? null : pageLinks.map((e) => e.$2).reduce((a, b) => a > b ? a : b);
+    final filecount = pageLinks.isEmpty
+        ? null
+        : pageLinks.map((e) => e.$2).reduce((a, b) => a > b ? a : b);
 
     final tags = <String>[];
     for (final a in doc.querySelectorAll('a[href*="/tag/"]')) {
@@ -808,41 +841,34 @@ class EhClient {
         ? null
         : img.attributes['data-src'] ?? img.attributes['src'];
     if (imgSrc != null && imgSrc.isNotEmpty) {
-      return imgSrc.startsWith('//') ? 'https:$imgSrc' : imgSrc;
+      final normalized = imgSrc.startsWith('//') ? 'https:$imgSrc' : imgSrc;
+      final uri = Uri.tryParse(normalized);
+      return uri != null && isAllowedImageUri(uri) ? uri.toString() : null;
     }
     final style = doc.querySelector('#gd1 > div')?.attributes['style'] ?? '';
     final m = RegExp(r'width:(\d+)px.*height:(\d+)px.*url\(([^)]*)\)')
         .firstMatch(style);
     final url = m?.group(3)?.trim();
     if (url == null || url.isEmpty) return null;
-    return url.startsWith('//') ? 'https:$url' : url;
+    final normalized = url.startsWith('//') ? 'https:$url' : url;
+    final uri = Uri.tryParse(normalized);
+    return uri != null && isAllowedImageUri(uri) ? uri.toString() : null;
   }
 
   /// 从画廊页提取图页链接 [(pagePath, pageNum)]。
   List<(String, int)> extractImagePageLinks(dom.Document doc, int gid) {
-    final re = RegExp('https?://[^"\']+/s/[0-9a-f]{10}/$gid-(\\d+)');
+    final re = RegExp(r'^/s/[0-9a-f]{10}/' + gid.toString() + r'-(\d+)$');
     final seen = <int>{};
     final out = <(String, int)>[];
     for (final a in doc.querySelectorAll('a[href*="/s/"]')) {
       final href = a.attributes['href'] ?? '';
-      final m = re.firstMatch(href);
+      final uri = Uri.tryParse(href);
+      if (uri == null || !isAllowedEhSiteUri(uri)) continue;
+      final m = re.firstMatch(uri.path);
       if (m == null) continue;
       final n = int.parse(m.group(1)!);
-      if (seen.add(n)) out.add((href, n));
+      if (seen.add(n)) out.add((uri.toString(), n));
     }
     return out;
   }
-
-  /// 重定向目标主机白名单:EH/EX 本体及其子域。
-  static final RegExp _ehHostRe = RegExp(
-    r'(^|\.)(e-hentai\.org|exhentai\.org)$',
-    caseSensitive: false,
-  );
-
-  static bool _isEhHost(String host) => _ehHostRe.hasMatch(host.toLowerCase());
 }
-
-/// 是否为 EH/EX 站点 host(含子域);重定向白名单判定,供测试断言。
-bool isEhSiteHost(String host) =>
-    RegExp(r'(^|\.)(e-hentai\.org|exhentai\.org)$', caseSensitive: false)
-        .hasMatch(host.toLowerCase());

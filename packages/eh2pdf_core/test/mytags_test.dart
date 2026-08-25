@@ -55,7 +55,10 @@ void main() {
     final mt = MyTags.parse('<html></html>');
     expect(mt.enabled, isFalse);
     expect(mt.tags, isEmpty);
-    expect(MyTags.parse('<div id="usertags_outer"><div id="usertag_1"><span id="tagpreview_1" title=""></span></div></div>').tags,
+    expect(
+        MyTags.parse(
+                '<div id="usertags_outer"><div id="usertag_1"><span id="tagpreview_1" title=""></span></div></div>')
+            .tags,
         isEmpty);
   });
 

@@ -41,10 +41,12 @@ void main() {
   });
 
   test('超出 int 范围的畸形 gid 不抛异常,返回 null(回归:int.parse 溢出)', () {
-    expect(parseUrl('https://e-hentai.org/g/99999999999999999999999999/'
+    expect(
+        parseUrl('https://e-hentai.org/g/99999999999999999999999999/'
             'a7584a5932/'),
         isNull);
-    expect(parseUrl('https://e-hentai.org/s/40bc07a79a/'
+    expect(
+        parseUrl('https://e-hentai.org/s/40bc07a79a/'
             '99999999999999999999999999-11'),
         isNull);
     expect(

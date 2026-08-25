@@ -3,9 +3,12 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+
+import '../client/url_policy.dart';
 
 class AahException implements Exception {
   AahException(this.message);
@@ -37,10 +40,23 @@ class AahParseResult {
 }
 
 class AahClient {
-  AahClient({Dio? dio}) : _dio = dio ?? Dio();
+  AahClient({
+    Dio? dio,
+    Duration connectTimeout = const Duration(seconds: 10),
+    Duration receiveTimeout = const Duration(minutes: 2),
+    Future<List<InternetAddress>> Function(String host)? hostResolver,
+  })  : _dio = dio ??
+            Dio(BaseOptions(
+              connectTimeout: connectTimeout,
+              receiveTimeout: receiveTimeout,
+            )),
+        _hostResolver = hostResolver ?? InternetAddress.lookup;
 
   static const String baseUrl = 'https://api.archive-at-home.org';
   final Dio _dio;
+  final Future<List<InternetAddress>> Function(String host) _hostResolver;
+
+  static const int maxArchiveBytes = 2 << 30;
 
   Map<String, String> _headers(String key) => {
         'Authorization': 'Bearer $key',
@@ -105,29 +121,122 @@ class AahClient {
     return (body['balance'] as num?)?.toInt() ?? 0;
   }
 
-  /// 归档 URL 的 host 禁止本机/私网地址(SSRF 防御);仅允许 https。
-  static final RegExp _privateHostRe = RegExp(
-    r'^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|169\.254\.|\[::1\]|::1)',
-    caseSensitive: false,
-  );
-
   /// 下载归档 zip 字节。
   Future<Uint8List> downloadArchive(String url) async {
-    final u = Uri.tryParse(url);
-    if (u == null ||
-        u.scheme != 'https' ||
-        u.host.isEmpty ||
-        _privateHostRe.hasMatch(u.host.toLowerCase())) {
+    final parsed = Uri.tryParse(url);
+    if (parsed == null || !await _isPublicHttpsUri(parsed)) {
       throw AahException('归档下载地址异常(仅允许 https 公网地址): $url');
     }
-    final resp = await _dio.get(
-      url,
-      options: Options(responseType: ResponseType.bytes),
-    );
-    final data = resp.data;
-    if (data is! Uint8List || data.isEmpty) {
-      throw AahException('归档下载失败(空响应)');
+    var current = parsed;
+    for (var hop = 0; hop < 6; hop++) {
+      if (!await _isPublicHttpsUri(current)) {
+        throw AahException('归档重定向到了非公网 HTTPS 地址: $current');
+      }
+      final resp = await _dio.get<ResponseBody>(
+        current.toString(),
+        options: Options(
+          responseType: ResponseType.stream,
+          followRedirects: false,
+          validateStatus: (s) => s != null && s >= 200 && s < 400,
+        ),
+      );
+      final status = resp.statusCode ?? 0;
+      if (status >= 300 && status < 400) {
+        final location = resp.headers.value('location');
+        final body = resp.data;
+        if (body == null) throw AahException('归档响应为空');
+        await _drain(body);
+        if (location == null || location.isEmpty) {
+          throw AahException('归档重定向缺少目标地址');
+        }
+        current = current.resolve(location);
+        continue;
+      }
+      if (status != 200) {
+        final body = resp.data;
+        if (body == null) throw AahException('归档响应为空');
+        await _drain(body);
+        throw AahException('归档下载 HTTP $status');
+      }
+      final body = resp.data;
+      if (body == null) throw AahException('归档响应为空');
+      if (body.contentLength > maxArchiveBytes) {
+        await _drain(body);
+        throw AahException('归档超过安全大小上限');
+      }
+      final bytes = await _readCapped(body);
+      if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+        throw AahException('归档下载内容不是 ZIP');
+      }
+      return bytes;
     }
-    return data;
+    throw AahException('归档重定向次数过多: $url');
+  }
+
+  Future<bool> _isPublicHttpsUri(Uri uri) async {
+    if (!isSecureHttpsUri(uri)) return false;
+    final literal = InternetAddress.tryParse(uri.host);
+    if (literal != null) return !_isPrivateAddress(literal);
+    try {
+      final addresses = await _hostResolver(uri.host).timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => const <InternetAddress>[],
+      );
+      return addresses.isNotEmpty && addresses.every(_isPublicAddress);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _isPublicAddress(InternetAddress address) => !_isPrivateAddress(address);
+
+  bool _isPrivateAddress(InternetAddress address) {
+    if (address.isLoopback || address.isLinkLocal || address.isMulticast) {
+      return true;
+    }
+    final raw = address.rawAddress;
+    if (address.type == InternetAddressType.IPv4 && raw.length >= 4) {
+      final a = raw[0], b = raw[1];
+      return a == 0 ||
+          a == 10 ||
+          (a == 100 && b >= 64 && b <= 127) ||
+          (a == 127) ||
+          (a == 169 && b == 254) ||
+          (a == 172 && b >= 16 && b <= 31) ||
+          (a == 192 && b == 0) ||
+          (a == 192 && b == 168) ||
+          (a == 198 && (b == 18 || b == 19));
+    }
+    if (address.type == InternetAddressType.IPv6 && raw.length >= 16) {
+      final uniqueLocal = (raw[0] & 0xfe) == 0xfc;
+      final mappedV4 = raw.sublist(0, 10).every((v) => v == 0) &&
+          raw[10] == 0xff &&
+          raw[11] == 0xff;
+      if (uniqueLocal) return true;
+      if (mappedV4) {
+        return _isPrivateAddress(
+            InternetAddress(raw.sublist(12, 16).join('.')));
+      }
+    }
+    return false;
+  }
+
+  Future<Uint8List> _readCapped(ResponseBody body) async {
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final chunk in body.stream) {
+      total += chunk.length;
+      if (total > maxArchiveBytes) {
+        throw AahException('归档超过安全大小上限');
+      }
+      builder.add(chunk);
+    }
+    final bytes = builder.takeBytes();
+    if (bytes.isEmpty) throw AahException('归档下载失败(空响应)');
+    return bytes;
+  }
+
+  Future<void> _drain(ResponseBody body) async {
+    await for (final _ in body.stream) {}
   }
 }

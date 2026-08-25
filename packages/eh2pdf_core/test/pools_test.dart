@@ -8,8 +8,7 @@ void _burn(int ms) {
 }
 
 void main() {
-  test('真并行:4 个 200ms 任务在 4 线程池应 ≈200ms 完成(串行则 ≥800ms)',
-      () async {
+  test('真并行:4 个 200ms 任务在 4 线程池应 ≈200ms 完成(串行则 ≥800ms)', () async {
     final pool = IsolatePool(size: 4);
     try {
       final sw = Stopwatch()..start();
@@ -33,8 +32,7 @@ void main() {
       ]);
       sw.stop();
       expect(results, [1, 2, 3, 4]);
-      expect(sw.elapsedMilliseconds, lessThan(650),
-          reason: '任务应并行执行而非排队串行');
+      expect(sw.elapsedMilliseconds, lessThan(650), reason: '任务应并行执行而非排队串行');
     } finally {
       pool.dispose();
     }
@@ -60,8 +58,8 @@ void main() {
   test('任务异常传播给调用方,且池继续可用', () async {
     final pool = IsolatePool(size: 2);
     try {
-      await expectLater(pool.run(() => throw StateError('boom')),
-          throwsStateError);
+      await expectLater(
+          pool.run(() => throw StateError('boom')), throwsStateError);
       expect(await pool.run(() async => 'ok'), 'ok');
     } finally {
       pool.dispose();

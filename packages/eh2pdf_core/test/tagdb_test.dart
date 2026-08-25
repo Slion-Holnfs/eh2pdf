@@ -25,7 +25,9 @@ void main() {
         {
           'namespace': 'rows',
           'frontMatters': {'name': '内容'},
-          'data': {'artist': {'name': '画师'}},
+          'data': {
+            'artist': {'name': '画师'}
+          },
         },
         {
           'namespace': 'artist',

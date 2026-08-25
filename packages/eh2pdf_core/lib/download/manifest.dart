@@ -21,7 +21,8 @@ class ManifestPage {
       required this.sha1,
       this.file,
       this.fshash,
-      this.size});
+      this.size,
+      this.url});
 
   final int page;
 
@@ -39,12 +40,16 @@ class ManifestPage {
   /// 只复用相同尺寸的缓存。
   final String? size;
 
+  /// 生成该条目的图页 URL。URL 变化时即使页码相同也不能复用旧文件。
+  final String? url;
+
   Map<String, Object?> toJson() => {
         'page': page,
         'sha1': sha1,
         'file': file,
         'fshash': fshash,
         'size': size,
+        'url': url,
       };
 
   factory ManifestPage.fromJson(Map<String, dynamic> j) => ManifestPage(
@@ -53,12 +58,14 @@ class ManifestPage {
         file: j['file'] as String?,
         fshash: j['fshash'] as String?,
         size: j['size'] as String?,
+        url: j['url'] as String?,
       );
 }
 
 /// {gid}/manifest.json 的读写。
 class GalleryManifest {
-  GalleryManifest({required this.gid, required this.token, Map<int, ManifestPage>? pages})
+  GalleryManifest(
+      {required this.gid, required this.token, Map<int, ManifestPage>? pages})
       : pages = pages ?? {};
 
   final int gid;
@@ -73,9 +80,14 @@ class GalleryManifest {
     if (!f.existsSync()) return GalleryManifest(gid: gid, token: token ?? '');
     try {
       final j = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      final storedToken = j['token'] as String? ?? '';
+      if (token != null && storedToken != token) {
+        // 同一 gid 的 token 变化表示画廊内容已漂移；旧页不能静默复用。
+        return GalleryManifest(gid: gid, token: token);
+      }
       return GalleryManifest(
         gid: gid,
-        token: j['token'] as String? ?? token ?? '',
+        token: storedToken.isEmpty ? token ?? '' : storedToken,
         pages: {
           for (final e in (j['pages'] as List? ?? const []))
             if (e is Map)
@@ -93,8 +105,8 @@ class GalleryManifest {
       final f = File(pathFor(cacheRoot, gid));
       f.parent.createSync(recursive: true);
       // 唯一临时名 + rename:崩溃残留不会覆盖未来新清单,rename 保证原子
-      final tmp = File(
-          '${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
+      final tmp =
+          File('${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
       tmp.writeAsStringSync(jsonEncode({
         'gid': gid,
         'token': token,

@@ -29,8 +29,7 @@ Map<String, Object> _extractPdfEvidence(String raw) {
     }
     final s = String.fromCharCodes(dec);
     // 捕获所有字面字符串(含 [(T)]TJ 数组形式)
-    for (final lm
-        in RegExp(r'\(((?:[^()\\]|\\.)*)\)').allMatches(s)) {
+    for (final lm in RegExp(r'\(((?:[^()\\]|\\.)*)\)').allMatches(s)) {
       literals.add(lm.group(1)!);
     }
     if (s.contains('beginbfchar')) {
@@ -76,8 +75,8 @@ void main() {
       compress: false,
     );
 
-    final text = latin1.decode(await File(out).readAsBytes(),
-        allowInvalid: true);
+    final text =
+        latin1.decode(await File(out).readAsBytes(), allowInvalid: true);
     final boxes = RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)')
         .allMatches(text)
         .map((m) => (double.parse(m.group(1)!), double.parse(m.group(2)!)))

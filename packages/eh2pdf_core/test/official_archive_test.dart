@@ -41,8 +41,8 @@ void main() {
   final session = EhSession(account: null);
   final limiter = RateLimiter(minInterval: Duration.zero);
 
-  OfficialArchiver makeArchiver(_RedirectAdapter ad) => OfficialArchiver(
-      dio: Dio()..httpClientAdapter = ad);
+  OfficialArchiver makeArchiver(_RedirectAdapter ad) =>
+      OfficialArchiver(dio: Dio()..httpClientAdapter = ad);
 
   test('单跳 302 → zip:只跟随一次,不重复下载', () async {
     final zip = Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4]);

@@ -33,7 +33,9 @@ class Config {
   }
 
   static String get _home =>
-      Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '.';
+      Platform.environment['HOME'] ??
+      Platform.environment['USERPROFILE'] ??
+      '.';
 
   /// 移动端注入:app 私有目录(Android/iOS 无 XDG/HOME 语义)。
   /// 设置后 config/data 挂到其下(缓存另见 [androidExternalDir])。
@@ -96,7 +98,8 @@ class Config {
       final json = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
       var accountWarn = 0, keyWarn = 0;
       final accounts = <Account>[];
-      for (final e in (json['accounts'] as List? ?? const []).whereType<Map>()) {
+      for (final e
+          in (json['accounts'] as List? ?? const []).whereType<Map>()) {
         try {
           accounts.add(Account.fromJson(e.cast<String, dynamic>()));
         } catch (_) {
@@ -104,7 +107,8 @@ class Config {
         }
       }
       final aahKeys = <AahKey>[];
-      for (final e in (json['aah_keys'] as List? ?? const []).whereType<Map>()) {
+      for (final e
+          in (json['aah_keys'] as List? ?? const []).whereType<Map>()) {
         try {
           aahKeys.add(AahKey.fromJson(e.cast<String, dynamic>()));
         } catch (_) {
@@ -138,15 +142,27 @@ class Config {
     final dir = Directory(configDirPath);
     await dir.create(recursive: true);
     final f = File(p.join(dir.path, 'config.json'));
-    final tmp = File('${f.path}.tmp');
-    await tmp.writeAsString(jsonEncode({
-      'accounts': accounts.map((e) => e.toJson()).toList(),
-      'aah_keys': aahKeys.map((e) => e.toJson()).toList(),
-      'settings': settings.toJson(),
-    }), flush: true);
-    if (!Platform.isWindows) {
-      await Process.run('chmod', ['600', tmp.path]);
+    final tmp =
+        File('${f.path}.tmp.${pid}.${DateTime.now().microsecondsSinceEpoch}');
+    try {
+      await tmp.create();
+      if (!Platform.isWindows) {
+        final result = await Process.run('chmod', ['600', tmp.path]);
+        if (result.exitCode != 0) {
+          throw StateError('无法将配置文件权限设为 600');
+        }
+      }
+      await tmp.writeAsString(
+          jsonEncode({
+            'accounts': accounts.map((e) => e.toJson()).toList(),
+            'aah_keys': aahKeys.map((e) => e.toJson()).toList(),
+            'settings': settings.toJson(),
+          }),
+          flush: true);
+      await tmp.rename(f.path);
+    } catch (_) {
+      if (tmp.existsSync()) await tmp.delete();
+      rethrow;
     }
-    await tmp.rename(f.path);
   }
 }

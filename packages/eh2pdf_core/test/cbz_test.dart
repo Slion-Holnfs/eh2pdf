@@ -14,8 +14,7 @@ void main() {
 
     final cbz = await CbzExporter.export(
         imagePaths: [f1.path, f2.path], outPath: '${dir.path}/out.cbz');
-    final archive =
-        ar.ZipDecoder().decodeBytes(await cbz.readAsBytes());
+    final archive = ar.ZipDecoder().decodeBytes(await cbz.readAsBytes());
     final names =
         archive.files.where((f) => f.isFile).map((f) => f.name).toList();
     expect(names, containsAll(['001.jpg', '002.jpg']));
@@ -42,8 +41,7 @@ void main() {
       meta: meta,
     );
     final archive = ar.ZipDecoder().decodeBytes(await cbz.readAsBytes());
-    final info =
-        archive.files.firstWhere((f) => f.name == 'ComicInfo.xml');
+    final info = archive.files.firstWhere((f) => f.name == 'ComicInfo.xml');
     final xml = String.fromCharCodes(info.content);
     expect(xml, contains('<Title>A &amp; B &lt;C&gt; &quot;D&quot;</Title>'));
     expect(xml, contains('<Writer>toby</Writer>'));
@@ -67,4 +65,3 @@ void main() {
     expect(xml, contains('<Manga>No</Manga>'));
   });
 }
-

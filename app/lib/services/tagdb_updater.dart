@@ -25,8 +25,11 @@ class TagDbAutoUpdater {
               Duration(hours: s.tagDbAutoUpdateHours)) {
         return; // 未到间隔
       }
-      await TagDb.fetch(Config.dataDirPath,
-          proxy: s.globalProxy, userAgent: s.userAgent);
+      await TagDb.fetch(
+        Config.dataDirPath,
+        proxy: s.globalProxy,
+        userAgent: s.userAgent,
+      );
     } catch (_) {
       // 自动更新失败不打扰用户(设置页可手动重试)
     } finally {

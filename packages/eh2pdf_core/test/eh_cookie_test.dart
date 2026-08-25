@@ -22,8 +22,8 @@ void main() {
 
     test('igneous 特殊值视为缺失', () {
       for (final v in ['null', 'mystery', 'deleted']) {
-        final c = EhCookie.parse(
-            'ipb_member_id=1; ipb_pass_hash=aa; igneous=$v');
+        final c =
+            EhCookie.parse('ipb_member_id=1; ipb_pass_hash=aa; igneous=$v');
         expect(c!.igneous, isNull, reason: 'igneous=$v');
       }
     });
@@ -37,10 +37,8 @@ void main() {
     });
 
     test('toHeader 组装', () {
-      const c = EhCookie(
-          ipbMemberId: '9', ipbPassHash: 'aa', igneous: 'bb');
-      expect(c.toHeader(),
-          'ipb_member_id=9; ipb_pass_hash=aa; igneous=bb');
+      const c = EhCookie(ipbMemberId: '9', ipbPassHash: 'aa', igneous: 'bb');
+      expect(c.toHeader(), 'ipb_member_id=9; ipb_pass_hash=aa; igneous=bb');
       const c2 = EhCookie(ipbMemberId: '9', ipbPassHash: 'aa');
       expect(c2.toHeader(), 'ipb_member_id=9; ipb_pass_hash=aa');
     });

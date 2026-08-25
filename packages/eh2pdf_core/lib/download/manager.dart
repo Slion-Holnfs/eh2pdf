@@ -35,8 +35,17 @@ class DownloadManager {
     AahClient? aahClient,
     this.pool,
     OfficialArchiver? archiver,
-  })  : aahClient = aahClient ?? AahClient(),
-        archiver = archiver ?? OfficialArchiver();
+    Duration networkTimeout = const Duration(minutes: 2),
+  })  : aahClient = aahClient ??
+            AahClient(
+              connectTimeout: networkTimeout,
+              receiveTimeout: networkTimeout,
+            ),
+        archiver = archiver ??
+            OfficialArchiver(
+              connectTimeout: networkTimeout,
+              receiveTimeout: networkTimeout,
+            );
 
   final EhClient client;
   final DirectDownloader direct;
@@ -84,10 +93,12 @@ class DownloadManager {
         pool!.reportSuccess(used);
         return DownloadResult(
           imagePaths: paths,
-          provenance: 'aah(${res.cached ? '缓存命中' : '新解析'}${res.gpCost != null ? ',GP=${res.gpCost}' : ''})',
+          provenance:
+              'aah(${res.cached ? '缓存命中' : '新解析'}${res.gpCost != null ? ',GP=${res.gpCost}' : ''})',
         );
       } on AahException catch (e) {
-        if (used != null) pool!.reportFailure(used, auth: e is AahAuthException);
+        if (used != null)
+          pool!.reportFailure(used, auth: e is AahAuthException);
         if (source == 'aah') rethrow;
         // auto:落回回退链
       } on PoolExhaustedException {
@@ -118,7 +129,8 @@ class DownloadManager {
           cacheRoot,
           expectCount: meta.filecount,
         );
-        return DownloadResult(imagePaths: paths, provenance: 'official($dltype)');
+        return DownloadResult(
+            imagePaths: paths, provenance: 'official($dltype)');
       } on OfficialArchiveException {
         rethrow; // 显式要求官方时不静默降级,让用户看到站点错误(如 GP 不足)
       }

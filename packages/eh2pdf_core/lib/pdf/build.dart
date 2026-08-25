@@ -49,7 +49,8 @@ Future<Uint8List> _convertToJpeg(Uint8List bytes, int quality) async {
 /// 其上下文父链会拖住持有 ReceivePort 的池实例,跨 isolate 发送会被拒
 /// (Illegal argument: object is unsendable)。此函数的上下文只含
 /// raw / quality 等可发送值。
-Future<Uint8List> _submitTranscode(IsolatePool pool, Uint8List raw, int quality) {
+Future<Uint8List> _submitTranscode(
+    IsolatePool pool, Uint8List raw, int quality) {
   final q = quality;
   return pool.run(() => _convertToJpeg(raw, q));
 }
@@ -92,8 +93,7 @@ class PdfBuilder {
     final doc = pw.Document(
       title: meta?.title,
       author: meta?.uploader,
-      subject:
-          meta == null || meta.tags.isEmpty ? null : meta.tags.join(', '),
+      subject: meta == null || meta.tags.isEmpty ? null : meta.tags.join(', '),
       creator: 'eh2pdf',
       compress: compress,
     );
@@ -242,23 +242,22 @@ Future<File> _packWorker(PdfBuildOptions o) async {
       userAgent: o.userAgent,
     ).resolve(configured: o.cjkFont);
     if (font != null) {
-      final tagDb =
-          (o.tagNamespaces.isEmpty && o.tagTags.isEmpty)
-              ? null
-              : TagDb(
-                  namespaces: o.tagNamespaces,
-                  tags: o.tagTags,
-                  version: '',
-                );
-      doc.addPage(CoverBuilder.buildPage(meta: o.meta!, font: font, tagDb: tagDb));
+      final tagDb = (o.tagNamespaces.isEmpty && o.tagTags.isEmpty)
+          ? null
+          : TagDb(
+              namespaces: o.tagNamespaces,
+              tags: o.tagTags,
+              version: '',
+            );
+      doc.addPage(
+          CoverBuilder.buildPage(meta: o.meta!, font: font, tagDb: tagDb));
     }
   }
 
   // CBZ 与 PDF 并行(CBZ 在临时 isolate 中执行;File 不可跨 isolate,
   // 闭包返回路径字符串)
-  final cbzF = o.cbzPath == null
-      ? null
-      : _runCbz(o.imagePaths, o.cbzPath!, o.meta);
+  final cbzF =
+      o.cbzPath == null ? null : _runCbz(o.imagePaths, o.cbzPath!, o.meta);
 
   // 有界窗口流水线:窗口 4 页在途,非 JPEG 经 Isolate.run 并行转码
   const window = 4;

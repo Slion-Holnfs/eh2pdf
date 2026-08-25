@@ -52,7 +52,8 @@ class _SettingsPageState extends State<SettingsPage> {
     _retry = TextEditingController(text: '${s.retry}');
     _timeout = TextEditingController(text: '${s.timeoutSeconds}');
     _jitter = TextEditingController(
-        text: s.delayJitter.map((e) => e.toString()).join(', '));
+      text: s.delayJitter.map((e) => e.toString()).join(', '),
+    );
     _cjkFont = TextEditingController(text: s.cjkFont ?? '');
     _userAgent = TextEditingController(text: s.userAgent ?? '');
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
@@ -103,41 +104,47 @@ class _SettingsPageState extends State<SettingsPage> {
     final s = cfg.settings;
     final updated = AppSettings(
       processing: s.processing,
-      downloadDir:
-          _downloadDir.text.trim().isEmpty ? null : _downloadDir.text.trim(),
+      downloadDir: _downloadDir.text.trim().isEmpty
+          ? null
+          : _downloadDir.text.trim(),
       cacheDir: _cacheDir.text.trim().isEmpty ? null : _cacheDir.text.trim(),
       maxConcurrency: _maxConcurrency,
       packConcurrency: _packConcurrency,
-      retry: int.tryParse(_retry.text) ?? s.retry,
-      timeoutSeconds: int.tryParse(_timeout.text) ?? s.timeoutSeconds,
+      retry: (int.tryParse(_retry.text) ?? s.retry).clamp(1, 10),
+      timeoutSeconds: (int.tryParse(_timeout.text) ?? s.timeoutSeconds).clamp(
+        1,
+        600,
+      ),
       archiveSource: _archiveSource,
       archiveDltype: _archiveDltype,
       directConcurrency: _directConcurrency,
-      delayJitter: _jitter.text
-          .split(',')
-          .map((e) => double.tryParse(e.trim()))
-          .whereType<double>()
-          .toList(),
+      delayJitter: AppSettings.normalizeDelayJitter(
+        _jitter.text
+            .split(',')
+            .map((e) => double.tryParse(e.trim()))
+            .whereType<double>(),
+      ),
       pdfCover: _pdfCover,
       jpegQuality: _jpegQuality.round(),
-      cjkFont:
-          _cjkFont.text.trim().isEmpty ? null : _cjkFont.text.trim(),
-      userAgent:
-          _userAgent.text.trim().isEmpty ? null : _userAgent.text.trim(),
-      globalProxy:
-          _globalProxy.text.trim().isEmpty ? null : _globalProxy.text.trim(),
+      cjkFont: _cjkFont.text.trim().isEmpty ? null : _cjkFont.text.trim(),
+      userAgent: _userAgent.text.trim().isEmpty ? null : _userAgent.text.trim(),
+      globalProxy: _globalProxy.text.trim().isEmpty
+          ? null
+          : _globalProxy.text.trim(),
       domainFronting: _domainFronting,
       preferJapaneseTitle: _preferJapaneseTitle,
       tagDbAutoUpdateHours: _tagDbAutoHours,
       enablePreview: _enablePreview,
     );
-    await Config(accounts: cfg.accounts, aahKeys: cfg.aahKeys, settings: updated)
-        .save();
+    await Config(
+      accounts: cfg.accounts,
+      aahKeys: cfg.aahKeys,
+      settings: updated,
+    ).save();
     CoordinatorHost.instance.reloadConfig();
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已保存(新任务生效;任务并发数需重启应用)')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已保存(新任务生效;任务并发数需重启应用)')));
     }
   }
 
@@ -162,8 +169,9 @@ class _SettingsPageState extends State<SettingsPage> {
       if (dir != null) setState(() => ctrl.text = dir);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('无法打开系统目录选择器($e),可直接在上方输入路径')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('无法打开系统目录选择器($e),可直接在上方输入路径')));
       }
     }
   }
@@ -189,8 +197,9 @@ class _SettingsPageState extends State<SettingsPage> {
             contentPadding: EdgeInsets.zero,
             title: const Text('标题优先日语原版'),
             subtitle: const Text(
-                '图廊标题默认显示日语原版(与 JHenTai preferJapaneseTitle 一致);'
-                '关闭后显示罗马音/翻译标题'),
+              '图廊标题默认显示日语原版(与 JHenTai preferJapaneseTitle 一致);'
+              '关闭后显示罗马音/翻译标题',
+            ),
             value: _preferJapaneseTitle,
             onChanged: (v) => setState(() => _preferJapaneseTitle = v),
           ),
@@ -198,8 +207,9 @@ class _SettingsPageState extends State<SettingsPage> {
             contentPadding: EdgeInsets.zero,
             title: const Text('转前预览'),
             subtitle: const Text(
-                '元数据解析完成后先展示画廊封面/标题/标签并等待确认,再开始下载;'
-                '关闭后「确认后开始」不再生效,任务直接下载(新任务生效)'),
+              '元数据解析完成后先展示画廊封面/标题/标签并等待确认,再开始下载;'
+              '关闭后「确认后开始」不再生效,任务直接下载(新任务生效)',
+            ),
             value: _enablePreview,
             onChanged: (v) => setState(() => _enablePreview = v),
           ),
@@ -220,10 +230,8 @@ class _SettingsPageState extends State<SettingsPage> {
               IconButton(
                 tooltip: '系统路径选择器',
                 icon: const Icon(Icons.folder_open),
-                onPressed: () => _pickDir(
-                  _downloadDir,
-                  defaultPath: Config().downloadDir,
-                ),
+                onPressed: () =>
+                    _pickDir(_downloadDir, defaultPath: Config().downloadDir),
               ),
             ],
           ),
@@ -243,10 +251,8 @@ class _SettingsPageState extends State<SettingsPage> {
               IconButton(
                 tooltip: '系统路径选择器',
                 icon: const Icon(Icons.folder_open),
-                onPressed: () => _pickDir(
-                  _cacheDir,
-                  defaultPath: Config().cacheRootDir,
-                ),
+                onPressed: () =>
+                    _pickDir(_cacheDir, defaultPath: Config().cacheRootDir),
               ),
             ],
           ),
@@ -308,8 +314,9 @@ class _SettingsPageState extends State<SettingsPage> {
           TextField(
             controller: _jitter,
             decoration: const InputDecoration(
-                labelText: '限速抖动区间(秒, 逗号分隔)',
-                hintText: '如 1.0, 4.0'),
+              labelText: '限速抖动区间(秒, 逗号分隔)',
+              hintText: '如 1.0, 4.0',
+            ),
           ),
           _section('归档'),
           DropdownButtonFormField<String>(
@@ -319,8 +326,7 @@ class _SettingsPageState extends State<SettingsPage> {
               DropdownMenuItem(value: 'aah', child: Text('仅 AAH')),
               DropdownMenuItem(value: 'official', child: Text('官方归档(消耗 GP)')),
             ],
-            onChanged: (v) =>
-                setState(() => _archiveSource = v ?? 'auto'),
+            onChanged: (v) => setState(() => _archiveSource = v ?? 'auto'),
             decoration: const InputDecoration(labelText: '归档来源'),
           ),
           DropdownButtonFormField<String>(
@@ -354,20 +360,24 @@ class _SettingsPageState extends State<SettingsPage> {
           TextField(
             controller: _cjkFont,
             decoration: const InputDecoration(
-                labelText: 'CJK 字体路径(可选,自动探测系统字体)'),
+              labelText: 'CJK 字体路径(可选,自动探测系统字体)',
+            ),
           ),
           _section('标签汉化 (EhTagTranslation)'),
           ListTile(
             contentPadding: EdgeInsets.zero,
-            title: Text(_tagDbLoading
-                ? '更新中...'
-                : _tagDbVersion == null
-                    ? '未安装(转换时自动下载)'
-                    : '版本: $_tagDbVersion'),
+            title: Text(
+              _tagDbLoading
+                  ? '更新中...'
+                  : _tagDbVersion == null
+                  ? '未安装(转换时自动下载)'
+                  : '版本: $_tagDbVersion',
+            ),
             subtitle: _tagDbUpdatedAt == null
                 ? const Text('标签中文翻译库,数据来自 EhTagTranslation/Database')
                 : Text(
-                    '更新时间: ${_tagDbUpdatedAt!.toLocal().toString().substring(0, 16)}'),
+                    '更新时间: ${_tagDbUpdatedAt!.toLocal().toString().substring(0, 16)}',
+                  ),
             trailing: IconButton(
               tooltip: '手动更新',
               icon: const Icon(Icons.refresh),
@@ -403,8 +413,9 @@ class _SettingsPageState extends State<SettingsPage> {
             contentPadding: EdgeInsets.zero,
             title: const Text('域名前置(Domain Fronting)'),
             subtitle: const Text(
-                '直连站点 IP 并保持 Host 头(IP 池与 JHenTai 同源),'
-                '用于绕过 DNS 污染/SNI 封锁;失败 IP 自动拉黑 5 分钟'),
+              '直连站点 IP 并保持 Host 头(IP 池与 JHenTai 同源),'
+              '用于绕过 DNS 污染/SNI 封锁;失败 IP 自动拉黑 5 分钟',
+            ),
             value: _domainFronting,
             onChanged: (v) => setState(() => _domainFronting = v),
           ),
@@ -431,10 +442,12 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _section(String title) => Padding(
-        padding: const EdgeInsets.only(top: 16, bottom: 8),
-        child: Text(title,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-      );
+    padding: const EdgeInsets.only(top: 16, bottom: 8),
+    child: Text(
+      title,
+      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+    ),
+  );
 
   /// 手动更新 EhTagTranslation(镜像 JHenTai tagTranslationService
   /// fetchDataFromGithub:下载 release 资产 → 解析 → 本地缓存,展示版本)。
@@ -442,17 +455,20 @@ class _SettingsPageState extends State<SettingsPage> {
     setState(() => _tagDbLoading = true);
     try {
       final s = Config.load().settings;
-      final db = await TagDb.fetch(Config.dataDirPath,
-          proxy: s.globalProxy, userAgent: s.userAgent);
+      final db = await TagDb.fetch(
+        Config.dataDirPath,
+        proxy: s.globalProxy,
+        userAgent: s.userAgent,
+      );
       if (!mounted) return;
       setState(() {
         _tagDbLoading = false;
         _tagDbVersion = db.version;
         _tagDbUpdatedAt = db.updatedAt;
       });
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content:
-              Text('标签库已更新至 ${db.version}(${db.tagCount} 个标签)')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('标签库已更新至 ${db.version}(${db.tagCount} 个标签)')),
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _tagDbLoading = false);

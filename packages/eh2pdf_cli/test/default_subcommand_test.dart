@@ -15,8 +15,7 @@ void main() {
   });
 
   test('已含子命令时不动', () {
-    expect(applyDefaultSubcommands(['accounts', 'test']),
-        ['accounts', 'test']);
+    expect(applyDefaultSubcommands(['accounts', 'test']), ['accounts', 'test']);
     expect(applyDefaultSubcommands(['keys', 'add', '--label', 'x']),
         ['keys', 'add', '--label', 'x']);
     expect(applyDefaultSubcommands(['tags', 'update']), ['tags', 'update']);

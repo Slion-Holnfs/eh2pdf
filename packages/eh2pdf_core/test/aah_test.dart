@@ -1,5 +1,25 @@
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:dio/dio.dart';
 import 'package:test/test.dart';
+
+class _AahAdapter implements HttpClientAdapter {
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    if (options.path.endsWith('/start')) {
+      return ResponseBody.fromBytes(const [1], 302,
+          headers: {
+            'location': ['https://127.0.0.1/final.zip'],
+          });
+    }
+    return ResponseBody.fromBytes(const [0x50, 0x4B, 0x03, 0x04], 200);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 void main() {
   final aah = AahClient();
@@ -39,10 +59,24 @@ void main() {
   });
 
   test('合法 https 公网地址通过校验(不抛 AahException)', () async {
-    // 只测校验分支:请求会因网络失败抛 DioException,但不是 AahException
+    final aah = AahClient(
+      dio: Dio()..httpClientAdapter = _AahAdapter(),
+      hostResolver: (_) async => [InternetAddress('8.8.8.8')],
+    );
     await expectLater(
       aah.downloadArchive('https://example-archive-at-home.org/x.zip'),
-      throwsA(isNot(isA<AahException>())),
+      completion(isA<Uint8List>()),
+    );
+  });
+
+  test('重定向再次校验公网地址,禁止跳入环回地址', () async {
+    final aah = AahClient(
+      dio: Dio()..httpClientAdapter = _AahAdapter(),
+      hostResolver: (_) async => [InternetAddress('8.8.8.8')],
+    );
+    await expectLater(
+      aah.downloadArchive('https://archive.example/start'),
+      throwsA(isA<AahException>()),
     );
   });
 }

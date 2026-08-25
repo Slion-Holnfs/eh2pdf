@@ -63,8 +63,11 @@ class _BrowseSheetState extends State<BrowseSheet> {
     try {
       final s = Config.load().settings;
       var db = await TagDb.loadOrNull(Config.dataDirPath);
-      db ??= await TagDb.fetch(Config.dataDirPath,
-          proxy: s.globalProxy, userAgent: s.userAgent);
+      db ??= await TagDb.fetch(
+        Config.dataDirPath,
+        proxy: s.globalProxy,
+        userAgent: s.userAgent,
+      );
       if (mounted) setState(() => _tagDb = db);
     } catch (_) {
       // 无网络时仅无汉化/联想,列表仍可用
@@ -100,8 +103,9 @@ class _BrowseSheetState extends State<BrowseSheet> {
   void _applySuggestion(TagAutocomplete s) {
     final text = _termController.text;
     _termController.text = text.substring(0, s.matchStart) + s.insert;
-    _termController.selection =
-        TextSelection.collapsed(offset: _termController.text.length);
+    _termController.selection = TextSelection.collapsed(
+      offset: _termController.text.length,
+    );
     _searchFocus.requestFocus();
     setState(() => _suggestions = const []);
   }
@@ -117,7 +121,8 @@ class _BrowseSheetState extends State<BrowseSheet> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(
-        color: _hexColor(st?.background) ??
+        color:
+            _hexColor(st?.background) ??
             theme.colorScheme.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(10),
       ),
@@ -145,12 +150,12 @@ class _BrowseSheetState extends State<BrowseSheet> {
         .trim();
     final selected = _selected.contains(e.gid);
     void toggle() => setState(() {
-          if (selected) {
-            _selected.remove(e.gid);
-          } else {
-            _selected.add(e.gid);
-          }
-        });
+      if (selected) {
+        _selected.remove(e.gid);
+      } else {
+        _selected.add(e.gid);
+      }
+    });
     // 封面放在标题与标签的左端(自定义行布局;整行可点选)
     return InkWell(
       onTap: toggle,
@@ -181,13 +186,14 @@ class _BrowseSheetState extends State<BrowseSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(e.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w500)),
+                  Text(
+                    e.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w500),
+                  ),
                   if (meta.isNotEmpty)
-                    Text(meta,
-                        style: Theme.of(context).textTheme.bodySmall),
+                    Text(meta, style: Theme.of(context).textTheme.bodySmall),
                   if (e.tags.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
@@ -198,9 +204,10 @@ class _BrowseSheetState extends State<BrowseSheet> {
                           for (final t in e.tags.take(6))
                             _tagChip(t, e.tagStyles[t]),
                           if (e.tags.length > 6)
-                            Text('+${e.tags.length - 6}',
-                                style:
-                                    Theme.of(context).textTheme.bodySmall),
+                            Text(
+                              '+${e.tags.length - 6}',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
                         ],
                       ),
                     ),
@@ -220,14 +227,10 @@ class _BrowseSheetState extends State<BrowseSheet> {
         if (_selected.contains(e.gid)) e.galleryUrl,
     ];
     if (urls.isEmpty) return;
-    state.submitBatch(
-      urls,
-      const ConvertOptions(requireConfirm: true),
-    );
+    state.submitBatch(urls, const ConvertOptions(requireConfirm: true));
     Navigator.of(context).pop();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入 ${urls.length} 个任务')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已加入 ${urls.length} 个任务')));
   }
 
   @override
@@ -242,9 +245,10 @@ class _BrowseSheetState extends State<BrowseSheet> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
               child: Row(
                 children: [
-                  const Text('从站点导入',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                  const Text(
+                    '从站点导入',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
                   const Spacer(),
                   if (_accounts.isNotEmpty)
                     DropdownButton<String>(
@@ -325,7 +329,8 @@ class _BrowseSheetState extends State<BrowseSheet> {
                     color: Theme.of(context).colorScheme.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                        color: Theme.of(context).colorScheme.outlineVariant),
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
                   ),
                   child: ListView.builder(
                     shrinkWrap: true,
@@ -333,19 +338,20 @@ class _BrowseSheetState extends State<BrowseSheet> {
                     itemCount: _suggestions.length,
                     itemBuilder: (_, i) {
                       final s = _suggestions[i];
-                      final nsText =
-                          s.nsZh == s.namespace ? s.namespace : s.nsZh;
+                      final nsText = s.nsZh == s.namespace
+                          ? s.namespace
+                          : s.nsZh;
                       return ListTile(
                         dense: true,
                         visualDensity: const VisualDensity(vertical: -2),
-                        leading:
-                            const Icon(Icons.sell_outlined, size: 18),
-                        title: Text('$nsText · ${s.key}',
-                            style: const TextStyle(fontSize: 13)),
+                        leading: const Icon(Icons.sell_outlined, size: 18),
+                        title: Text(
+                          '$nsText · ${s.key}',
+                          style: const TextStyle(fontSize: 13),
+                        ),
                         subtitle: s.zh == s.key
                             ? null
-                            : Text(s.zh,
-                                style: const TextStyle(fontSize: 12)),
+                            : Text(s.zh, style: const TextStyle(fontSize: 12)),
                         onTap: () => _applySuggestion(s),
                       );
                     },
@@ -355,27 +361,30 @@ class _BrowseSheetState extends State<BrowseSheet> {
             if (_accounts.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(12),
-                child: Text('没有启用的账号:收藏夹/搜索需要登录态。请先在「账号」页添加。',
-                    style: TextStyle(color: Colors.orange)),
+                child: Text(
+                  '没有启用的账号:收藏夹/搜索需要登录态。请先在「账号」页添加。',
+                  style: TextStyle(color: Colors.orange),
+                ),
               ),
             Expanded(
               child: state.browseLoading
                   ? const Center(child: CircularProgressIndicator())
                   : state.browseError != null
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Text(state.browseError!,
-                                style: const TextStyle(color: Colors.red)),
-                          ),
-                        )
-                      : state.browseEntries.isEmpty
-                          ? const Center(child: Text('(无结果)'))
-                          : ListView.builder(
-                              itemCount: state.browseEntries.length,
-                              itemBuilder: (_, i) =>
-                                  _entryTile(state.browseEntries[i]),
-                            ),
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          state.browseError!,
+                          style: const TextStyle(color: Colors.red),
+                        ),
+                      ),
+                    )
+                  : state.browseEntries.isEmpty
+                  ? const Center(child: Text('(无结果)'))
+                  : ListView.builder(
+                      itemCount: state.browseEntries.length,
+                      itemBuilder: (_, i) => _entryTile(state.browseEntries[i]),
+                    ),
             ),
             Padding(
               padding: const EdgeInsets.all(12),

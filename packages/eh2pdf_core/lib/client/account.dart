@@ -43,7 +43,11 @@ class AccountChecker {
   /// 2. 访问 exhentai.org 探测权限(sad panda 判定)。
   Future<AccountCheckResult> check(Account account) async {
     final session = EhSession(account: account, proxy: account.proxy);
-    final opts = Options(headers: session.headers(), validateStatus: (s) => true);
+    final opts = Options(
+      headers: session.headers(),
+      followRedirects: false,
+      validateStatus: (s) => true,
+    );
     final notes = <String>[];
 
     if (account.igneous == null || account.igneous!.isEmpty) {
@@ -77,10 +81,8 @@ class AccountChecker {
             loggedIn = false;
             notes.add('论坛 profile 页显示未登录(.pcen)');
           } else {
-            final profileName =
-                doc.querySelector('#profilename')?.text.trim();
-            final homeName =
-                doc.querySelector('.home > b > a')?.text.trim();
+            final profileName = doc.querySelector('#profilename')?.text.trim();
+            final homeName = doc.querySelector('.home > b > a')?.text.trim();
             username = (profileName != null && profileName.isNotEmpty)
                 ? profileName
                 : homeName;

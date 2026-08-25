@@ -43,8 +43,10 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
 
   Future<void> _openBrowser() async {
     try {
-      await launchUrl(Uri.parse(_loginUrl),
-          mode: LaunchMode.externalApplication);
+      await launchUrl(
+        Uri.parse(_loginUrl),
+        mode: LaunchMode.externalApplication,
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -65,8 +67,10 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
             Row(
               children: [
                 Expanded(
-                  child: Text('浏览器登录',
-                      style: Theme.of(context).textTheme.titleMedium),
+                  child: Text(
+                    '浏览器登录',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
                 ),
                 IconButton(
                   tooltip: '重新扫描',
@@ -100,8 +104,10 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
                 style: Theme.of(context).textTheme.bodySmall,
               )
             else ...[
-              Text('找到 ${_sources!.length} 个登录 Cookie,点击导入:',
-                  style: Theme.of(context).textTheme.bodyMedium),
+              Text(
+                '找到 ${_sources!.length} 个登录 Cookie,点击导入:',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
               const SizedBox(height: 4),
               Flexible(
                 child: ListView.builder(
@@ -112,13 +118,17 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
                     return ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      leading: Icon(s.site == EhSite.exhentai
-                          ? Icons.verified_outlined
-                          : Icons.person_outline),
+                      leading: Icon(
+                        s.site == EhSite.exhentai
+                            ? Icons.verified_outlined
+                            : Icons.person_outline,
+                      ),
                       title: Text(s.display),
-                      subtitle: Text(s.site == EhSite.exhentai
-                          ? '含 igneous,可用于 exhentai'
-                          : 'e-hentai 登录态'),
+                      subtitle: Text(
+                        s.site == EhSite.exhentai
+                            ? '含 igneous,可用于 exhentai'
+                            : 'e-hentai 登录态',
+                      ),
                       onTap: () => Navigator.of(context).pop(s.ehCookie),
                     );
                   },

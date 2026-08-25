@@ -45,8 +45,7 @@ class EhCookie {
 enum EhSite { ehentai, exhentai }
 
 extension EhSiteExt on EhSite {
-  String get host =>
-      this == EhSite.ehentai ? 'e-hentai.org' : 'exhentai.org';
+  String get host => this == EhSite.ehentai ? 'e-hentai.org' : 'exhentai.org';
 
   String get apiUrl => this == EhSite.ehentai
       ? 'https://api.e-hentai.org/api.php'
@@ -209,7 +208,9 @@ class Account {
         igneous: json['igneous'] as String?,
         rawCookie: json['raw_cookie'] as String?,
         proxy: json['proxy'] as String?,
-        throttleSeconds: (json['throttle_seconds'] as num?)?.toDouble() ?? 3.0,
+        throttleSeconds: ((json['throttle_seconds'] as num?)?.toDouble() ?? 3.0)
+            .clamp(0, 3600)
+            .toDouble(),
         enabled: json['enabled'] as bool? ?? true,
         exhentaiOk: json['exhentai_ok'] as bool?,
       );
@@ -303,8 +304,8 @@ class GalleryEntry {
         tagStyles: {
           for (final e
               in (json['tag_styles'] as Map?)?.entries ?? const <MapEntry>[])
-            e.key as String:
-                GalleryTagStyle.fromJson((e.value as Map).cast<String, dynamic>()),
+            e.key as String: GalleryTagStyle.fromJson(
+                (e.value as Map).cast<String, dynamic>()),
         },
       );
 }
@@ -413,6 +414,23 @@ class AppSettings {
   /// 下载,不再进入 awaitingConfirm。
   final bool enablePreview;
 
+  /// 将用户配置的重试次数限制在可控范围内。
+  int get retryAttempts => retry.clamp(1, 10);
+
+  /// 将延迟配置规范化为 [最小秒数, 最大秒数]。
+  List<double> get normalizedDelayJitter => normalizeDelayJitter(delayJitter);
+
+  static List<double> normalizeDelayJitter(Iterable<double> values) {
+    final valid = values
+        .where((v) => v.isFinite && v >= 0)
+        .take(8)
+        .toList(growable: true)
+      ..sort();
+    if (valid.isEmpty) return const [1.0, 4.0];
+    if (valid.length == 1) return [valid.single, valid.single];
+    return [valid.first, valid.last];
+  }
+
   Map<String, Object?> toJson() => {
         'processing': processing,
         'download_dir': downloadDir,
@@ -453,25 +471,30 @@ class AppSettings {
       processing: json['processing'] as String? ?? 'local',
       downloadDir: json['download_dir'] as String?,
       cacheDir: json['cache_dir'] as String?,
-      maxConcurrency: json['max_concurrency'] as int? ?? 4,
-      packConcurrency: (json['pack_concurrency'] as num?)?.toInt() ?? 4,
-      retry: json['retry'] as int? ?? 3,
-      timeoutSeconds: json['timeout_seconds'] as int? ?? 30,
+      maxConcurrency:
+          ((json['max_concurrency'] as num?)?.toInt() ?? 4).clamp(1, 16),
+      packConcurrency:
+          ((json['pack_concurrency'] as num?)?.toInt() ?? 4).clamp(1, 16),
+      retry: ((json['retry'] as num?)?.toInt() ?? 3).clamp(1, 10),
+      timeoutSeconds:
+          ((json['timeout_seconds'] as num?)?.toInt() ?? 30).clamp(1, 600),
       archiveSource: archive['source'] as String? ?? 'auto',
       archiveDltype: archive['dltype'] as String? ?? 'org',
-      directConcurrency: direct['image_concurrency'] as int? ?? 4,
-      delayJitter: (direct['delay_jitter_s'] as List? ?? const [1.0, 4.0])
-          .map((e) => (e as num).toDouble())
-          .toList(growable: false),
+      directConcurrency:
+          ((direct['image_concurrency'] as num?)?.toInt() ?? 4).clamp(1, 16),
+      delayJitter: normalizeDelayJitter(
+          (direct['delay_jitter_s'] as List? ?? const [1.0, 4.0])
+              .whereType<num>()
+              .map((e) => e.toDouble())),
       pdfCover: pdf['cover'] as bool? ?? true,
-      jpegQuality: (pdf['jpeg_quality'] as num?)?.toInt() ?? 95,
+      jpegQuality: ((pdf['jpeg_quality'] as num?)?.toInt() ?? 95).clamp(1, 100),
       cjkFont: pdf['cjk_font'] as String?,
       userAgent: http['user_agent'] as String?,
       globalProxy: http['proxy'] as String?,
       domainFronting: http['domain_fronting'] as bool? ?? false,
-      preferJapaneseTitle:
-          gallery['prefer_japanese_title'] as bool? ?? true,
-      tagDbAutoUpdateHours: (tags['auto_update_hours'] as num?)?.toInt() ?? 24,
+      preferJapaneseTitle: gallery['prefer_japanese_title'] as bool? ?? true,
+      tagDbAutoUpdateHours:
+          ((tags['auto_update_hours'] as num?)?.toInt() ?? 24).clamp(0, 8760),
       enablePreview: preview['enable'] as bool? ?? true,
     );
   }

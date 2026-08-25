@@ -6,6 +6,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:html/parser.dart' as html_parser;
@@ -19,6 +20,7 @@ import '../models.dart';
 import '../parser.dart';
 import 'error_page.dart';
 import 'manifest.dart';
+import '../client/url_policy.dart';
 
 /// 单页处理结果:复用缓存(已计入起始进度)还是新完成。
 enum PageOutcome { reused, completed }
@@ -53,6 +55,8 @@ class DirectDownloader {
     this.concurrency = 2,
     this.retries = 5, // 与 JHenTai _maxRetryTimes 一致
     this.pageDelayMs = 800,
+    this.pageDelayMinMs,
+    this.pageDelayMaxMs,
     this.imageSize = 'resample',
   });
 
@@ -67,6 +71,8 @@ class DirectDownloader {
 
   /// 每张图页之间的随机延迟基数(ms),防风控。
   final int pageDelayMs;
+  final int? pageDelayMinMs;
+  final int? pageDelayMaxMs;
 
   final Random _rand = Random();
 
@@ -135,8 +141,11 @@ class DirectDownloader {
         GalleryManifest.load(cacheRoot, meta.gid, token: meta.token);
 
     final queue = Queue<int>.from(List.generate(pages.length, (i) => i));
-    var done = manifest.pages.values
-        .where((entry) => isManifestEntryCompatible(entry, size))
+    final pageUrls = {for (final (path, n) in pages) n: path};
+    var done = manifest.pages.entries
+        .where((entry) =>
+            pageUrls[entry.key] == entry.value.url &&
+            isManifestEntryCompatible(entry.value, size))
         .length
         .clamp(0, pages.length);
     final total = pages.length;
@@ -172,8 +181,11 @@ class DirectDownloader {
           onProgress?.call(done, total);
         }
         if (queue.isNotEmpty && !fatal) {
-          await Future<void>.delayed(Duration(
-              milliseconds: pageDelayMs ~/ 2 + _rand.nextInt(pageDelayMs)));
+          final minMs = (pageDelayMinMs ?? pageDelayMs ~/ 2).clamp(0, 3600000);
+          final maxMs = (pageDelayMaxMs ?? pageDelayMs).clamp(minMs, 3600000);
+          final span = max(1, maxMs - minMs + 1);
+          await Future<void>.delayed(
+              Duration(milliseconds: minMs + _rand.nextInt(span)));
         }
       }
     }
@@ -211,6 +223,7 @@ class DirectDownloader {
     final entry = manifest.pages[n];
     if (entry != null &&
         entry.file != null &&
+        entry.url == pagePath &&
         isManifestEntryCompatible(entry, imageSize)) {
       final f = File(p.join(dir, entry.file!));
       if (f.existsSync() && sha1Hex(await f.readAsBytes()) == entry.sha1) {
@@ -230,6 +243,7 @@ class DirectDownloader {
             sha1: sha1Hex(await f.readAsBytes()),
             file: p.basename(f.path),
             size: imageSize,
+            url: pagePath,
           );
           onPageDone();
           return PageOutcome.completed;
@@ -248,18 +262,17 @@ class DirectDownloader {
         final cand = candidates.first;
         // 图片下载同样受账号限速器约束(此前仅图页请求限速,
         // 下载绕过会把实际请求频率推高到并发 × 随机延迟)
-        await client.limiter.acquire();
         final hdrs = client.session.headers();
         // 仅向 EH 及其图片服务域携带登录 Cookie;第三方图床/CDN 不需要
         // 凭据,带过去反而跨源泄露风险
-        if (!_cookieAllowedFor(Uri.parse(cand.url).host)) {
+        final candUri = Uri.tryParse(cand.url);
+        if (candUri == null || !isAllowedImageUri(candUri)) {
+          throw StateError('图片 URL 不在 HTTPS 图片服务白名单内: ${cand.url}');
+        }
+        if (!_cookieAllowedFor(candUri.host)) {
           hdrs.remove('Cookie');
         }
-        await _dio.download(
-          cand.url,
-          part,
-          options: Options(headers: hdrs),
-        );
+        await _downloadWithResume(candUri, part, hdrs);
         final bytes = await File(part).readAsBytes();
         if (!isImageMagic(bytes)) {
           // 非图片内容 → 按 JHenTai 规则识别错误页
@@ -295,6 +308,7 @@ class DirectDownloader {
           file: p.basename(dest),
           fshash: info.originalHash,
           size: imageSize,
+          url: pagePath,
         );
         onPageDone();
         return PageOutcome.completed;
@@ -319,6 +333,108 @@ class DirectDownloader {
     }
   }
 
+  /// 手动跟随图片重定向并支持 Range 续传。
+  ///
+  /// Dio.download 默认以覆盖模式写文件且 deleteOnError=true，暂停/崩溃后
+  /// 的 .part 因此既没有真正续传，也会在瞬态错误时丢失。这里改为流式写入，
+  /// 仅在服务器确认 206 时追加；服务器忽略 Range 返回 200 时安全重写。
+  Future<void> _downloadWithResume(
+      Uri initial, String part, Map<String, String> baseHeaders) async {
+    var current = initial;
+    var offset = File(part).existsSync() ? File(part).lengthSync() : 0;
+    var restarted = false;
+    for (var hop = 0; hop < 6; hop++) {
+      if (!isAllowedImageUri(current)) {
+        throw StateError('图片重定向目标不在白名单内: $current');
+      }
+      final headers = {...baseHeaders};
+      if (!_cookieAllowedFor(current.host)) headers.remove('Cookie');
+      if (offset > 0) headers['Range'] = 'bytes=$offset-';
+      await client.limiter.acquire();
+      final response = await _dio.get<ResponseBody>(
+        current.toString(),
+        options: Options(
+          headers: headers,
+          responseType: ResponseType.stream,
+          followRedirects: false,
+          validateStatus: (s) =>
+              s != null && ((s >= 200 && s < 400) || s == 416),
+        ),
+      );
+      final status = response.statusCode ?? 0;
+      if (status >= 300 && status < 400) {
+        final location = response.headers.value('location');
+        final body = response.data;
+        if (body == null) throw StateError('图片重定向响应为空');
+        await _drain(body);
+        if (location == null || location.isEmpty) {
+          throw StateError('图片响应缺少重定向地址');
+        }
+        current = current.resolve(location);
+        continue;
+      }
+      if (status == 416 && offset > 0 && !restarted) {
+        await File(part).writeAsBytes(const [], flush: true);
+        offset = 0;
+        restarted = true;
+        current = initial;
+        continue;
+      }
+      if (status < 200 || status >= 300) {
+        final body = response.data;
+        if (body != null) await _drain(body);
+        throw StateError('图片下载 HTTP $status');
+      }
+      final isPartial = status == 206 && offset > 0;
+      if (isPartial) {
+        final contentRange = response.headers.value('content-range');
+        final start = contentRange == null
+            ? null
+            : RegExp(r'^bytes\s+(\d+)-').firstMatch(contentRange)?.group(1);
+        if (start == null || int.tryParse(start) != offset) {
+          final body = response.data;
+          if (body != null) await _drain(body);
+          throw StateError('图片续传响应的 Content-Range 与本地分片不一致');
+        }
+      }
+      if (offset > 0 && status == 200) {
+        await File(part).writeAsBytes(const [], flush: true);
+        offset = 0;
+      } else if (offset > 0 && !isPartial) {
+        final body = response.data;
+        if (body != null) await _drain(body);
+        throw StateError('图片续传响应未返回 206');
+      }
+      final body = response.data;
+      if (body == null) throw StateError('图片响应为空');
+      final declared = body.contentLength;
+      if (declared >= 0 && offset + declared > _maxImageBytes) {
+        await _drain(body);
+        throw StateError('图片超过安全大小上限');
+      }
+      final sink = File(part)
+          .openWrite(mode: offset > 0 ? FileMode.append : FileMode.write);
+      var written = offset;
+      try {
+        await for (final chunk in body.stream) {
+          written += chunk.length;
+          if (written > _maxImageBytes) {
+            throw StateError('图片超过安全大小上限');
+          }
+          sink.add(chunk);
+        }
+      } finally {
+        await sink.close();
+      }
+      return;
+    }
+    throw StateError('图片重定向次数过多: $initial');
+  }
+
+  Future<void> _drain(ResponseBody body) async {
+    await for (final _ in body.stream) {}
+  }
+
   /// 是否允许向该图片主机携带登录 Cookie:
   /// EH 两站 + 站内图片服务(ehgt.org 显示图 / hath.network 原图 CDN)。
   static final RegExp _cookieAllowedHostRe = RegExp(
@@ -328,4 +444,6 @@ class DirectDownloader {
 
   static bool _cookieAllowedFor(String host) =>
       _cookieAllowedHostRe.hasMatch(host.toLowerCase());
+
+  static const int _maxImageBytes = 2 << 30;
 }

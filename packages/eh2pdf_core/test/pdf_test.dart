@@ -19,8 +19,8 @@ Uint8List _png(int w, int h, int red) {
 }
 
 List<(double, double)> _mediaBoxes(String pdfPath) {
-  final text = latin1.decode(File(pdfPath).readAsBytesSync(),
-      allowInvalid: true);
+  final text =
+      latin1.decode(File(pdfPath).readAsBytesSync(), allowInvalid: true);
   return RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)')
       .allMatches(text)
       .map((m) => (double.parse(m.group(1)!), double.parse(m.group(2)!)))
@@ -79,8 +79,7 @@ void main() {
 
     final pool = IsolatePool(size: 3);
     try {
-      await PdfBuilder.build(
-          imagePaths: paths, outPath: out, pool: pool);
+      await PdfBuilder.build(imagePaths: paths, outPath: out, pool: pool);
     } finally {
       pool.dispose();
     }
@@ -104,7 +103,9 @@ void main() {
   test('内存护栏:输入总大小超限时明确报错而非静默 OOM', () async {
     final dir = await Directory.systemTemp.createTemp('eh2pdf_guard');
     addTearDown(() {
-      try { dir.deleteSync(recursive: true); } catch (_) {}
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
     });
     final a = '${dir.path}/001.png';
     final b = '${dir.path}/002.png';

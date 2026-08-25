@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import 'eh.dart';
+import 'url_policy.dart';
 
 class CoverFetcher {
   CoverFetcher({
@@ -17,14 +18,15 @@ class CoverFetcher {
     String? proxy,
     String? userAgent,
     bool domainFronting = false,
-  }) : _dio = EhClient.buildDio(
-          cookie: cookie,
+  })  : _cookie = cookie,
+        _dio = EhClient.buildDio(
           proxy: proxy,
           userAgent: userAgent,
           domainFronting: domainFronting,
         );
 
   final Dio _dio;
+  final String? _cookie;
 
   static final Map<String, Uint8List> _cache = <String, Uint8List>{};
   static final Map<String, Future<Uint8List?>> _inflight =
@@ -56,17 +58,54 @@ class CoverFetcher {
   }
 
   Future<Uint8List?> _doFetch(String url) async {
-    final resp = await _dio.get<dynamic>(
-      url,
-      options: Options(
-        responseType: ResponseType.bytes,
-        followRedirects: true,
-        validateStatus: (s) => s != null && s >= 200 && s < 300,
-      ),
-    );
-    final data = resp.data;
-    if (data is! List<int> || data.isEmpty) return null;
-    final bytes = Uint8List.fromList(data);
+    final parsed = Uri.tryParse(url);
+    if (parsed == null || !isAllowedImageUri(parsed)) return null;
+    var current = parsed;
+    Response<ResponseBody>? response;
+    for (var hop = 0; hop < 6; hop++) {
+      final headers = <String, String>{};
+      if (_cookie != null &&
+          _cookie!.isNotEmpty &&
+          isAllowedImageHost(current.host)) {
+        headers['Cookie'] = _cookie!;
+      }
+      response = await _dio.get<ResponseBody>(
+        current.toString(),
+        options: Options(
+          headers: headers,
+          responseType: ResponseType.stream,
+          followRedirects: false,
+          validateStatus: (s) => s != null && s >= 200 && s < 400,
+        ),
+      );
+      final status = response.statusCode ?? 0;
+      if (status >= 300 && status < 400) {
+        final location = response.headers.value('location');
+        final body = response.data;
+        if (body == null) return null;
+        await _drain(body);
+        if (location == null || location.isEmpty) return null;
+        final next = current.resolve(location);
+        if (!isAllowedImageUri(next)) return null;
+        current = next;
+        continue;
+      }
+      break;
+    }
+    if (response == null || response.statusCode != 200) return null;
+    final body = response.data;
+    if (body == null) return null;
+    final length = body.contentLength;
+    if (length > _maxEntryBytes) return null;
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final chunk in body.stream) {
+      total += chunk.length;
+      if (total > _maxEntryBytes) return null;
+      builder.add(chunk);
+    }
+    final bytes = builder.takeBytes();
+    if (bytes.isEmpty) return null;
     if (bytes.length > _maxEntryBytes) return null;
     _cache[url] = bytes;
     _cacheBytes += bytes.length;
@@ -76,6 +115,10 @@ class CoverFetcher {
       _cache.remove(first);
     }
     return bytes;
+  }
+
+  Future<void> _drain(ResponseBody body) async {
+    await for (final _ in body.stream) {}
   }
 
   /// 测试用:清空缓存。

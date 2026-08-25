@@ -33,8 +33,11 @@ class _AccountsPageState extends State<AccountsPage> {
 
   Future<void> _save(List<Account> accounts) async {
     final cfg = Config.load();
-    await Config(accounts: accounts, aahKeys: cfg.aahKeys, settings: cfg.settings)
-        .save();
+    await Config(
+      accounts: accounts,
+      aahKeys: cfg.aahKeys,
+      settings: cfg.settings,
+    ).save();
     CoordinatorHost.instance.reloadConfig();
     _load();
   }
@@ -50,11 +53,13 @@ class _AccountsPageState extends State<AccountsPage> {
       context: context,
       barrierDismissible: false,
       builder: (_) => const AlertDialog(
-        content: Row(children: [
-          CircularProgressIndicator(),
-          SizedBox(width: 16),
-          Text('校验中...'),
-        ]),
+        content: Row(
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(width: 16),
+            Text('校验中...'),
+          ],
+        ),
       ),
     );
     final result = await AccountChecker().check(account);
@@ -68,14 +73,19 @@ class _AccountsPageState extends State<AccountsPage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('登录态: ${result.loggedIn ? '有效' : '无效'}'
-                '${result.username != null ? '(${result.username})' : ''}'),
+            Text(
+              '登录态: ${result.loggedIn ? '有效' : '无效'}'
+              '${result.username != null ? '(${result.username})' : ''}',
+            ),
             const SizedBox(height: 8),
             Text('exhentai 权限: ${result.exhentaiOk ? '可用' : '不可用'}'),
             for (final n in result.notes)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
-                child: Text('· $n', style: Theme.of(context).textTheme.bodySmall),
+                child: Text(
+                  '· $n',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ),
           ],
         ),
@@ -112,13 +122,12 @@ class _AccountsPageState extends State<AccountsPage> {
   /// 添加/编辑账号:三字段 Cookie + 剪切板/浏览器导入 + 默认名称。
   Future<void> _edit([Account? existing]) async {
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final idCtrl =
-        TextEditingController(text: existing?.ipbMemberId ?? '');
-    final hashCtrl =
-        TextEditingController(text: existing?.ipbPassHash ?? '');
+    final idCtrl = TextEditingController(text: existing?.ipbMemberId ?? '');
+    final hashCtrl = TextEditingController(text: existing?.ipbPassHash ?? '');
     final igneousCtrl = TextEditingController(text: existing?.igneous ?? '');
-    final throttleCtrl =
-        TextEditingController(text: '${existing?.throttleSeconds ?? 3.0}');
+    final throttleCtrl = TextEditingController(
+      text: '${existing?.throttleSeconds ?? 3.0}',
+    );
     final proxyCtrl = TextEditingController(text: existing?.proxy ?? '');
     var enabled = existing?.enabled ?? true;
     var showSecrets = false;
@@ -136,75 +145,83 @@ class _AccountsPageState extends State<AccountsPage> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                      labelText: '名称(留空自动生成默认名称)'),
-                ),
-                TextField(
-                  controller: idCtrl,
-                  obscureText: !showSecrets,
-                  decoration: const InputDecoration(
-                      labelText: 'ipb_member_id(必填)'),
-                ),
-                TextField(
-                  controller: hashCtrl,
-                  obscureText: !showSecrets,
-                  decoration: const InputDecoration(
-                      labelText: 'ipb_pass_hash(必填)'),
-                ),
-                TextField(
-                  controller: igneousCtrl,
-                  obscureText: !showSecrets,
-                  decoration: InputDecoration(
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '名称(留空自动生成默认名称)',
+                    ),
+                  ),
+                  TextField(
+                    controller: idCtrl,
+                    obscureText: !showSecrets,
+                    decoration: const InputDecoration(
+                      labelText: 'ipb_member_id(必填)',
+                    ),
+                  ),
+                  TextField(
+                    controller: hashCtrl,
+                    obscureText: !showSecrets,
+                    decoration: const InputDecoration(
+                      labelText: 'ipb_pass_hash(必填)',
+                    ),
+                  ),
+                  TextField(
+                    controller: igneousCtrl,
+                    obscureText: !showSecrets,
+                    decoration: InputDecoration(
                       labelText: 'igneous(可选,exhentai 权限)',
                       suffixIcon: IconButton(
-                        icon: Icon(showSecrets
-                            ? Icons.visibility_off
-                            : Icons.visibility),
+                        icon: Icon(
+                          showSecrets ? Icons.visibility_off : Icons.visibility,
+                        ),
                         tooltip: showSecrets ? '隐藏凭据' : '显示凭据',
-                        onPressed: () => setSt(
-                            () => showSecrets = !showSecrets),
-                      )),
-                ),
-                TextField(
-                  controller: throttleCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: '限速(秒/请求)'),
-                ),
-                TextField(
-                  controller: proxyCtrl,
-                  decoration: const InputDecoration(labelText: '代理(可选)'),
-                ),
-                SwitchListTile(
-                  title: const Text('启用'),
-                  value: enabled,
-                  onChanged: (v) => setSt(() => enabled = v),
-                ),
-                const SizedBox(height: 4),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.content_paste_outlined),
-                      label: const Text('从剪切板导入'),
-                      onPressed: () => _pasteClipboard(
-                          idCtrl, hashCtrl, igneousCtrl, setSt),
+                        onPressed: () =>
+                            setSt(() => showSecrets = !showSecrets),
+                      ),
                     ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.public_outlined),
-                      label: const Text('浏览器登录'),
-                      onPressed: () => _browserLogin(
-                          idCtrl, hashCtrl, igneousCtrl, setSt),
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                  TextField(
+                    controller: throttleCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: '限速(秒/请求)'),
+                  ),
+                  TextField(
+                    controller: proxyCtrl,
+                    decoration: const InputDecoration(labelText: '代理(可选)'),
+                  ),
+                  SwitchListTile(
+                    title: const Text('启用'),
+                    value: enabled,
+                    onChanged: (v) => setSt(() => enabled = v),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.content_paste_outlined),
+                        label: const Text('从剪切板导入'),
+                        onPressed: () => _pasteClipboard(
+                          idCtrl,
+                          hashCtrl,
+                          igneousCtrl,
+                          setSt,
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.public_outlined),
+                        label: const Text('浏览器登录'),
+                        onPressed: () =>
+                            _browserLogin(idCtrl, hashCtrl, igneousCtrl, setSt),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-          ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -239,9 +256,10 @@ class _AccountsPageState extends State<AccountsPage> {
       name = '账号 $n';
     }
     final cookie = EhCookie(
-        ipbMemberId: id,
-        ipbPassHash: hash,
-        igneous: ign.isEmpty ? null : ign);
+      ipbMemberId: id,
+      ipbPassHash: hash,
+      igneous: ign.isEmpty ? null : ign,
+    );
     final account = Account(
       id: existing?.id ?? '${DateTime.now().millisecondsSinceEpoch}',
       name: name,
@@ -383,7 +401,8 @@ class _AccountsPageState extends State<AccountsPage> {
                           );
                           if (ok == true) {
                             await _save(
-                                _accounts.where((x) => x.id != a.id).toList());
+                              _accounts.where((x) => x.id != a.id).toList(),
+                            );
                           }
                         },
                       ),

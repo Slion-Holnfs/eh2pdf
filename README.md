@@ -54,6 +54,14 @@ E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
       IP 池与失败拉黑同 JHenTai)、代理 findProxy(http/socks5/direct,此前
       代理字段为死代码)、论坛 profile 账号校验(.pcen/#profilename)、
       超时接线、GP 不足自动回退重采样图
+- [x] 直下可选图片尺寸(JHenTai 语义:默认 1280x 重采样 = 图页 #img 显示图;
+      原图(original)优先 fullimg 链接,GP/高峰自动降级重采样;清单按尺寸
+      标记,切换尺寸时自动按新尺寸重下)
+- [x] 下载/PDF 封装阶段解耦:一个画廊下载完成立即腾出下载槽,下一个画廊
+      立刻开始下载,PDF 组装 + CBZ 在独立槽位并行推进(参考 JHenTai 下载与
+      归档分层)
+- [x] 移动端输出/缓存路径自定义(系统选择器,同 JHenTai file_picker):
+      默认 /storage/emulated/0/Android/data/<包名>/ 下 Download 与 cache
 - [x] 品牌:EH To PDF、包名 org.slion.eh2pdf、根目录 icon.png 生成三端图标
 - [x] 三端安装包:Linux ✓(构建+渲染冒烟)/ Android ✓ / Windows 工程已生成(需 Windows 主机构建)
 - [ ] 断点续传/重启恢复强化、优先级调度、可选 server + Web UI(M3)
@@ -76,12 +84,14 @@ flutter build apk --release       # Android: build/app/outputs/flutter-apk/
 Android 构建前置:JDK 17 + Android SDK(含 `ndk;28.2.13676358`)+
 `build.gradle.kts` 已启用 core library desugaring(flutter_local_notifications 要求)。
 
-App 功能:批量 URL 队列(每行一个)、归档/直下模式(默认直下图廊)、封面/CBZ 开关、
+App 功能:批量 URL 队列(每行一个)、归档/直下模式(默认直下图廊)、
+直下图片尺寸(重采样 1280x 默认/原图)、封面/CBZ 开关、
 转前预览(画廊封面/标题/标签[含 My Tags 关注色高亮]/体积,确认后开始;
 可在设置中整体关闭)、
 收藏夹与搜索导入(封面在标题/标签左端,标签 chip 含 My Tags 高亮;
 搜索支持 tag 联想,中文/命名空间均可输入,点选插入 `ns:"key$"` 精确匹配)、
-多账号管理(Cookie 三字段 + 剪切板导入 + 浏览器登录 + 登录校验/EX 探测)、
+多账号管理(Cookie 三字段 + 剪切板导入 + 浏览器登录[Android 全屏 WebView
+路由,不再与状态栏重叠] + 登录校验/EX 探测)、
 AAH 密钥池(余额/冷却)、全局设置(输出/缓存目录系统路径选择器,未设置时
 显示当前默认路径;全局代理 http/socks5/direct;域名前置开关;标题默认日语原版
 可切换;EhTagTranslation 手动更新 + 自动更新间隔 + 版本显示;并发 1-16 默认 4;

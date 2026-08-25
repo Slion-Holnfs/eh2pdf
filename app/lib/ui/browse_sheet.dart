@@ -227,10 +227,12 @@ class _BrowseSheetState extends State<BrowseSheet> {
         if (_selected.contains(e.gid)) e.galleryUrl,
     ];
     if (urls.isEmpty) return;
-    state.submitBatch(urls, const ConvertOptions(requireConfirm: true));
+    // 遵循首页设置的规则(模式/尺寸/封面/CBZ/确认),而非写死默认值
+    state.submitBatch(urls, AppState.instance.homeSettings.toOptions());
     Navigator.of(context).pop();
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('已加入 ${urls.length} 个任务')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已加入 ${urls.length} 个任务')),
+    );
   }
 
   @override
@@ -407,7 +409,15 @@ class _BrowseSheetState extends State<BrowseSheet> {
                       _fetch();
                     },
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 8),
+                  // 提示:入队遵循首页设置(镜像首页提交逻辑)
+                  Expanded(
+                    child: Text(
+                      '按首页设置入队(${AppState.instance.homeSettings.label})',
+                      style: Theme.of(context).textTheme.bodySmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                   FilledButton.icon(
                     onPressed: _selected.isEmpty ? null : _enqueueSelected,
                     icon: const Icon(Icons.playlist_add),

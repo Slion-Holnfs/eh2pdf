@@ -20,6 +20,16 @@ class AppState extends ChangeNotifier {
   bool ready = false;
   String? lastError;
 
+  /// 首页当前下载设置(模式/尺寸/封面等)。任务 URL、收藏夹/搜索导入
+  /// 统一从这里的 [HomeSettings.toOptions] 生成,保证「从站点导入」
+  /// 遵循首页设置的规则。
+  HomeSettings homeSettings = const HomeSettings();
+
+  void updateHomeSettings(HomeSettings s) {
+    homeSettings = s;
+    notifyListeners();
+  }
+
   List<ConvertTask> get tasks {
     final list = _tasks.values.toList();
     list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -218,4 +228,63 @@ class AppState extends ChangeNotifier {
       if (u.trim().isNotEmpty) submit(u.trim(), options);
     }
   }
+}
+
+/// 首页下载设置(单一来源):主页控件直接绑定;通过收藏夹/搜索导入的
+/// 任务同样以它生成 ConvertOptions(遵循首页规则)。
+class HomeSettings {
+  const HomeSettings({
+    this.mode = 'direct',
+    this.imageSize = 'resample',
+    this.dltype = 'org',
+    this.cover = true,
+    this.cbz = false,
+    this.confirm = true,
+  });
+
+  /// auto(直下→AAH→官方回退)| direct | archive。
+  final String mode;
+  final String imageSize;
+  final String dltype;
+  final bool cover;
+  final bool cbz;
+  final bool confirm;
+
+  HomeSettings copyWith({
+    String? mode,
+    String? imageSize,
+    String? dltype,
+    bool? cover,
+    bool? cbz,
+    bool? confirm,
+  }) =>
+      HomeSettings(
+        mode: mode ?? this.mode,
+        imageSize: imageSize ?? this.imageSize,
+        dltype: dltype ?? this.dltype,
+        cover: cover ?? this.cover,
+        cbz: cbz ?? this.cbz,
+        confirm: confirm ?? this.confirm,
+      );
+
+  /// 生成任务选项:下载源与首页提交完全一致
+  /// (归档模式以设置页「归档来源」为准)。
+  ConvertOptions toOptions() => ConvertOptions(
+        mode: mode,
+        source: mode == 'archive'
+            ? Config.load().settings.archiveSource
+            : 'auto',
+        dltype: dltype,
+        imageSize: imageSize,
+        cover: cover,
+        cbz: cbz,
+        requireConfirm: confirm,
+      );
+
+  /// 简短描述(站点导入界面展示「按首页设置入队」)。
+  String get label => switch (mode) {
+        'archive' => '归档(来源:设置)',
+        'direct' => imageSize == 'original' ? '直下·原图' : '直下·重采样',
+        _ => '自动',
+      };
 }

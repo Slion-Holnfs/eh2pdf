@@ -14,6 +14,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 import 'package:pdf/widgets.dart' as pw;
 
@@ -25,6 +26,7 @@ import '../exceptions.dart';
 import '../config.dart';
 import '../download/cbz.dart';
 import '../download/direct.dart';
+import '../download/interrupt.dart';
 import '../download/keypool.dart';
 import '../download/manager.dart';
 import '../models.dart';
@@ -142,6 +144,10 @@ class ConvertTask {
 
   int pageDone = 0;
   int pageTotal = 0;
+
+  /// 字节级进度(归档下载,0..1);为 null 时用页级 pageDone/pageTotal。
+  double? frac;
+  String? progressText;
   String? message;
   String? error;
   String? provenance;
@@ -150,7 +156,7 @@ class ConvertTask {
   DateTime createdAt = DateTime.now();
   DateTime updatedAt = DateTime.now();
 
-  double get progress => pageTotal <= 0 ? 0.0 : pageDone / pageTotal;
+  double get progress => frac ?? (pageTotal <= 0 ? 0.0 : pageDone / pageTotal);
 
   Map<String, Object?> toJson() => {
         'id': id,
@@ -161,6 +167,8 @@ class ConvertTask {
         'confirmed': confirmed,
         'page_done': pageDone,
         'page_total': pageTotal,
+        'frac': frac,
+        'progress_text': progressText,
         'message': message,
         'error': error,
         'provenance': provenance,
@@ -197,6 +205,8 @@ class ConvertTask {
     t.confirmed = json['confirmed'] as bool? ?? false;
     t.pageDone = (json['page_done'] as num?)?.toInt() ?? 0;
     t.pageTotal = (json['page_total'] as num?)?.toInt() ?? 0;
+    t.frac = (json['frac'] as num?)?.toDouble();
+    t.progressText = json['progress_text'] as String?;
     t.message = json['message'] as String?;
     t.error = json['error'] as String?;
     t.provenance = json['provenance'] as String?;
@@ -295,6 +305,10 @@ class Coordinator {
   final _pauseRequested = <String>{};
   int _active = 0;
 
+  /// taskId → 运行中下载任务的取消令牌:取消/暂停立即中止在途请求
+  /// (参考 JHenTai gallery 级 cancelToken),.part 断点保留。
+  final _tokens = <String, CancelToken>{};
+
   /// PDF 封装段(组装 PDF + CBZ)并发上限。与下载槽位相互独立:
   /// 一个画廊下载完成即释放下载槽,下一个排队画廊立刻开始下载,
   /// 封装在同段并行进行(参考 JHenTai 下载/归档分层,避免下载被
@@ -380,8 +394,8 @@ class Coordinator {
     return true;
   }
 
-  /// 取消任务:排队/待确认/已暂停立即取消;运行中的在下一阶段边界生效
-  /// (下载中的 .part 会保留,恢复任务时续传)。
+  /// 取消任务:排队/待确认/已暂停立即取消;运行中立即中止在途请求
+  /// (CancelToken,下载中的 .part 保留,恢复任务时续传)。
   bool cancel(String taskId) {
     final t = taskById(taskId);
     if (t == null) return false;
@@ -400,8 +414,9 @@ class Coordinator {
         return true;
       case TaskState.running:
         _cancelRequested.add(taskId);
-        t.message = '取消中(阶段边界生效)...';
+        t.message = '取消中...';
         _emit(t);
+        _tokens[taskId]?.cancel('cancelled'); // 中止在途请求 → 立即生效
         return true;
       case TaskState.done:
       case TaskState.failed:
@@ -410,8 +425,8 @@ class Coordinator {
     }
   }
 
-  /// 暂停任务(语义参考 JHenTai):排队立即暂停;运行中在当前页面完成后生效
-  /// (已下载 .part 保留,继续时断点续传)。
+  /// 暂停任务:排队立即暂停;运行中立即中止在途请求(CancelToken,
+  /// 已下载 .part 保留,继续时断点续传)。
   bool pause(String taskId) {
     final t = taskById(taskId);
     if (t == null) return false;
@@ -433,8 +448,9 @@ class Coordinator {
         return true;
       case TaskState.running:
         _pauseRequested.add(taskId);
-        t.message = '暂停中(当前页面完成后生效)...';
+        t.message = '暂停中...';
         _emit(t);
+        _tokens[taskId]?.cancel('paused'); // 中止在途请求 → 立即生效
         return true;
       case TaskState.paused:
       case TaskState.done:
@@ -660,6 +676,9 @@ class Coordinator {
   /// null(paused/cancelled/failed 均已就地收尾状态)。
   Future<List<String>?> _runDownload(ConvertTask t) async {
     Account? leased;
+    // 本轮运行的取消令牌:取消/暂停 → 立即中止在途请求(.part 保留续传)
+    final token = CancelToken();
+    _tokens[t.id] = token;
     try {
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
@@ -670,6 +689,9 @@ class Coordinator {
         return null;
       }
       t.state = TaskState.running;
+      // 本轮进度清零(恢复任务从既有 .part 断点续传,进度重新上报)
+      t.frac = null;
+      t.progressText = null;
       _emit(t);
 
       final site = t.parsed!.site;
@@ -700,6 +722,7 @@ class Coordinator {
             (config.settings.normalizedDelayJitter.first * 1000).round(),
         pageDelayMaxMs:
             (config.settings.normalizedDelayJitter.last * 1000).round(),
+        cancelToken: token,
       );
       final manager = DownloadManager(
         client: client,
@@ -801,6 +824,8 @@ class Coordinator {
 
       // 3. 下载
       t.stage = 'downloading';
+      t.frac = null;
+      t.progressText = null;
       t.message = '下载中...';
       _emit(t);
       final result = await manager.download(
@@ -812,9 +837,12 @@ class Coordinator {
         source: t.options.source,
         dltype: t.options.dltype,
         imageSize: t.options.imageSize,
+        cancelToken: token,
         onProgress: (done, total) {
           t.pageDone = done;
           t.pageTotal = total;
+          t.frac = null; // 页级进度优先
+          t.progressText = '$done/$total 页';
           _emit(t);
           // 取消/暂停在页面粒度生效(参考 JHenTai 的逐图检查):抛内部信号
           // 中断下载循环,由 catch 分支统一收尾。
@@ -824,6 +852,12 @@ class Coordinator {
           if (_pauseRequested.contains(t.id)) {
             throw const _TaskInterrupted(true);
           }
+        },
+        onArchiveProgress: (frac, text) {
+          // 归档(AAH/官方)字节级进度 → 真实确定进度条
+          t.frac = frac.clamp(0, 1);
+          t.progressText = text;
+          _emit(t);
         },
       );
       t.provenance = result.provenance;
@@ -837,8 +871,17 @@ class Coordinator {
       // 下一个排队任务可立即开始下载(不再被本地 PDF 组装阻塞)。
       return result.imagePaths;
     } on _TaskInterrupted catch (e) {
-      // 下载循环内发出的取消/暂停信号
+      // 下载循环内发出的取消/暂停信号(页面粒度兜底)
       if (e.pause) {
+        _setPaused(t);
+      } else {
+        _finishCancelled(t);
+      }
+    } on DownloadInterrupt {
+      // CancelToken 中止在途请求 → 按当前请求标志立即收尾(.part 保留)
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t);
+      } else if (_pauseRequested.contains(t.id)) {
         _setPaused(t);
       } else {
         _finishCancelled(t);
@@ -885,6 +928,7 @@ class Coordinator {
         _persist(force: true);
       }
     } finally {
+      _tokens.remove(t.id);
       if (leased != null) _busyAccounts.remove(leased.id);
     }
     // catch 分支已就地收尾状态,正常返回 null

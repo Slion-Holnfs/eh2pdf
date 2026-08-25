@@ -365,4 +365,35 @@ void main() {
     expect(r.provenance, startsWith('aah'));
     expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
   });
+
+  test('取消/暂停(DownloadInterrupt)不回退降级:立即上抛', () async {
+    // 直下失败 → AAH 通道被取消令牌中断 → 必须立即上抛,不能继续走官方
+    final d = _RouterAdapter((o) => (status: -1, body: '', bytes: null));
+    final token = CancelToken()..cancel('test');
+    final a = _RouterAdapter(aahOk);
+    var officialTouched = 0;
+    (_RouterAdapter, int) officialProbe() =>
+        (
+          _RouterAdapter((o) {
+            if (o.path.contains('/archiver.php')) officialTouched++;
+            return officialOk(o);
+          }),
+          officialTouched,
+        );
+    final (official, _) = officialProbe();
+    final mgr = manager(direct: d, aah: a, official: official);
+    await expectLater(
+      mgr.download(
+        u: parsed,
+        meta: meta,
+        cacheRoot: Directory.systemTemp.createTempSync('eh2pdf_mgr_').path,
+        mode: DownloadMode.auto,
+        source: 'auto',
+        dltype: 'org',
+        cancelToken: token,
+      ),
+      throwsA(isA<DownloadInterrupt>()),
+    );
+    expect(officialTouched, 0, reason: '中断不能降级到官方归档');
+  });
 }

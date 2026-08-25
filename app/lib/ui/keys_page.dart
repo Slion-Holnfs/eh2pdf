@@ -1,10 +1,11 @@
-/// Archive at Home 密钥管理:多密钥余额快照/冷却/增删。
+/// Archive at Home 密钥管理:多密钥余额快照/冷却/增删(卡片式)。
 library;
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
 import '../workers/coordinator_host.dart';
+import 'confirm_dialog.dart';
 
 class KeysPage extends StatefulWidget {
   const KeysPage({super.key});
@@ -36,15 +37,15 @@ class _KeysPageState extends State<KeysPage> {
     _load();
   }
 
-  Future<void> _add() async {
-    final labelCtrl = TextEditingController();
-    final keyCtrl = TextEditingController();
+  /// 编辑弹窗(添加/修改共用):名称 + API Key(必填)。
+  Future<void> _edit([AahKey? existing]) async {
+    final labelCtrl = TextEditingController(text: existing?.label ?? '');
+    final keyCtrl = TextEditingController(text: existing?.key ?? '');
     var showKey = false;
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('添加 AAH 密钥'),
-        // 固定宽度:输入文本长短不影响对话框尺寸(与添加账号对话框一致)
+        title: Text(existing == null ? '添加 AAH 密钥' : '编辑密钥'),
         content: SizedBox(
           width: 400,
           child: StatefulBuilder(
@@ -53,13 +54,16 @@ class _KeysPageState extends State<KeysPage> {
               children: [
                 TextField(
                   controller: labelCtrl,
-                  decoration: const InputDecoration(labelText: '名称'),
+                  autofocus: existing == null,
+                  decoration: const InputDecoration(
+                    labelText: '名称(留空自动生成默认名称)',
+                  ),
                 ),
                 TextField(
                   controller: keyCtrl,
                   obscureText: !showKey,
                   decoration: InputDecoration(
-                    labelText: 'API Key',
+                    labelText: 'API Key(必填)',
                     hintText: 'sk-...',
                     suffixIcon: IconButton(
                       icon: Icon(
@@ -86,13 +90,12 @@ class _KeysPageState extends State<KeysPage> {
         ],
       ),
     );
-    if (saved != true) return;
+    if (saved != true || !mounted) return;
     final key = keyCtrl.text.trim();
     if (key.isEmpty) {
       // 密钥为必填(镜像账号管理:必填缺失给提示,不静默丢弃)
-      if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('API Key 为必填(ark-... 或 sk-...)'),));
+          .showSnackBar(const SnackBar(content: Text('API Key 为必填(ark-... 或 sk-...)')));
       return;
     }
     var label = labelCtrl.text.trim();
@@ -104,14 +107,49 @@ class _KeysPageState extends State<KeysPage> {
       }
       label = '密钥 $n';
     }
+    final ka = AahKey(
+      id: existing?.id ?? '${DateTime.now().millisecondsSinceEpoch}',
+      label: label,
+      key: key,
+      balance: existing?.balance,
+      cooldownUntil: existing?.cooldownUntil,
+      enabled: existing?.enabled ?? true,
+    );
     await _save([
-      ..._keys,
-      AahKey(
-        id: '${DateTime.now().millisecondsSinceEpoch}',
-        label: label,
-        key: key,
-      ),
+      for (final k in _keys)
+        if (k.id == ka.id) ka else k,
+      if (!_keys.any((k) => k.id == ka.id)) ka,
     ]);
+  }
+
+  /// 单密钥刷新余额。
+  Future<void> _refreshOne(AahKey k) async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      final balances = await AahKeyPool(keys: [k]).refreshAll();
+      await _save([
+        for (final x in _keys)
+          if (x.id == k.id)
+            AahKey(
+              id: x.id,
+              label: x.label,
+              key: x.key,
+              balance: balances[x.id] ?? x.balance,
+              cooldownUntil: x.cooldownUntil,
+              enabled: x.enabled,
+            )
+          else
+            x,
+      ]);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('刷新失败: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
   }
 
   Future<void> _refreshAll() async {
@@ -125,7 +163,7 @@ class _KeysPageState extends State<KeysPage> {
             id: k.id,
             label: k.label,
             key: k.key,
-            balance: balances[k.id],
+            balance: balances[k.id] ?? k.balance,
             cooldownUntil: k.cooldownUntil,
             enabled: k.enabled,
           ),
@@ -140,11 +178,17 @@ class _KeysPageState extends State<KeysPage> {
     }
   }
 
+  String _balanceText(AahKey k) {
+    final b = k.balance;
+    return b == null ? '未刷新' : '余额 ${b.toInt() >= 100000 ? '${(b / 10000).toStringAsFixed(2)} 万' : b}';
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('归档密钥(Archive at Home)'),
+        title: const Text('归档密钥'),
         actions: [
           IconButton(
             tooltip: '刷新全部余额',
@@ -160,43 +204,186 @@ class _KeysPageState extends State<KeysPage> {
         ],
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: _add,
+        onPressed: () => _edit(),
         child: const Icon(Icons.add),
       ),
       body: _keys.isEmpty
-          ? const Center(
-              child: Text(
-                '尚未配置密钥\n在 archive-at-home.org 用 Telegram 登录获取 sk- 开头的 API Key\n多密钥会自动轮换(余额快照 + 429 冷却)',
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.key_outlined,
+                      size: 56,
+                      color: theme.colorScheme.outline,
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      '尚未配置密钥',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '在 archive-at-home.org 用 Telegram 登录获取 sk- 开头的\n'
+                      'API Key;多密钥自动轮换(余额快照 + 429 冷却)',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ],
+                ),
               ),
             )
           : ListView.builder(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
               itemCount: _keys.length,
               itemBuilder: (_, i) {
                 final k = _keys[i];
                 final masked = k.key.length <= 8
                     ? '***'
                     : '${k.key.substring(0, 5)}...';
-                return ListTile(
-                  leading: const Icon(Icons.key_outlined),
-                  title: Text(k.label),
-                  subtitle: Text(
-                    [
-                      masked,
-                      if (k.balance != null) '余额 ${k.balance}',
-                      if (k.cooldownUntil != null &&
-                          k.cooldownUntil!.isAfter(DateTime.now()))
-                        '冷却至 ${k.cooldownUntil!.toLocal().toString().substring(0, 19)}',
-                    ].join(' · '),
-                  ),
-                  trailing: IconButton(
-                    tooltip: '删除',
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () =>
-                        _save(_keys.where((x) => x.id != k.id).toList()),
+                final cooling = k.cooldownUntil != null &&
+                    k.cooldownUntil!.isAfter(DateTime.now());
+                return Card(
+                  margin: const EdgeInsets.symmetric(vertical: 4),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+                    child: Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 20,
+                          backgroundColor: theme.colorScheme.secondaryContainer,
+                          child: Icon(
+                            Icons.key,
+                            size: 20,
+                            color: theme.colorScheme.onSecondaryContainer,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      k.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  if (!k.enabled) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: theme
+                                            .colorScheme.surfaceContainerHighest,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        '未启用',
+                                        style: theme.textTheme.labelSmall,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                [
+                                  masked,
+                                  _balanceText(k),
+                                  if (cooling)
+                                    '冷却至 ${k.cooldownUntil!.toLocal().toString().substring(0, 16)}',
+                                ].join(' · '),
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          value: k.enabled,
+                          onChanged: (v) => _save([
+                            for (final x in _keys)
+                              if (x.id == k.id)
+                                AahKey(
+                                  id: x.id,
+                                  label: x.label,
+                                  key: x.key,
+                                  balance: x.balance,
+                                  cooldownUntil: x.cooldownUntil,
+                                  enabled: v,
+                                )
+                              else
+                                x,
+                          ]),
+                        ),
+                        PopupMenuButton<String>(
+                          tooltip: '更多操作',
+                          onSelected: (v) => switch (v) {
+                            'refresh' => _refreshOne(k),
+                            'edit' => _edit(k),
+                            _ => _delete(k),
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'refresh',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.refresh),
+                                title: Text('刷新余额'),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'edit',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.edit_outlined),
+                                title: Text('编辑'),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.delete_outline),
+                                title: Text('删除'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 );
               },
             ),
     );
+  }
+
+  Future<void> _delete(AahKey k) async {
+    final ok = await showEhConfirm(
+      context,
+      title: '删除密钥 ${k.label}?',
+      content: '删除后该密钥将从池中移除。',
+      okText: '删除',
+      danger: true,
+    );
+    if (ok) await _save(_keys.where((x) => x.id != k.id).toList());
   }
 }

@@ -26,14 +26,9 @@ class _HomePageState extends State<HomePage> {
   final _urlController = TextEditingController();
   final Set<String> _selected = {};
 
-  /// 下载方式(三段互斥,合并原「模式 + 来源」双下拉:
-  /// direct=直下图廊;auto=有 AAH 密钥则归档,否则直下;archive=官方归档(耗 GP))。
-  String _mode = 'direct';
-  String _imageSize = 'resample';
-  String _dltype = 'org';
-  bool _cover = true;
-  bool _cbz = false;
-  bool _confirm = true;
+  /// 下载设置统一挂在 AppState.homeSettings(主页控件直接绑定;
+  /// 收藏夹/搜索导入同样遵循它)。
+  HomeSettings get _home => AppState.instance.homeSettings;
 
   @override
   void initState() {
@@ -77,21 +72,7 @@ class _HomePageState extends State<HomePage> {
       _snack('尚未配置可用的账号:请先在「账号管理」中导入 Cookie 并启用');
       return;
     }
-    AppState.instance.submitBatch(
-      urls,
-      ConvertOptions(
-        mode: _mode == 'archive' ? 'archive' : _mode,
-        // 「归档」的下载源以设置页「归档来源」为准(官方/AAH/自动回退)
-        source: _mode == 'archive'
-            ? Config.load().settings.archiveSource
-            : 'auto',
-        dltype: _dltype,
-        imageSize: _imageSize,
-        cover: _cover,
-        cbz: _cbz,
-        requireConfirm: _confirm,
-      ),
-    );
+    AppState.instance.submitBatch(urls, _home.toOptions());
     _urlController.clear();
     _snack('已加入 ${urls.length} 个任务');
   }
@@ -155,7 +136,7 @@ class _HomePageState extends State<HomePage> {
           context,
           title: '清空全部队列',
           content: active > 0
-              ? '将取消并移除全部任务(运行中的任务在阶段边界停止),确定?'
+              ? '将取消并移除全部任务(运行中的任务立即中止),确定?'
               : '移除全部 ${state.tasks.length} 个任务?',
           okText: '清空',
           danger: true,
@@ -437,16 +418,16 @@ class _HomePageState extends State<HomePage> {
                   icon: Icon(Icons.archive_outlined),
                 ),
               ],
-              selected: {_mode},
+              selected: {_home.mode},
               showSelectedIcon: false,
-              onSelectionChanged: (s) =>
-                  setState(() => _mode = s.first),
+              onSelectionChanged: (s) => AppState.instance
+                  .updateHomeSettings(_home.copyWith(mode: s.first)),
             ),
             const SizedBox(height: 10),
             // 条件联动:仅显示与所选方式相关的选项(不相关的选项不出现)
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 150),
-              child: switch (_mode) {
+              child: switch (_home.mode) {
                 'direct' => _ConditionRow(
                     key: const ValueKey('size'),
                     label: '图片尺寸',
@@ -458,10 +439,10 @@ class _HomePageState extends State<HomePage> {
                         ButtonSegment(
                             value: 'original', label: Text('原图')),
                       ],
-                      selected: {_imageSize},
+                      selected: {_home.imageSize},
                       showSelectedIcon: false,
-                      onSelectionChanged: (s) =>
-                          setState(() => _imageSize = s.first),
+                      onSelectionChanged: (s) => AppState.instance
+                          .updateHomeSettings(_home.copyWith(imageSize: s.first)),
                     ),
                   ),
                 'archive' => _ArchiveSourceRow(
@@ -470,8 +451,9 @@ class _HomePageState extends State<HomePage> {
                     // auto/AAH 时类型由自动链/AAH 原图决定,不显示选择器
                     archiveSource:
                         Config.load().settings.archiveSource,
-                    dltype: _dltype,
-                    onDltypeChanged: (v) => setState(() => _dltype = v),
+                    dltype: _home.dltype,
+                    onDltypeChanged: (v) => AppState.instance
+                        .updateHomeSettings(_home.copyWith(dltype: v)),
                   ),
                 _ => _ConditionRow(
                     key: const ValueKey('auto'),
@@ -492,18 +474,21 @@ class _HomePageState extends State<HomePage> {
               children: [
                 FilterChip(
                   label: const Text('封面页'),
-                  selected: _cover,
-                  onSelected: (v) => setState(() => _cover = v),
+                  selected: _home.cover,
+                  onSelected: (v) => AppState.instance
+                      .updateHomeSettings(_home.copyWith(cover: v)),
                 ),
                 FilterChip(
                   label: const Text('CBZ'),
-                  selected: _cbz,
-                  onSelected: (v) => setState(() => _cbz = v),
+                  selected: _home.cbz,
+                  onSelected: (v) => AppState.instance
+                      .updateHomeSettings(_home.copyWith(cbz: v)),
                 ),
                 FilterChip(
                   label: const Text('确认后开始'),
-                  selected: _confirm,
-                  onSelected: (v) => setState(() => _confirm = v),
+                  selected: _home.confirm,
+                  onSelected: (v) => AppState.instance
+                      .updateHomeSettings(_home.copyWith(confirm: v)),
                 ),
               ],
             ),
@@ -716,13 +701,30 @@ class _TaskCard extends StatelessWidget {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-            if (task.state == TaskState.running ||
-                task.state == TaskState.awaitingConfirm) ...[
+            // 所有进行中状态(排队/运行/暂停/待确认)都有进度条:
+            // 直下为页级进度,归档/AAH 为字节级进度(progressText 实时文案)
+            if (task.state == TaskState.queued ||
+                task.state == TaskState.running ||
+                task.state == TaskState.awaitingConfirm ||
+                task.state == TaskState.paused) ...[
               const SizedBox(height: 6),
               Padding(
                 padding: const EdgeInsets.only(left: 12),
-                child: LinearProgressIndicator(
-                  value: task.progress == 0 ? null : task.progress,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: LinearProgressIndicator(
+                        value: task.progress <= 0 ? null : task.progress,
+                      ),
+                    ),
+                    if (task.progressText != null) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        task.progressText!,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],
@@ -764,7 +766,7 @@ class _TaskCard extends StatelessWidget {
           context,
           title: '取消任务',
           content: task.state == TaskState.running
-              ? '任务正在下载,取消将在当前页面完成后生效(已下载 .part 保留)。'
+              ? '任务正在下载,取消将立即中止(已下载 .part 保留,可断点续传)。'
               : '取消该任务?',
           okText: '取消',
           danger: true,
@@ -780,7 +782,7 @@ class _TaskCard extends StatelessWidget {
           context,
           title: '删除任务',
           content: task.state == TaskState.running
-              ? '任务正在下载,删除将同时取消(在阶段边界生效)。'
+              ? '任务正在下载,删除将立即中止(已下载 .part 保留)。'
               : '从队列中删除该任务?',
         );
         if (r != null) {

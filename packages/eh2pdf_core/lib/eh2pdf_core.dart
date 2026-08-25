@@ -17,6 +17,7 @@ export 'client/mytags.dart';
 export 'client/account.dart';
 export 'client/balance.dart';
 export 'download/direct.dart';
+export 'download/interrupt.dart';
 export 'download/error_page.dart';
 export 'download/manifest.dart';
 export 'download/unpack.dart';

@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../client/url_policy.dart';
+import 'interrupt.dart';
 
 class AahException implements Exception {
   AahException(this.message);
@@ -133,13 +134,24 @@ class AahClient {
   /// `Accept-Ranges: bytes`,连接中断后带 `Range` 头从已下载字节续传,
   /// 不再从头重来(实测 198.18 假 DNS 环境中 126MB 归档易被沙箱代理
   /// 中途断流,无续传时必然失败)。重试上限 [_maxDownloadRetries],指数退避。
-  Future<Uint8List> downloadArchive(String url) async {
+  ///
+  /// [cancelToken] 取消时立即中止在途请求([DownloadInterrupt],.part 保留);
+  /// [onBytes] 上报字节进度(供任务进度条;total 未知时为 null)。
+  /// [partPath] 为断点文件:传了则中断时保留(取消/暂停后重新运行续传),
+  /// 成功返回后由调用方清理;未传则用临时文件并在结束时删除。
+  Future<Uint8List> downloadArchive(
+    String url, {
+    CancelToken? cancelToken,
+    void Function(int received, int? total)? onBytes,
+    String? partPath,
+  }) async {
     final parsed = Uri.tryParse(url);
     if (parsed == null || !_isDownloadableUri(parsed)) {
       throw AahException('归档下载地址异常(仅允许 https 地址): $url');
     }
-    final tmp = File(
+    final tmp = File(partPath ??
         '${Directory.systemTemp.path}/eh2pdf_aah_${DateTime.now().microsecondsSinceEpoch}.part');
+    if (partPath != null) tmp.parent.createSync(recursive: true);
     var downloaded = 0;
     int? total;
     try {
@@ -148,7 +160,8 @@ class AahClient {
       while (attempt < _maxDownloadRetries) {
         attempt++;
         try {
-          final result = await _downloadOnce(parsed, tmp, downloaded, total);
+          final result = await _downloadOnce(
+              parsed, tmp, downloaded, total, cancelToken, onBytes);
           downloaded = result.downloaded;
           total = result.total;
           if (result.done) {
@@ -158,6 +171,8 @@ class AahClient {
             }
             return bytes;
           }
+        } on DownloadInterrupt {
+          rethrow; // 取消/暂停:立即中止,.part 保留供续传
         } catch (e) {
           lastError = e;
           if (attempt >= _maxDownloadRetries) rethrow;
@@ -168,34 +183,51 @@ class AahClient {
       }
       throw AahException('归档下载失败: $lastError');
     } finally {
-      try {
-        await tmp.delete();
-      } catch (_) {}
+      // 未传 partPath 的临时缓冲:用后即删(显式 partPath = 断点文件,保留)
+      if (partPath == null) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
     }
   }
 
   /// 单次下载尝试:处理重定向与 Range 续传。
   /// [downloaded]/[total] 为本轮开始时的进度;[result.done] 为 true 时完整。
   Future<({int downloaded, int? total, bool done})> _downloadOnce(
-      Uri initial, File tmp, int downloaded, int? total) async {
+      Uri initial,
+      File tmp,
+      int downloaded,
+      int? total,
+      CancelToken? cancelToken,
+      void Function(int received, int? total)? onBytes) async {
     var current = initial;
     for (var hop = 0; hop < 8; hop++) {
       if (!_isDownloadableUri(current)) {
         throw AahException('归档重定向到了非预期 HTTPS 地址: $current');
       }
-      final resp = await _dio.get<ResponseBody>(
-        current.toString(),
-        options: Options(
-          responseType: ResponseType.stream,
-          followRedirects: false,
-          // 404/410 放行到业务分支:归档链接过期,交由上层强制重解析
-          validateStatus: (s) =>
-              s != null && ((s >= 200 && s < 400) || s == 404 || s == 410),
-          headers: {
-            if (downloaded > 0) 'Range': 'bytes=$downloaded-',
-          },
-        ),
-      );
+      final Response<ResponseBody> resp;
+      try {
+        resp = await _dio.get<ResponseBody>(
+          current.toString(),
+          options: Options(
+            responseType: ResponseType.stream,
+            followRedirects: false,
+            // 404/410 放行到业务分支:归档链接过期,交由上层强制重解析
+            validateStatus: (s) =>
+                s != null && ((s >= 200 && s < 400) || s == 404 || s == 410),
+            headers: {
+              if (downloaded > 0) 'Range': 'bytes=$downloaded-',
+            },
+          ),
+          cancelToken: cancelToken,
+        );
+      } on DioException catch (e) {
+        if (e.type == DioExceptionType.cancel) {
+          throw const DownloadInterrupt();
+        }
+        rethrow;
+      }
       final status = resp.statusCode ?? 0;
       if (status >= 300 && status < 400) {
         final location = resp.headers.value('location');
@@ -245,11 +277,15 @@ class AahClient {
           mode: downloaded == 0 ? FileMode.writeOnly : FileMode.writeOnlyAppend);
       try {
         await for (final chunk in body.stream) {
+          if (cancelToken?.isCancelled ?? false) {
+            throw const DownloadInterrupt();
+          }
           sink.writeFromSync(chunk);
           downloaded += chunk.length;
           if (total != null && total > 0 && downloaded > total) {
             throw AahException('归档下载内容超过声明大小');
           }
+          onBytes?.call(downloaded, total);
         }
       } finally {
         sink.closeSync();

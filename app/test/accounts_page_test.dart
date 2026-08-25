@@ -25,6 +25,6 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: AccountsPage()));
     await tester.pump();
     expect(find.textContaining('尚未配置账号'), findsOneWidget);
-    expect(find.byIcon(Icons.refresh), findsNothing);
+    expect(find.byType(FloatingActionButton), findsOneWidget);
   });
 }

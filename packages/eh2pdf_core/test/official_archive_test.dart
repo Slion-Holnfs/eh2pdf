@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -41,7 +42,7 @@ void main() {
   final session = EhSession(account: null);
   final limiter = RateLimiter(minInterval: Duration.zero);
 
-  OfficialArchiver makeArchiver(_RedirectAdapter ad) =>
+  OfficialArchiver makeArchiver(HttpClientAdapter ad) =>
       OfficialArchiver(dio: Dio()..httpClientAdapter = ad);
 
   test('单跳 302 → zip:只跟随一次,不重复下载', () async {
@@ -117,4 +118,164 @@ void main() {
     );
     expect(ad.getCalls, 1, reason: '篡改目标不被跟随');
   });
+
+  group('断点续传/取消(立即生效)', () {
+    test('已取消令牌 → DownloadInterrupt(立即中止,不重试)', () async {
+      final token = CancelToken()..cancel('test');
+      final ad = _RedirectAdapter([]);
+      await expectLater(
+        makeArchiver(ad).download(
+          session: session,
+          limiter: limiter,
+          gid: 5,
+          token: 'eeeeeeeeee',
+          dltype: 'org',
+          cancelToken: token,
+        ),
+        throwsA(isA<DownloadInterrupt>()),
+      );
+    });
+
+    test('206 续传:带 Range 请求,追加 .part 后完整返回', () async {
+      final part = File(
+          '${Directory.systemTemp.path}/offic_${DateTime.now().microsecondsSinceEpoch}.part');
+      addTearDown(() {
+        if (part.existsSync()) part.deleteSync();
+      });
+      part.writeAsBytesSync(Uint8List.fromList([0x50, 0x4B]));
+      final tail = Uint8List.fromList([0x03, 0x04, 1, 2, 3, 4]);
+      final zip8 = Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4]);
+      final ad = _RangeAdapter([
+        ('/archiver.php', 302,
+            'https://taopjgvkhp.hath.network/archive/5/abc/dl.zip', null,
+            null, false),
+        ('/archive/5/abc/dl.zip', 206, '', tail,
+            {'content-range': ['bytes 2-7/8']}, false),
+      ]);
+      final bytes = await makeArchiver(ad).download(
+        session: session,
+        limiter: limiter,
+        gid: 5,
+        token: 'eeeeeeeeee',
+        dltype: 'org',
+        partPath: part.path,
+      );
+      expect(bytes, zip8);
+      expect(ad.sentRanges, ['bytes=2-']);
+    });
+
+    test('416 且分片恰好完整 → 直接采用 .part(不重传)', () async {
+      final part = File(
+          '${Directory.systemTemp.path}/offic_${DateTime.now().microsecondsSinceEpoch}.part');
+      addTearDown(() {
+        if (part.existsSync()) part.deleteSync();
+      });
+      final zip = Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4]);
+      part.writeAsBytesSync(zip);
+      final ad = _RangeAdapter([
+        ('/archiver.php', 302,
+            'https://taopjgvkhp.hath.network/archive/6/abc/dl.zip', null,
+            null, false),
+        ('/archive/6/abc/dl.zip', 416, '', Uint8List(0),
+            {'content-range': ['bytes */8']}, false),
+      ]);
+      final bytes = await makeArchiver(ad).download(
+        session: session,
+        limiter: limiter,
+        gid: 6,
+        token: 'ffffffffff',
+        dltype: 'org',
+        partPath: part.path,
+      );
+      expect(bytes, zip);
+      expect(ad.getCalls, 2, reason: 'POST + GET 各一次,分片已完整不重传');
+    });
+
+    test('416 且内容变化(分片不完整)→ 清空从头下载', () async {
+      final part = File(
+          '${Directory.systemTemp.path}/offic_${DateTime.now().microsecondsSinceEpoch}.part');
+      addTearDown(() {
+        if (part.existsSync()) part.deleteSync();
+      });
+      part.writeAsBytesSync(Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 1, 2]));
+      final zip10 = Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4, 5, 6]);
+      final ad = _RangeAdapter([
+        ('/archiver.php', 302,
+            'https://taopjgvkhp.hath.network/archive/7/abc/dl.zip', null,
+            null, false),
+        // 带 Range → 416/新大小 10;不带 Range → 200 完整文件
+        ('/archive/7/abc/dl.zip', 416, '', Uint8List(0),
+            {'content-range': ['bytes */10']}, true),
+        ('/archive/7/abc/dl.zip', 200, '', zip10, null, false),
+      ]);
+      final bytes = await makeArchiver(ad).download(
+        session: session,
+        limiter: limiter,
+        gid: 7,
+        token: 'gggggggggg',
+        dltype: 'org',
+        partPath: part.path,
+      );
+      expect(bytes, zip10);
+      expect(ad.sentRanges, ['bytes=6-'], reason: '仅第一轮带 Range,第二轮从头');
+    });
+
+    test('字节进度回调 onBytes', () async {
+      final zip = Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 9, 9]);
+      final ad = _RedirectAdapter([
+        ('/archiver.php', 302,
+            'https://taopjgvkhp.hath.network/archive/8/abc/dl.zip', null),
+        ('/archive/8/abc/dl.zip', 200, '', zip),
+      ]);
+      final reports = <(int, int?)>[];
+      await makeArchiver(ad).download(
+        session: session,
+        limiter: limiter,
+        gid: 8,
+        token: 'hhhhhhhhhh',
+        dltype: 'org',
+        onBytes: (r, t) => reports.add((r, t)),
+      );
+      expect(reports, isNotEmpty);
+      expect(reports.last.$1, zip.length);
+    });
+  });
 }
+
+/// 支持 Range/自定义响应头/按是否带 Range 分流的路由模拟器。
+class _RangeAdapter implements HttpClientAdapter {
+  _RangeAdapter(this.routes);
+
+  /// path 前缀 → (status, location, body, extraHeaders, 是否仅对带 Range 的请求生效);
+  /// 后一个为 false 且带 Range 的请求会继续匹配下一条。
+  final List<(String, int, String, Uint8List?, Map<String, List<String>>?, bool)>
+      routes;
+  int getCalls = 0;
+  final List<String> sentRanges = [];
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    getCalls++;
+    final range = options.headers['Range'] as String?;
+    if (range != null) sentRanges.add(range);
+    final path = options.path;
+    for (final (prefix, status, loc, body, extra, onlyWithRange) in routes) {
+      if (!path.contains(prefix)) continue;
+      if (onlyWithRange && range == null) continue;
+      return ResponseBody.fromBytes(
+        body ?? Uint8List(0),
+        status,
+        headers: {
+          if (loc.isNotEmpty) 'location': [loc],
+          ...?extra,
+        },
+      );
+    }
+    return ResponseBody.fromString('not found', 404);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+

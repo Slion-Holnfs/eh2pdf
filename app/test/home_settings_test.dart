@@ -1,0 +1,50 @@
+/// HomeSettings.toOptions:首页设置生成任务选项(站点导入同源)。
+library;
+
+import 'dart:io';
+
+import 'package:eh2pdf_app/state.dart';
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  late Directory tmp;
+
+  setUpAll(() {
+    tmp = Directory.systemTemp.createTempSync('eh2pdf_hs_test_');
+    Config.dirOverride = tmp.path;
+  });
+
+  tearDownAll(() {
+    Config.dirOverride = null;
+    if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+  });
+
+  test('直下模式 → mode=direct, source=auto, 尺寸/封面透传', () {
+    const h = HomeSettings(mode: 'direct', imageSize: 'original');
+    final o = h.toOptions();
+    expect(o.mode, 'direct');
+    expect(o.source, 'auto');
+    expect(o.imageSize, 'original');
+    expect(o.requireConfirm, isTrue);
+  });
+
+  test('归档模式 → source 取设置页「归档来源」(official)', () async {
+    await Config(
+      settings: AppSettings(archiveSource: 'official'),
+    ).save();
+    const h = HomeSettings(mode: 'archive', dltype: 'res');
+    final o = h.toOptions();
+    expect(o.mode, 'archive');
+    expect(o.source, 'official');
+    expect(o.dltype, 'res');
+  });
+
+  test('自动模式 → source=auto(自动链由 core 决定)', () {
+    const h = HomeSettings(mode: 'auto', cbz: true);
+    final o = h.toOptions();
+    expect(o.mode, 'auto');
+    expect(o.source, 'auto');
+    expect(o.cbz, isTrue);
+  });
+}

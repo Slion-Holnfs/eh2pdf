@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import '../workers/coordinator_host.dart';
 import 'browser_import_sheet.dart';
+import 'confirm_dialog.dart';
 import 'login_sheet.dart';
 
 class AccountsPage extends StatefulWidget {
@@ -383,114 +384,270 @@ class _AccountsPageState extends State<AccountsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('账号管理')),
+      appBar: AppBar(
+        title: const Text('账号管理'),
+        actions: [
+          IconButton(
+            tooltip: '刷新全部余额',
+            icon: const Icon(Icons.refresh),
+            onPressed: _accounts.isEmpty ? null : _refreshBalances,
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => _edit(),
         child: const Icon(Icons.add),
       ),
       body: _accounts.isEmpty
-          ? const Center(
-              child: Text(
-                '尚未配置账号\n获取 Cookie 的三种方式:\n'
-                '· 剪切板导入(复制 Cookie 后一键粘贴)\n'
-                '· 浏览器登录(桌面读取浏览器 Cookie / Android 应用内登录)\n'
-                '· 手动填写 ipb_member_id / ipb_pass_hash / igneous',
-                textAlign: TextAlign.center,
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.person_add_alt_outlined,
+                      size: 56,
+                      color: theme.colorScheme.outline,
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      '尚未配置账号',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '获取 Cookie 的三种方式:\n'
+                      '· 剪切板导入(复制 Cookie 后一键粘贴)\n'
+                      '· 浏览器登录(桌面读取浏览器 Cookie / Android 应用内登录)\n'
+                      '· 手动填写 ipb_member_id / ipb_pass_hash / igneous',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ],
+                ),
               ),
             )
           : ListView.builder(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
               itemCount: _accounts.length,
               itemBuilder: (_, i) {
                 final a = _accounts[i];
-                return ListTile(
-                  isThreeLine: true,
-                  leading: Icon(
-                    a.enabled ? Icons.person : Icons.person_off_outlined,
-                    color: a.enabled ? null : Colors.grey,
-                  ),
-                  title: Text(a.name),
-                  subtitle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        [
-                          if (a.exhentaiOk == true) 'EX ✓',
-                          if (a.exhentaiOk == false) 'EX ✗',
-                          if (a.igneous != null) '含 igneous',
-                          '限速 ${a.throttleSeconds}s',
-                          if (a.proxy != null) '代理',
-                        ].join(' · '),
-                      ),
-                      const SizedBox(height: 2),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              _balanceLine(a),
-                              style: Theme.of(context).textTheme.bodySmall,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            iconSize: 18,
-                            tooltip: '刷新余额',
-                            icon: const Icon(Icons.refresh),
-                            onPressed: _balanceLoading.contains(a.id)
-                                ? null
-                                : () => _fetchBalance(a),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: '校验',
-                        icon: const Icon(Icons.fact_check_outlined),
-                        onPressed: () => _test(a),
-                      ),
-                      IconButton(
-                        tooltip: '编辑',
-                        icon: const Icon(Icons.edit_outlined),
-                        onPressed: () => _edit(a),
-                      ),
-                      IconButton(
-                        tooltip: '删除',
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () async {
-                          final ok = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: Text('删除账号 ${a.name}?'),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.of(ctx).pop(false),
-                                  child: const Text('取消'),
-                                ),
-                                FilledButton(
-                                  onPressed: () => Navigator.of(ctx).pop(true),
-                                  child: const Text('删除'),
-                                ),
-                              ],
-                            ),
-                          );
-                          if (ok == true) {
-                            await _save(
-                              _accounts.where((x) => x.id != a.id).toList(),
-                            );
-                          }
-                        },
-                      ),
-                    ],
-                  ),
+                return _AccountCard(
+                  account: a,
+                  balance: _balanceLine(a),
+                  balanceLoading: _balanceLoading.contains(a.id),
+                  onToggle: (v) => _save([
+                    for (final x in _accounts)
+                      if (x.id == a.id)
+                        Account(
+                          id: a.id,
+                          name: a.name,
+                          ipbMemberId: a.ipbMemberId,
+                          ipbPassHash: a.ipbPassHash,
+                          igneous: a.igneous,
+                          rawCookie: a.rawCookie,
+                          proxy: a.proxy,
+                          throttleSeconds: a.throttleSeconds,
+                          enabled: v,
+                          exhentaiOk: a.exhentaiOk,
+                        )
+                      else
+                        x,
+                  ]),
+                  onRefreshBalance: () => _fetchBalance(a),
+                  onVerify: () => _test(a),
+                  onEdit: () => _edit(a),
+                  onDelete: () async {
+                    final ok = await showEhConfirm(
+                      context,
+                      title: '删除账号 ${a.name}?',
+                      content: '删除后该账号将从队列调度中移除。',
+                      okText: '删除',
+                      danger: true,
+                    );
+                    if (ok) {
+                      await _save(
+                        _accounts.where((x) => x.id != a.id).toList(),
+                      );
+                    }
+                  },
                 );
               },
             ),
+    );
+  }
+}
+
+/// 单个账号卡片:头像 + 名称/元信息/余额 + 启用开关 + 更多操作。
+class _AccountCard extends StatelessWidget {
+  const _AccountCard({
+    required this.account,
+    required this.balance,
+    required this.balanceLoading,
+    required this.onToggle,
+    required this.onRefreshBalance,
+    required this.onVerify,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final Account account;
+  final String balance;
+  final bool balanceLoading;
+  final ValueChanged<bool> onToggle;
+  final VoidCallback onRefreshBalance;
+  final VoidCallback onVerify;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final a = account;
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+        child: Row(
+          children: [
+            CircleAvatar(
+              radius: 20,
+              backgroundColor: theme.colorScheme.primaryContainer,
+              child: Text(
+                a.name.isEmpty ? '?' : a.name.characters.first.toUpperCase(),
+                style: TextStyle(
+                  color: theme.colorScheme.onPrimaryContainer,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          a.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (!a.enabled) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '未启用',
+                            style: theme.textTheme.labelSmall,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    [
+                      if (a.exhentaiOk == true) 'EX ✓',
+                      if (a.exhentaiOk == false) 'EX ✗',
+                      if (a.igneous != null) '含 igneous',
+                      '限速 ${a.throttleSeconds}s',
+                      if (a.proxy != null) '代理',
+                    ].join(' · '),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          balance,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.outline,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 18,
+                        tooltip: '刷新余额',
+                        icon: balanceLoading
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.refresh),
+                        onPressed: balanceLoading
+                            ? null
+                            : onRefreshBalance,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Switch(value: a.enabled, onChanged: onToggle),
+            PopupMenuButton<String>(
+              tooltip: '更多操作',
+              onSelected: (v) => switch (v) {
+                'verify' => onVerify(),
+                'edit' => onEdit(),
+                _ => onDelete(),
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'verify',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.fact_check_outlined),
+                    title: Text('校验'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'edit',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.edit_outlined),
+                    title: Text('编辑'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.delete_outline),
+                    title: Text('删除'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

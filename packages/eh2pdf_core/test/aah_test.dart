@@ -14,7 +14,10 @@ class _AahAdapter implements HttpClientAdapter {
             'location': ['https://127.0.0.1/final.zip'],
           });
     }
-    return ResponseBody.fromBytes(const [0x50, 0x4B, 0x03, 0x04], 200);
+    return ResponseBody.fromBytes(const [0x50, 0x4B, 0x03, 0x04], 200,
+        headers: {
+          'content-length': ['4'],
+        });
   }
 
   @override
@@ -80,5 +83,25 @@ void main() {
       aah.downloadArchive('https://archive.example/start'),
       throwsA(isA<AahException>()),
     );
+  });
+
+  test('取消令牌已取消 → DownloadInterrupt(立即中止,不重试)', () async {
+    final aah = AahClient(dio: Dio()..httpClientAdapter = _AahAdapter());
+    final token = CancelToken()..cancel('test');
+    await expectLater(
+      aah.downloadArchive('https://archive.example/x.zip',
+          cancelToken: token),
+      throwsA(isA<DownloadInterrupt>()),
+    );
+  });
+
+  test('字节进度回调:收到总大小一致的完成上报', () async {
+    final aah = AahClient(dio: Dio()..httpClientAdapter = _AahAdapter());
+    final reports = <(int, int?)>[];
+    await aah.downloadArchive('https://archive.example/x.zip',
+        onBytes: (r, t) => reports.add((r, t)));
+    expect(reports, isNotEmpty);
+    expect(reports.last.$1, greaterThan(0));
+    expect(reports.last.$2, reports.last.$1);
   });
 }

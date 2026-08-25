@@ -19,6 +19,7 @@ import '../magic.dart';
 import '../models.dart';
 import '../parser.dart';
 import 'error_page.dart';
+import 'interrupt.dart';
 import 'manifest.dart';
 import '../client/url_policy.dart';
 
@@ -58,6 +59,7 @@ class DirectDownloader {
     this.pageDelayMinMs,
     this.pageDelayMaxMs,
     this.imageSize = 'resample',
+    this.cancelToken,
   });
 
   final EhClient client;
@@ -73,6 +75,10 @@ class DirectDownloader {
   final int pageDelayMs;
   final int? pageDelayMinMs;
   final int? pageDelayMaxMs;
+
+  /// 任务级取消令牌:取消/暂停时 coordinator 取消它 → 在途图片请求立即中止,
+  /// .part 断点保留(参考 JHenTai cancelToken 语义)。
+  final CancelToken? cancelToken;
 
   final Random _rand = Random();
 
@@ -316,6 +322,13 @@ class DirectDownloader {
         rethrow; // 类型化错误直接上抛,不进入盲重试
       } on EHParseException {
         rethrow;
+      } on DownloadInterrupt {
+        rethrow; // 取消/暂停:立即中止,不重试
+      } on DioException catch (e) {
+        if (e.type == DioExceptionType.cancel) {
+          throw const DownloadInterrupt(); // 取消/暂停:立即中止,不重试
+        }
+        rethrow;
       } catch (e) {
         lastError.add(e);
         await Future<void>.delayed(
@@ -360,6 +373,7 @@ class DirectDownloader {
           validateStatus: (s) =>
               s != null && ((s >= 200 && s < 400) || s == 416),
         ),
+        cancelToken: cancelToken,
       );
       final status = response.statusCode ?? 0;
       if (status >= 300 && status < 400) {
@@ -417,6 +431,9 @@ class DirectDownloader {
       var written = offset;
       try {
         await for (final chunk in body.stream) {
+          if (cancelToken?.isCancelled ?? false) {
+            throw const DownloadInterrupt();
+          }
           written += chunk.length;
           if (written > _maxImageBytes) {
             throw StateError('图片超过安全大小上限');

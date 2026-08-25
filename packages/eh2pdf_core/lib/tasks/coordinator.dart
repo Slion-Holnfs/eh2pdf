@@ -282,6 +282,15 @@ class Coordinator {
   final _removeRequested = <String, bool>{};
   final _pauseRequested = <String>{};
   int _active = 0;
+
+  /// PDF 封装段(组装 PDF + CBZ)并发上限。与下载槽位相互独立:
+  /// 一个画廊下载完成即释放下载槽,下一个排队画廊立刻开始下载,
+  /// 封装在同段并行进行(参考 JHenTai 下载/归档分层,避免下载被
+  /// 本地封装阻塞)。
+  static const int _buildConcurrency = 2;
+  int _building = 0;
+  final _buildQueue =
+      <({ConvertTask task, List<String> imagePaths})>[];
   int _accountCursor = 0;
   int _seq = 0;
   DateTime _lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
@@ -558,6 +567,7 @@ class Coordinator {
   // ---------------------------------------------------------------- 流水线
 
   void _pump() {
+    // 下载段:配额内的排队任务立即开始下载
     while (_active < _maxConcurrency) {
       ConvertTask? next;
       for (final t in _tasks) {
@@ -566,34 +576,58 @@ class Coordinator {
           break;
         }
       }
-      if (next == null) return;
+      if (next == null) break;
       final task = next;
       _active++;
-      _run(task).then((_) async {
+      _runDownload(task).then((imagePaths) async {
         _active--;
-        if (_removeRequested.containsKey(task.id)) {
-          final deleteFiles = _removeRequested.remove(task.id) ?? false;
-          if (deleteFiles) await _deleteTaskFiles(task);
-          if (_tasks.remove(task)) {
-            _emitRemoved(task.id);
-            _persist(force: true);
-          }
+        if (imagePaths != null && _tasks.contains(task)) {
+          // 下载完成 → 进入封装队列(独立槽位),下载槽立刻腾给下一画廊
+          _buildQueue.add((task: task, imagePaths: imagePaths));
+        } else if (_removeRequested.containsKey(task.id)) {
+          // 未进入封装的终态任务:移除清理在此收尾
+          await _removeTaskAfterFinish(task);
         }
+        _pump();
+      });
+    }
+    // 封装段:下载完成的画廊逐个组装 PDF/(CBZ),与下载并行
+    while (_building < _buildConcurrency && _buildQueue.isNotEmpty) {
+      final item = _buildQueue.removeAt(0);
+      _building++;
+      _postProcess(item.task, item.imagePaths).then((_) async {
+        _building--;
+        await _removeTaskAfterFinish(item.task);
         _pump();
       });
     }
   }
 
-  Future<void> _run(ConvertTask t) async {
+  /// 运行中任务被删除(removeTask 删除文件选项)后的收尾:
+  /// 清理已下载文件并把任务移出队列、广播 removed。
+  Future<void> _removeTaskAfterFinish(ConvertTask task) async {
+    if (!_removeRequested.containsKey(task.id)) return;
+    final deleteFiles = _removeRequested.remove(task.id) ?? false;
+    if (deleteFiles) await _deleteTaskFiles(task);
+    if (_tasks.remove(task)) {
+      _emitRemoved(task.id);
+      _persist(force: true);
+    }
+  }
+
+  /// 下载段:解析元数据 → 转前预览/确认 → 下载图片。
+  /// 下载成功返回图片路径(由 [_pump] 调度进入封装段);其余情况返回
+  /// null(paused/cancelled/failed 均已就地收尾状态)。
+  Future<List<String>?> _runDownload(ConvertTask t) async {
     Account? leased;
     try {
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
-        return;
+        return null;
       }
       if (_pauseRequested.remove(t.id)) {
         _setPaused(t);
-        return;
+        return null;
       }
       t.state = TaskState.running;
       _emit(t);
@@ -700,7 +734,7 @@ class Coordinator {
               _finishCancelled(t);
             }
           }
-          return;
+          return null;
         }
         t.state = TaskState.running;
         _emit(t);
@@ -709,11 +743,11 @@ class Coordinator {
       t.confirmed = true;
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
-        return;
+        return null;
       }
       if (_pauseRequested.remove(t.id)) {
         _setPaused(t);
-        return;
+        return null;
       }
 
       // 3. 下载
@@ -749,54 +783,11 @@ class Coordinator {
       _emit(t);
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
-        return;
+        return null;
       }
-
-      // 4. PDF 组装
-      t.stage = 'building';
-      t.message = '组装 PDF...';
-      _emit(t);
-      pw.Page? coverPage;
-      if (t.options.cover && config.settings.pdfCover) {
-        final font = await _font();
-        if (font != null) {
-          coverPage = CoverBuilder.buildPage(meta: meta, font: font, tagDb: tagDb);
-        }
-      }
-      final outDir = t.options.outputDir ?? config.downloadDir;
-      await Directory(outDir).create(recursive: true);
-      final outFile = p.join(outDir, '${meta.gid}.pdf');
-      await PdfBuilder.build(
-        imagePaths: result.imagePaths,
-        outPath: outFile,
-        coverPage: coverPage,
-        meta: meta,
-        quality: t.options.quality,
-        pool: _pdfPool,
-      );
-      t.outputPath = outFile;
-
-      // 5. 可选 CBZ(ComicInfo.xml 内嵌)
-      if (t.options.cbz) {
-        t.stage = 'packing';
-        t.message = '打包 CBZ...';
-        _emit(t);
-        final cbzFile = p.join(outDir, '${meta.gid}.cbz');
-        await CbzExporter.export(
-            imagePaths: result.imagePaths, outPath: cbzFile, meta: meta);
-        t.cbzPath = cbzFile;
-      }
-
-      if (_cancelRequested.contains(t.id)) {
-        _finishCancelled(t, note: '已取消(产物已生成)');
-        return;
-      }
-      t.state = TaskState.done;
-      t.stage = 'done';
-      t.pageDone = t.pageTotal;
-      t.message = '完成';
-      _emit(t, type: 'done');
-      _persist(force: true);
+      // 下载段结束:返回图片路径,_pump 调度进入封装段(独立槽位),
+      // 下一个排队任务可立即开始下载(不再被本地 PDF 组装阻塞)。
+      return result.imagePaths;
     } on _TaskInterrupted catch (e) {
       // 下载循环内发出的取消/暂停信号
       if (e.pause) {
@@ -847,6 +838,80 @@ class Coordinator {
       }
     } finally {
       if (leased != null) _busyAccounts.remove(leased.id);
+    }
+    // catch 分支已就地收尾状态,正常返回 null
+    return null;
+  }
+
+  /// 封装段:组装 PDF(封面可选)+ 可选 CBZ + 收尾状态。
+  /// 与下载段相互独立运行;失败/取消/完成均就地收尾状态。
+  Future<void> _postProcess(ConvertTask t, List<String> imagePaths) async {
+    final meta = t.meta;
+    if (meta == null) {
+      t.state = TaskState.failed;
+      t.stage = 'failed';
+      t.error = '缺少元数据,无法组装 PDF';
+      t.message = t.error;
+      _emit(t, type: 'failed');
+      _persist(force: true);
+      return;
+    }
+    try {
+      // 4. PDF 组装
+      t.stage = 'building';
+      t.message = '组装 PDF...';
+      _emit(t);
+      pw.Page? coverPage;
+      if (t.options.cover && config.settings.pdfCover) {
+        final font = await _font();
+        if (font != null) {
+          coverPage =
+              CoverBuilder.buildPage(meta: meta, font: font, tagDb: await _tagDb());
+        }
+      }
+      final outDir = t.options.outputDir ?? config.downloadDir;
+      await Directory(outDir).create(recursive: true);
+      final outFile = p.join(outDir, '${meta.gid}.pdf');
+      await PdfBuilder.build(
+        imagePaths: imagePaths,
+        outPath: outFile,
+        coverPage: coverPage,
+        meta: meta,
+        quality: t.options.quality,
+        pool: _pdfPool,
+      );
+      t.outputPath = outFile;
+
+      // 5. 可选 CBZ(ComicInfo.xml 内嵌)
+      if (t.options.cbz) {
+        t.stage = 'packing';
+        t.message = '打包 CBZ...';
+        _emit(t);
+        final cbzFile = p.join(outDir, '${meta.gid}.cbz');
+        await CbzExporter.export(
+            imagePaths: imagePaths, outPath: cbzFile, meta: meta);
+        t.cbzPath = cbzFile;
+      }
+
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t, note: '已取消(产物已生成)');
+        return;
+      }
+      // 封装阶段不接受暂停(产物生成中):清除悬空请求,任务按完成收尾
+      _pauseRequested.remove(t.id);
+      t.state = TaskState.done;
+      t.stage = 'done';
+      t.pageDone = t.pageTotal;
+      t.message = '完成';
+      _emit(t, type: 'done');
+      _persist(force: true);
+    } catch (e) {
+      t.state = TaskState.failed;
+      t.stage = 'failed';
+      t.error = '$e';
+      t.message = '失败: $e';
+      _emit(t, type: 'failed');
+      _persist(force: true);
     }
   }
 

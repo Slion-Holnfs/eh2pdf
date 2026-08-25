@@ -152,7 +152,9 @@ class AahClient {
     final tmp = File(partPath ??
         '${Directory.systemTemp.path}/eh2pdf_aah_${DateTime.now().microsecondsSinceEpoch}.part');
     if (partPath != null) tmp.parent.createSync(recursive: true);
-    var downloaded = 0;
+    // 断点续传:已存在的分片大小作为起始偏移(修复:此前恒为 0,
+    // 恢复任务时未带 Range,整包重下,断点续传实测失效)
+    var downloaded = tmp.existsSync() ? tmp.lengthSync() : 0;
     int? total;
     try {
       var attempt = 0;

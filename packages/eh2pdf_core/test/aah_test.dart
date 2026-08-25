@@ -95,6 +95,22 @@ void main() {
     );
   });
 
+  test('断点续传:已有分片 → 带 Range 续传并拼接完整(回归:偏移恒 0 整包重下)', () async {
+    final part = File(
+        '${Directory.systemTemp.path}/aah_resume_${DateTime.now().microsecondsSinceEpoch}.part');
+    addTearDown(() {
+      if (part.existsSync()) part.deleteSync();
+    });
+    part.writeAsBytesSync(Uint8List.fromList([0x50, 0x4B])); // 已下载 2 字节
+    final tail = Uint8List.fromList([0x03, 0x04, 1, 2, 3, 4]);
+    final ad = _RangeAahAdapter(partTail: tail, totalBytes: 8);
+    final aah = AahClient(dio: Dio()..httpClientAdapter = ad);
+    final bytes = await aah.downloadArchive('https://archive.example/x.zip',
+        partPath: part.path);
+    expect(ad.sentRanges, ['bytes=2-'], reason: '必须从既有分片偏移续传');
+    expect(bytes, Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4]));
+  });
+
   test('字节进度回调:收到总大小一致的完成上报', () async {
     final aah = AahClient(dio: Dio()..httpClientAdapter = _AahAdapter());
     final reports = <(int, int?)>[];
@@ -104,4 +120,31 @@ void main() {
     expect(reports.last.$1, greaterThan(0));
     expect(reports.last.$2, reports.last.$1);
   });
+}
+
+
+/// 支持 Range/Content-Range 的 AAH 归档下载模拟器。
+class _RangeAahAdapter implements HttpClientAdapter {
+  _RangeAahAdapter({required this.partTail, required this.totalBytes});
+
+  /// 续传返回的尾段字节(206 响应的 body)。
+  final Uint8List partTail;
+  final int totalBytes;
+  final List<String> sentRanges = [];
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    final range = options.headers['Range'] as String?;
+    if (range != null) sentRanges.add(range);
+    final m = RegExp(r'bytes=(\d+)-').firstMatch(range ?? '');
+    final start = m == null ? 0 : int.parse(m.group(1)!);
+    return ResponseBody.fromBytes(partTail, 206, headers: {
+      'content-length': [partTail.length.toString()],
+      'content-range': ['bytes $start-${totalBytes - 1}/$totalBytes'],
+    });
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

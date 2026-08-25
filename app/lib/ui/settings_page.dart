@@ -28,7 +28,6 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _globalProxy;
   late bool _domainFronting;
   late bool _preferJapaneseTitle;
-  late bool _enablePreview;
   late int _tagDbAutoHours;
   String? _tagDbVersion;
   DateTime? _tagDbUpdatedAt;
@@ -59,7 +58,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
     _domainFronting = s.domainFronting;
     _preferJapaneseTitle = s.preferJapaneseTitle;
-    _enablePreview = s.enablePreview;
     _tagDbAutoHours = s.tagDbAutoUpdateHours;
     _archiveSource = s.archiveSource;
     _archiveDltype = s.archiveDltype;
@@ -134,7 +132,6 @@ class _SettingsPageState extends State<SettingsPage> {
       domainFronting: _domainFronting,
       preferJapaneseTitle: _preferJapaneseTitle,
       tagDbAutoUpdateHours: _tagDbAutoHours,
-      enablePreview: _enablePreview,
     );
     await Config(
       accounts: cfg.accounts,
@@ -203,16 +200,8 @@ class _SettingsPageState extends State<SettingsPage> {
             value: _preferJapaneseTitle,
             onChanged: (v) => setState(() => _preferJapaneseTitle = v),
           ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('转前预览'),
-            subtitle: const Text(
-              '元数据解析完成后先展示画廊封面/标题/标签并等待确认,再开始下载;'
-              '关闭后「确认后开始」不再生效,任务直接下载(新任务生效)',
-            ),
-            value: _enablePreview,
-            onChanged: (v) => setState(() => _enablePreview = v),
-          ),
+          // 转前预览开关已移除:预览/确认由首页「确认后开始」单独控制
+          // (与设置侧不再重复;保留历史配置字段兼容旧 config.json)
           _section('下载'),
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,

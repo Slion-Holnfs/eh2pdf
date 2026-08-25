@@ -441,7 +441,6 @@ class _AccountsPageState extends State<AccountsPage> {
                 return _AccountCard(
                   account: a,
                   balance: _balanceLine(a),
-                  balanceLoading: _balanceLoading.contains(a.id),
                   onToggle: (v) => _save([
                     for (final x in _accounts)
                       if (x.id == a.id)
@@ -489,7 +488,6 @@ class _AccountCard extends StatelessWidget {
   const _AccountCard({
     required this.account,
     required this.balance,
-    required this.balanceLoading,
     required this.onToggle,
     required this.onRefreshBalance,
     required this.onVerify,
@@ -499,7 +497,6 @@ class _AccountCard extends StatelessWidget {
 
   final Account account;
   final String balance;
-  final bool balanceLoading;
   final ValueChanged<bool> onToggle;
   final VoidCallback onRefreshBalance;
   final VoidCallback onVerify;
@@ -573,36 +570,13 @@ class _AccountCard extends StatelessWidget {
                     style: theme.textTheme.bodySmall,
                   ),
                   const SizedBox(height: 2),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          balance,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.outline,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 18,
-                        tooltip: '刷新余额',
-                        icon: balanceLoading
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.refresh),
-                        onPressed: balanceLoading
-                            ? null
-                            : onRefreshBalance,
-                      ),
-                    ],
+                  Text(
+                    balance,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.outline,
+                    ),
                   ),
                 ],
               ),
@@ -611,11 +585,21 @@ class _AccountCard extends StatelessWidget {
             PopupMenuButton<String>(
               tooltip: '更多操作',
               onSelected: (v) => switch (v) {
+                'refresh' => onRefreshBalance(),
                 'verify' => onVerify(),
                 'edit' => onEdit(),
                 _ => onDelete(),
               },
               itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'refresh',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.refresh),
+                    title: Text('刷新余额'),
+                  ),
+                ),
                 PopupMenuItem(
                   value: 'verify',
                   child: ListTile(

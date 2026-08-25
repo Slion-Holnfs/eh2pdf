@@ -736,83 +736,94 @@ class Coordinator {
         networkTimeout: timeout,
       );
 
-      // 1. 元数据
-      t.stage = 'parsing';
-      t.message = '解析图廊元数据...';
-      _emit(t);
-      final rawMeta = await client.metadata(t.parsed!);
-      // 标题语言偏好(移植自 JHenTai preferJapaneseTitle,默认日语原版)
-      final meta =
-          rawMeta.withDisplayTitle(config.settings.preferJapaneseTitle);
-      t.meta = meta;
-      t.pageTotal = meta.filecount ?? 0;
-      t.message = '元数据就绪';
-      _emit(t);
-
-      // 1.5 画廊页:封面(确认窗口展示)+ My Tags 样式(高亮);
-      // 失败静默,均非必需。
-      String? coverUrl;
-      var tagStyles = <String, GalleryTagStyle>{};
-      try {
-        final coverHtml =
-            await client.galleryPageHtml(t.parsed!, meta.token, page: 0);
-        coverUrl = EhClient.extractCoverUrl(coverHtml);
-        tagStyles = EhClient.extractTagStyles(coverHtml);
-      } catch (_) {}
-
-      // 1.6 「我的标签」配置(移植 JHenTai my_tags_setting,按账号缓存):
-      // 画廊页 taglist 不携带颜色时,用关注标签配置补高亮
-      // (对应 JHenTai details_page_logic._addColor2WatchedTags)。
-      final mtKey = leased.id;
-      MyTags? myTags;
-      if (_myTagsCache.containsKey(mtKey)) {
-        myTags = _myTagsCache[mtKey];
+      // 1. 元数据。暂停/恢复的任务已持有 meta(含页数/标题),直接跳过
+      // 重复解析与预览,从下载阶段继续(修复「暂停后继续重复请求元数据」)。
+      final GalleryMeta meta;
+      // confirmed=true 表示该任务已进入过下载阶段(或无需确认):
+      // 暂停/恢复、应用重启后跳过重复解析与预览。
+      // 未确认的任务(如重启前停留在待确认)→ 仍需预览与确认。
+      final skipMeta = t.meta != null && t.confirmed;
+      if (skipMeta) {
+        meta = t.meta!;
       } else {
-        try {
-          myTags = await client.fetchMyTags();
-        } catch (_) {}
-        _myTagsCache[mtKey] = myTags;
+        t.stage = 'parsing';
+        t.message = '解析图廊元数据...';
+        _emit(t);
+        final rawMeta = await client.metadata(t.parsed!);
+        // 标题语言偏好(移植自 JHenTai preferJapaneseTitle,默认日语原版)
+        meta =
+            rawMeta.withDisplayTitle(config.settings.preferJapaneseTitle);
+        t.meta = meta;
+        t.pageTotal = meta.filecount ?? 0;
+        t.message = '元数据就绪';
+        _emit(t);
       }
 
-      // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积/封面)
-      final tagDb = await _tagDb();
-      _events.add(CoordinatorEvent(
-        'preview',
-        taskId: t.id,
-        data: {
-          'task': t.toJson(),
-          'preview': _previewData(meta, tagDb,
-              coverUrl: coverUrl,
-              tagStyles: tagStyles,
-              myTags: myTags,
-              imageSize: t.options.imageSize),
-        },
-      ));
-      if (t.options.requireConfirm &&
-          !t.confirmed &&
-          config.settings.enablePreview) {
-        t.state = TaskState.awaitingConfirm;
-        t.stage = 'preview';
-        t.message = '等待确认';
-        _emit(t);
-        _persist(force: true);
-        final pending = Completer<bool>();
-        _pending[t.id] = pending;
-        final ok = await pending.future;
-        _pending.remove(t.id);
-        if (!ok) {
-          if (_tasks.contains(t)) {
-            if (_pauseRequested.remove(t.id) &&
-                t.state != TaskState.cancelled) {
-              _setPaused(t);
-            } else if (t.state != TaskState.cancelled) {
-              _finishCancelled(t);
-            }
-          }
-          return null;
+      if (!skipMeta) {
+        // 1.5 画廊页:封面(确认窗口展示)+ My Tags 样式(高亮);
+        // 失败静默,均非必需。
+        String? coverUrl;
+        var tagStyles = <String, GalleryTagStyle>{};
+        try {
+          final coverHtml =
+              await client.galleryPageHtml(t.parsed!, meta.token, page: 0);
+          coverUrl = EhClient.extractCoverUrl(coverHtml);
+          tagStyles = EhClient.extractTagStyles(coverHtml);
+        } catch (_) {}
+
+        // 1.6 「我的标签」配置(移植 JHenTai my_tags_setting,按账号缓存):
+        // 画廊页 taglist 不携带颜色时,用关注标签配置补高亮
+        // (对应 JHenTai details_page_logic._addColor2WatchedTags)。
+        final mtKey = leased.id;
+        MyTags? myTags;
+        if (_myTagsCache.containsKey(mtKey)) {
+          myTags = _myTagsCache[mtKey];
+        } else {
+          try {
+            myTags = await client.fetchMyTags();
+          } catch (_) {}
+          _myTagsCache[mtKey] = myTags;
         }
-        t.state = TaskState.running;
-        _emit(t);
+
+        // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积/封面)。
+        // 是否显示预览仅由任务的「确认后开始」决定(设置页开关已移除)。
+        final tagDb = await _tagDb();
+        _events.add(CoordinatorEvent(
+          'preview',
+          taskId: t.id,
+          data: {
+            'task': t.toJson(),
+            'preview': _previewData(meta, tagDb,
+                coverUrl: coverUrl,
+                tagStyles: tagStyles,
+                myTags: myTags,
+                imageSize: t.options.imageSize),
+          },
+        ));
+        if (t.options.requireConfirm && !t.confirmed) {
+          t.state = TaskState.awaitingConfirm;
+          t.stage = 'preview';
+          t.message = '等待确认';
+          _emit(t);
+          _persist(force: true);
+          final pending = Completer<bool>();
+          _pending[t.id] = pending;
+          final ok = await pending.future;
+          _pending.remove(t.id);
+          if (!ok) {
+            if (_tasks.contains(t)) {
+              if (_pauseRequested.remove(t.id) &&
+                  t.state != TaskState.cancelled) {
+                _setPaused(t);
+              } else if (t.state != TaskState.cancelled) {
+                _finishCancelled(t);
+              }
+            }
+            return null;
+          }
+          t.state = TaskState.running;
+          _emit(t);
+        }
       }
       // 已确认过(或无需确认):暂停/恢复、应用重启后不再二次确认
       t.confirmed = true;

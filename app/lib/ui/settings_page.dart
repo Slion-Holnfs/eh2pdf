@@ -337,8 +337,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '归档来源:自动 = AAH 密钥池优先,失败回退直下图廊(不耗 GP);'
-                  '仅 AAH = 只用密钥池;官方 = 从站点下载归档,消耗账号 GP',
+                  '决定首页「归档」模式的下载源:自动 = AAH 密钥池优先,失败回退直下图廊(不耗 GP);'
+                  '仅 AAH = 只用密钥池;官方 = 从站点下载归档,消耗账号 GP。'
+                  '首页「自动」模式不受此影响(直下 → AAH → 官方 全自动)',
                   style: TextStyle(
                     fontSize: 12,
                     color: Theme.of(context).colorScheme.outline,

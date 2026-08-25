@@ -81,7 +81,10 @@ class _HomePageState extends State<HomePage> {
       urls,
       ConvertOptions(
         mode: _mode == 'archive' ? 'archive' : _mode,
-        source: _mode == 'archive' ? 'official' : 'auto',
+        // 「归档」的下载源以设置页「归档来源」为准(官方/AAH/自动回退)
+        source: _mode == 'archive'
+            ? Config.load().settings.archiveSource
+            : 'auto',
         dltype: _dltype,
         imageSize: _imageSize,
         cover: _cover,
@@ -430,8 +433,8 @@ class _HomePageState extends State<HomePage> {
                 ),
                 ButtonSegment(
                   value: 'archive',
-                  label: Text('官方归档'),
-                  icon: Icon(Icons.paid_outlined),
+                  label: Text('归档'),
+                  icon: Icon(Icons.archive_outlined),
                 ),
               ],
               selected: {_mode},
@@ -464,7 +467,7 @@ class _HomePageState extends State<HomePage> {
                 'archive' => _ConditionRow(
                     key: const ValueKey('dltype'),
                     label: '归档类型',
-                    hint: '官方归档会消耗账号 GP(约 20 GP/MiB)',
+                    hint: '下载源由设置在「归档」中决定(官方归档会消耗账号 GP)',
                     child: SegmentedButton<String>(
                       segments: const [
                         ButtonSegment(value: 'org', label: Text('原图')),
@@ -481,7 +484,8 @@ class _HomePageState extends State<HomePage> {
                     key: const ValueKey('auto'),
                     label: '自动',
                     child: const Text(
-                      '有 AAH 密钥时走归档(免费、快),没有或失败时自动直下图廊',
+                      '按 直下 → AAH 归档 → 官方归档 依次尝试;'
+                      '前一级失败(配额/峰值等)自动升级下一级',
                       style: TextStyle(fontSize: 13),
                     ),
                   ),

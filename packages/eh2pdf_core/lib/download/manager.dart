@@ -1,7 +1,9 @@
 /// 下载编排:按 模式(mode)/来源(source)执行归档或直下,并实现回退链。
 ///
-/// auto 回退链:AAH 密钥池(免费额度)→ 直下图廊。
-/// 官方归档(消耗 GP)仅在 source=official 显式指定时使用。
+/// auto 回退链(首页「自动」):直下图廊 → AAH 密钥池(免费) → 官方归档
+/// (最后手段,消耗账号 GP);全部失败时抛出最后一个错误。
+/// 归档模式(首页「归档」):按 source 配置,auto=AAH 优先失败回退直下,
+/// aah=仅密钥池,official=官方归档(需显式选择)。
 library;
 
 import '../client/eh.dart';
@@ -69,6 +71,10 @@ class DownloadManager {
       final paths = await direct.downloadAll(u, meta, cacheRoot,
           imageSize: imageSize, onProgress: onProgress);
       return DownloadResult(imagePaths: paths, provenance: 'direct');
+    }
+    if (mode == DownloadMode.auto) {
+      return _downloadAuto(u, meta, cacheRoot,
+          imageSize: imageSize, onProgress: onProgress);
     }
 
     // archive / auto → 先试 AAH(有密钥时)
@@ -140,5 +146,83 @@ class DownloadManager {
     final paths = await direct.downloadAll(u, meta, cacheRoot,
         imageSize: imageSize, onProgress: onProgress);
     return DownloadResult(imagePaths: paths, provenance: 'direct(fallback)');
+  }
+
+  /// 自动回退链:直下 → AAH 归档 → 官方归档(耗 GP,最后手段)。
+  ///
+  /// 前一级失败(配额/峰值/站点错误/网络抖动)才尝试下一级;
+  /// 全部失败时抛出最后一个错误(信息最接近真实失败原因)。
+  Future<DownloadResult> _downloadAuto(
+    ParsedUrl u,
+    GalleryMeta meta,
+    String cacheRoot, {
+    String? imageSize,
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final errors = <Object>[];
+
+    // 1. 直下图廊(最省资源:不消耗密钥/GP,仅用账号限速配额)
+    try {
+      final paths = await direct.downloadAll(u, meta, cacheRoot,
+          imageSize: imageSize, onProgress: onProgress);
+      return DownloadResult(imagePaths: paths, provenance: 'direct');
+    } catch (e) {
+      errors.add(e);
+    }
+
+    // 2. AAH 归档(密钥池免费额度)
+    final aahKeys = pool?.keys ?? const <AahKey>[];
+    if (aahKeys.any((k) => k.enabled)) {
+      AahKey? used;
+      try {
+        used = await pool!.acquire();
+        final res = await aahClient.parse(
+          key: used.key,
+          galleryId: u.gid,
+          galleryKey: meta.token,
+        );
+        final zip = await aahClient.downloadArchive(res.archiveUrl);
+        final paths = await Unpacker().unpackToCache(
+          zip,
+          u.gid,
+          cacheRoot,
+          expectCount: meta.filecount,
+        );
+        pool!.reportSuccess(used);
+        return DownloadResult(
+          imagePaths: paths,
+          provenance:
+              'aah(${res.cached ? '缓存命中' : '新解析'}${res.gpCost != null ? ',GP=${res.gpCost}' : ''})',
+        );
+      } on PoolExhaustedException catch (e) {
+        errors.add(e);
+      } catch (e) {
+        if (used != null) pool!.release(used);
+        errors.add(e);
+      }
+    }
+
+    // 3. 官方归档(最后手段;会消耗账号 GP)
+    try {
+      final zip = await archiver.download(
+        session: session,
+        limiter: limiter,
+        gid: u.gid,
+        token: meta.token,
+        dltype: 'org',
+        site: u.site,
+      );
+      final paths = await Unpacker().unpackToCache(
+        zip,
+        u.gid,
+        cacheRoot,
+        expectCount: meta.filecount,
+      );
+      return DownloadResult(imagePaths: paths, provenance: 'official(org)');
+    } catch (e) {
+      errors.add(e);
+    }
+
+    throw StateError('自动回退链全部失败(直下 → AAH → 官方归档): ${errors.last}');
   }
 }

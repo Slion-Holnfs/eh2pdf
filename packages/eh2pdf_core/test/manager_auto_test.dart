@@ -1,0 +1,248 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart' as ar;
+import 'package:dio/dio.dart';
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:image/image.dart' as img;
+import 'package:test/test.dart';
+
+/// 按 path 路由的 mock Dio adapter:返回预设 body/bytes 或抛错模拟失败。
+class _RouterAdapter implements HttpClientAdapter {
+  _RouterAdapter(this.route, {this.headersFor});
+  final ({int status, String body, Uint8List? bytes}) Function(
+      RequestOptions options) route;
+  final Map<String, List<String>>? headersFor;
+  final List<RequestOptions> calls = [];
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    calls.add(options);
+    final r = route(options);
+    if (r.status == -1) throw DioException(requestOptions: options);
+    return ResponseBody.fromBytes(
+      r.bytes ??
+          Uint8List.fromList(utf8.encode(r.body)),
+      r.status,
+      headers: headersFor ?? {'content-type': ['application/json']},
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+//// 假公网解析:测试用保留域名(如 cdn.example.com)DNS 会失败,
+/// 注入固定公网地址满足用户提交的 DNS 校验实现。
+Future<List<InternetAddress>> _fakeDns(String host) async =>
+    [InternetAddress('8.8.8.8')];
+
+// 生成最小 JPEG + 其 sha1(图片字节与图页 /r/ 哈希一致才能通过校验)。
+(Uint8List, String) _jpg() {
+  final im = img.Image(width: 100, height: 100);
+  img.fill(im, color: img.ColorRgb8(10, 80, 80));
+  final bytes = Uint8List.fromList(img.encodeJpg(im, quality: 90));
+  return (bytes, sha1Hex(bytes));
+}
+
+Uint8List _zipOf(String name, Uint8List bytes) {
+  final a = ar.Archive();
+  a.addFile(ar.ArchiveFile(name, bytes.length, bytes));
+  return Uint8List.fromList(ar.ZipEncoder().encode(a));
+}
+
+void main() {
+  final (jpgBytes, jpgSha1) = _jpg();
+  final zip = _zipOf('01_cover.jpg', jpgBytes);
+
+  // 画廊页/图页 fixture(参考 eh_page_test/eh_client_test 的实抓结构)
+  final galleryHtml = '''
+<html><body>
+<div class="gdtm"><div><a href="https://e-hentai.org/s/aaaaaaaaaa/1-1"><img alt="01"></a></div></div>
+</body></html>''';
+  final pageHtml = '''
+<html><body>
+<img id="img" src="https://ehgt.org/g/1000/abcdef.jpg" style="height:100px;width:100px"/>
+<div id="i6">
+<div><img class="mr"/><a href="https://e-hentai.org/?f_shash=464449c71df205fac1423f1c7e67d25eba84abc7&amp;fs_fr=1"></a></div>
+<div><img class="mr"/><a href="#" onclick="prompt('Copy the URL below.', 'https://e-hentai.org/r/$jpgSha1')"></a></div>
+<div><img class="mr"/><a href="#" id="loadfail" onclick="return nl('26515-496555')"></a></div>
+<div><img class="mr"/><a href="https://e-hentai.org/fullimg/4143087/1/aaaa/01.webp"></a></div>
+</div>
+</body></html>''';
+
+  ({int status, String body, Uint8List? bytes}) galleryOk(RequestOptions o) {
+    final path = o.path;
+    if (path.startsWith('https://api.e-hentai.org/api.php')) {
+      return (
+        status: 200,
+        body: jsonEncode({
+          'gmetadata': [
+            {
+              'gid': 1,
+              'token': 'aaaaaaaaaa',
+              'title': 'T',
+              'title_jpn': 'タイトル',
+              'category': 'Manga',
+              'filecount': '1',
+              'filesize': '1000000',
+              'tags': ['language:chinese'],
+            }
+          ]
+        }),
+        bytes: null
+      );
+    }
+    if (path.contains('/g/1/aaaaaaaaaa/')) {
+      return (status: 200, body: galleryHtml, bytes: null);
+    }
+    if (path.contains('/s/aaaaaaaaaa/1-1')) {
+      return (status: 200, body: pageHtml, bytes: null);
+    }
+    if (path.contains('ehgt.org/g/1000/abcdef.jpg')) {
+      return (status: 200, body: '', bytes: jpgBytes);
+    }
+    return (status: -1, body: '', bytes: null); // 未覆盖路径 → 失败
+  }
+
+  ({int status, String body, Uint8List? bytes}) aahOk(RequestOptions o) {
+    final path = o.path;
+    if (path.endsWith('/api/v1/parse')) {
+      return (
+        status: 200,
+        body: jsonEncode({
+          'cached': true,
+          'archive_url': 'https://cdn.example.com/download.zip'
+        }),
+        bytes: null
+      );
+    }
+    if (path.contains('/download.zip') ||
+        path.contains('cdn.example.com')) {
+      return (status: 200, body: '', bytes: zip);
+    }
+    return (status: -1, body: '', bytes: null);
+  }
+
+  ({int status, String body, Uint8List? bytes}) officialOk(RequestOptions o) {
+    if (o.path.contains('/archiver.php')) {
+      return (
+        status: 302,
+        body: '',
+        bytes: null
+      );
+    }
+    if (o.path.contains('/dl.zip')) {
+      return (status: 200, body: '', bytes: zip);
+    }
+    return (status: -1, body: '', bytes: null);
+  }
+
+  DownloadManager manager(
+      {required _RouterAdapter direct,
+      required _RouterAdapter aah,
+      required _RouterAdapter official,
+      bool withPool = true}) {
+    final session = EhSession(account: null);
+    final limiter = RateLimiter(minInterval: Duration.zero);
+    final client = EhClient(
+        session: session, limiter: limiter, dio: Dio()..httpClientAdapter = direct);
+    return DownloadManager(
+      client: client,
+      direct: DirectDownloader(client: client, retries: 1),
+      session: session,
+      limiter: limiter,
+      aahClient: AahClient(
+          dio: Dio()..httpClientAdapter = aah, hostResolver: _fakeDns),
+      archiver: OfficialArchiver(dio: Dio()..httpClientAdapter = official),
+      pool: withPool
+          ? AahKeyPool(
+              keys: const [AahKey(id: '1', label: 'k', key: 'sk-test')],
+              balanceFetcher: (k) async => 10,
+            )
+          : null,
+    );
+  }
+
+  final parsed = parseUrl('https://e-hentai.org/g/1/aaaaaaaaaa/')!;
+  final meta = const GalleryMeta(
+    gid: 1,
+    token: 'aaaaaaaaaa',
+    site: EhSite.ehentai,
+    title: 'T',
+    titleJpn: 'タイトル',
+    filecount: 1,
+  );
+
+  test('自动:直下成功 → 不触碰 AAH/官方', () async {
+    final d = _RouterAdapter(galleryOk);
+    final a = _RouterAdapter(aahOk);
+    final o = _RouterAdapter(officialOk,
+        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    final dir = await Directory.systemTemp.createTemp('auto_d');
+    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    final r = await manager(direct: d, aah: a, official: o).download(
+        u: parsed, meta: meta, cacheRoot: dir.path,
+        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+    expect(r.provenance, 'direct');
+    expect(a.calls.where((c) => c.path.contains('archive-at-home')), isEmpty);
+    expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
+  });
+
+  test('自动:直下失败 → AAH 成功', () async {
+    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final a = _RouterAdapter(aahOk);
+    final o = _RouterAdapter(officialOk,
+        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    final dir = await Directory.systemTemp.createTemp('auto_b');
+    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    final r = await manager(direct: d, aah: a, official: o).download(
+        u: parsed, meta: meta, cacheRoot: dir.path,
+        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+    expect(r.provenance, startsWith('aah'));
+    expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
+  });
+
+  test('自动:直下+AAH 失败 → 官方归档', () async {
+    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final o = _RouterAdapter(officialOk,
+        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    final dir = await Directory.systemTemp.createTemp('auto_c');
+    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    final r = await manager(direct: d, aah: a, official: o).download(
+        u: parsed, meta: meta, cacheRoot: dir.path,
+        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+    expect(r.provenance, 'official(org)');
+  });
+
+  test('自动:全部失败 → 抛出回退链错误(含最后一个原因)', () async {
+    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final o = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final dir = await Directory.systemTemp.createTemp('auto_d2');
+    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    await expectLater(
+      manager(direct: d, aah: a, official: o).download(
+          u: parsed, meta: meta, cacheRoot: dir.path,
+          mode: DownloadMode.auto, source: 'auto', dltype: 'org'),
+      throwsA(isA<StateError>().having((e) => e.message,
+          'message', contains('自动回退链全部失败'))),
+    );
+  });
+
+  test('自动:无 AAH 密钥 → 直下失败后直接官方', () async {
+    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final o = _RouterAdapter(officialOk,
+        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    final dir = await Directory.systemTemp.createTemp('auto_e');
+    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    final r = await manager(direct: d, aah: _RouterAdapter(aahOk),
+        official: o, withPool: false).download(
+        u: parsed, meta: meta, cacheRoot: dir.path,
+        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+    expect(r.provenance, 'official(org)');
+  });
+}

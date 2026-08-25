@@ -337,29 +337,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '决定首页「归档」模式的下载源:自动 = AAH 密钥池优先,失败回退直下图廊(不耗 GP);'
-                  '仅 AAH = 只用密钥池;官方 = 从站点下载归档,消耗账号 GP。'
-                  '首页「自动」模式不受此影响(直下 → AAH → 官方 全自动)',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.outline,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'org', label: Text('官方归档:原图')),
-                    ButtonSegment(
-                        value: 'res', label: Text('官方归档:1280px 重采样')),
-                  ],
-                  selected: {_archiveDltype},
-                  showSelectedIcon: false,
-                  onSelectionChanged: (s) =>
-                      setState(() => _archiveDltype = s.first),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '原图分辨率更高但更耗 GP;重采样 1280px 更省(仅官方归档时生效)',
+                  '决定首页「归档」模式的下载源的专用逻辑:'
+                  '自动 = AAH 密钥池 → 官方原图 → 官方重采样(逐级自动升级,后两级耗 GP);'
+                  '仅 AAH = 只用密钥池(原图归档);官方 = 从站点下载归档,类型在首页选择。'
+                  '「自动」/「AAH」时首页不显示归档类型。首页「自动」模式是另一套逻辑(直下 → AAH → 官方),不受此处影响',
                   style: TextStyle(
                     fontSize: 12,
                     color: Theme.of(context).colorScheme.outline,

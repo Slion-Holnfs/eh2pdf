@@ -79,10 +79,23 @@ class DownloadManager {
           imageSize: imageSize, onProgress: onProgress);
     }
 
-    // archive / auto → 先试 AAH(有密钥时)
+    // archive:按设置页「归档来源」分派
+    switch (source) {
+      case 'aah':
+        return _downloadAahOnly(u, meta, cacheRoot);
+      case 'official':
+        return _downloadOfficial(u, meta, cacheRoot, dltype);
+      default: // 'auto':AAH → 官方原图 → 官方重采样(设置页归档-自动的专用逻辑,
+        // 与首页「自动」(直下→AAH→官方)不同)
+        return _downloadArchiveAuto(u, meta, cacheRoot, dltype);
+    }
+  }
+
+  /// 仅 AAH 密钥池:失败直接重抛(不静默降级,与 JHenTai archive bot-only 语义一致)。
+  Future<DownloadResult> _downloadAahOnly(
+      ParsedUrl u, GalleryMeta meta, String cacheRoot) async {
     final aahKeys = pool?.keys ?? const <AahKey>[];
-    final tryAah = (source == 'aah' || source == 'auto') && aahKeys.isNotEmpty;
-    if (tryAah) {
+    if (aahKeys.any((k) => k.enabled)) {
       AahKey? used;
       try {
         used = await pool!.acquire();
@@ -104,50 +117,91 @@ class DownloadManager {
           provenance:
               'aah(${res.cached ? '缓存命中' : '新解析'}${res.gpCost != null ? ',GP=${res.gpCost}' : ''})',
         );
-      } on AahException catch (e) {
-        if (used != null)
-          pool!.reportFailure(used, auth: e is AahAuthException);
-        if (source == 'aah') rethrow;
-        // auto:落回回退链
       } on PoolExhaustedException {
-        if (source == 'aah') rethrow;
+        rethrow;
+      } on AahException {
+        if (used != null) pool!.reportFailure(used);
+        rethrow;
       } catch (_) {
-        // AAH API 网络抖动(DioException)/解析失败(FormatException)/
-        // 解包失败(StateError)等瞬态异常:auto 落回直下兜底,避免整次失败;
-        // source=aah 时显式重抛,让用户看到真实错误
         if (used != null) pool!.release(used);
-        if (source == 'aah') rethrow;
+        rethrow;
       }
     }
+    throw StateError('没有启用的 AAH 密钥(请在密钥管理中添加)');
+  }
 
-    // 官方归档:仅显式 source=official
-    if (source == 'official') {
+  /// 显式官方归档:失败重抛(让用户看到 GP 不足等真实站点错误)。
+  Future<DownloadResult> _downloadOfficial(
+      ParsedUrl u, GalleryMeta meta, String cacheRoot, String dltype) async {
+    final zip = await archiver.download(
+      session: session,
+      limiter: limiter,
+      gid: u.gid,
+      token: meta.token,
+      dltype: dltype,
+      site: u.site,
+    );
+    final paths = await Unpacker().unpackToCache(
+      zip,
+      u.gid,
+      cacheRoot,
+      expectCount: meta.filecount,
+    );
+    return DownloadResult(imagePaths: paths, provenance: 'official($dltype)');
+  }
+
+  /// 设置页「归档-自动」回退链:AAH → 官方原图(org) → 官方重采样(res)。
+  ///
+  /// 与首页「自动」(_downloadAuto:直下 → AAH → 官方)是不同的逻辑。
+  /// 全部失败抛回退链错误(含最后原因)。
+  Future<DownloadResult> _downloadArchiveAuto(
+      ParsedUrl u, GalleryMeta meta, String cacheRoot, String dltype) async {
+    final errors = <Object>[];
+    // 1. AAH(免费额度)
+    final aahKeys = pool?.keys ?? const <AahKey>[];
+    if (aahKeys.any((k) => k.enabled)) {
+      AahKey? used;
       try {
-        final zip = await archiver.download(
-          session: session,
-          limiter: limiter,
-          gid: u.gid,
-          token: meta.token,
-          dltype: dltype,
-          site: u.site,
+        used = await pool!.acquire();
+        final res = await aahClient.parse(
+          key: used.key,
+          galleryId: u.gid,
+          galleryKey: meta.token,
         );
+        final zip = await _aahDownload(used, u, meta, res.archiveUrl);
         final paths = await Unpacker().unpackToCache(
           zip,
           u.gid,
           cacheRoot,
           expectCount: meta.filecount,
         );
+        pool!.reportSuccess(used);
         return DownloadResult(
-            imagePaths: paths, provenance: 'official($dltype)');
-      } on OfficialArchiveException {
-        rethrow; // 显式要求官方时不静默降级,让用户看到站点错误(如 GP 不足)
+          imagePaths: paths,
+          provenance:
+              'aah(${res.cached ? '缓存命中' : '新解析'}${res.gpCost != null ? ',GP=${res.gpCost}' : ''})',
+        );
+      } on PoolExhaustedException catch (e) {
+        errors.add(e);
+      } catch (e) {
+        if (used != null) pool!.release(used);
+        errors.add(e);
       }
     }
-
-    // 兜底:直下图廊
-    final paths = await direct.downloadAll(u, meta, cacheRoot,
-        imageSize: imageSize, onProgress: onProgress);
-    return DownloadResult(imagePaths: paths, provenance: 'direct(fallback)');
+    // 2. 官方原图(耗 GP)
+    try {
+      return await _downloadOfficial(u, meta, cacheRoot, 'org');
+    } catch (e) {
+      errors.add(e);
+    }
+    // 3. 官方重采样(耗 GP 更少)
+    try {
+      return await _downloadOfficial(u, meta, cacheRoot, 'res');
+    } catch (e) {
+      errors.add(e);
+    }
+    throw StateError(
+        '归档自动回退链全部失败(AAH → 官方原图 → 官方重采样): ${errors.last}');
   }
 
   /// AAH 归档下载:链接 404/410 过期时强制重解析获取新链接

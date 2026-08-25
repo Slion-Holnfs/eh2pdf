@@ -87,13 +87,29 @@ class _KeysPageState extends State<KeysPage> {
       ),
     );
     if (saved != true) return;
-    if (labelCtrl.text.trim().isEmpty || keyCtrl.text.trim().isEmpty) return;
+    final key = keyCtrl.text.trim();
+    if (key.isEmpty) {
+      // 密钥为必填(镜像账号管理:必填缺失给提示,不静默丢弃)
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('API Key 为必填(ark-... 或 sk-...)'),));
+      return;
+    }
+    var label = labelCtrl.text.trim();
+    if (label.isEmpty) {
+      // 空白名称 → 默认名称「密钥 N」,自动跳过已占用编号(镜像账号管理)
+      var n = _keys.length + 1;
+      while (_keys.any((k) => k.label == '密钥 $n')) {
+        n++;
+      }
+      label = '密钥 $n';
+    }
     await _save([
       ..._keys,
       AahKey(
         id: '${DateTime.now().millisecondsSinceEpoch}',
-        label: labelCtrl.text.trim(),
-        key: keyCtrl.text.trim(),
+        label: label,
+        key: key,
       ),
     ]);
   }

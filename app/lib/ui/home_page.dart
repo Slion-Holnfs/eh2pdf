@@ -464,21 +464,14 @@ class _HomePageState extends State<HomePage> {
                           setState(() => _imageSize = s.first),
                     ),
                   ),
-                'archive' => _ConditionRow(
-                    key: const ValueKey('dltype'),
-                    label: '归档类型',
-                    hint: '下载源由设置在「归档」中决定(官方归档会消耗账号 GP)',
-                    child: SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'org', label: Text('原图')),
-                        ButtonSegment(
-                            value: 'res', label: Text('重采样 1280px')),
-                      ],
-                      selected: {_dltype},
-                      showSelectedIcon: false,
-                      onSelectionChanged: (s) =>
-                          setState(() => _dltype = s.first),
-                    ),
+                'archive' => _ArchiveSourceRow(
+                    key: const ValueKey('archivesrc'),
+                    // 设置页「归档来源」= official 时,归档类型由首页选择;
+                    // auto/AAH 时类型由自动链/AAH 原图决定,不显示选择器
+                    archiveSource:
+                        Config.load().settings.archiveSource,
+                    dltype: _dltype,
+                    onDltypeChanged: (v) => setState(() => _dltype = v),
                   ),
                 _ => _ConditionRow(
                     key: const ValueKey('auto'),
@@ -545,6 +538,60 @@ class _GroupLabel extends StatelessWidget {
         fontWeight: FontWeight.w600,
       ),
     );
+  }
+}
+
+/// 归档模式的条件行:按设置页「归档来源」联动。
+///
+/// - official:显示归档类型选择(原图/重采样),由首页控制;
+/// - auto:不显示类型,自动链(AAH → 官方原图 → 官方重采样);
+/// - aah:不显示类型,仅密钥池(AAH 只支持原图归档)。
+class _ArchiveSourceRow extends StatelessWidget {
+  const _ArchiveSourceRow({
+    super.key,
+    required this.archiveSource,
+    required this.dltype,
+    required this.onDltypeChanged,
+  });
+
+  final String archiveSource;
+  final String dltype;
+  final ValueChanged<String> onDltypeChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    switch (archiveSource) {
+      case 'official':
+        return _ConditionRow(
+          label: '归档类型',
+          hint: '下载源为官方归档,会消耗账号 GP(约 20 GP/MiB)',
+          child: SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'org', label: Text('原图')),
+              ButtonSegment(value: 'res', label: Text('重采样 1280px')),
+            ],
+            selected: {dltype},
+            showSelectedIcon: false,
+            onSelectionChanged: (s) => onDltypeChanged(s.first),
+          ),
+        );
+      case 'aah':
+        return const _ConditionRow(
+          label: '归档',
+          child: Text(
+            '仅使用 AAH 密钥池(AAH 只支持原图归档,不耗 GP)',
+            style: TextStyle(fontSize: 13),
+          ),
+        );
+      default: // auto
+        return const _ConditionRow(
+          label: '归档',
+          child: Text(
+            '按设置自动升级:AAH 密钥池 → 官方原图 → 官方重采样(后两级耗 GP)',
+            style: TextStyle(fontSize: 13),
+          ),
+        );
+    }
   }
 }
 

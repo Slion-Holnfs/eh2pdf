@@ -291,4 +291,78 @@ void main() {
     expect(parseCount, 2, reason: '404 后必须 force=false 一次 + force=true 一次');
     expect(a.calls.where((c) => c.path.endsWith('/api/v1/parse')).length, 2);
   });
+
+  test('归档-自动(设置):AAH 失败 → 官方原图成功(与首页自动是不同链)', () async {
+    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    var officialCalls = 0;
+    final o = _RouterAdapter((req) {
+      if (req.path.contains('/archiver.php')) officialCalls++;
+      if (req.path.contains('/archiver.php')) {
+        return (status: 302, body: '', bytes: null);
+      }
+      if (req.path.contains('/dl.zip')) {
+        return (status: 200, body: '', bytes: zip);
+      }
+      return (status: -1, body: '', bytes: null);
+    }, headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    final dir = await Directory.systemTemp.createTemp('arch_auto');
+    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    final r = await manager(direct: d, aah: a, official: o).download(
+        u: parsed, meta: meta, cacheRoot: dir.path,
+        mode: DownloadMode.archive, source: 'auto', dltype: 'org');
+    expect(r.provenance, 'official(org)');
+    expect(officialCalls, 1, reason: 'org 成功则不再尝试 res');
+  });
+
+  test('归档-自动(设置):原图失败 → 重采样成功(链式降级)', () async {
+    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    var officialCalls = 0;
+    final o = _RouterAdapter((req) {
+      officialCalls++;
+      if (req.path.contains('/archiver.php')) {
+        return (status: 302, body: '', bytes: null);
+      }
+      if (req.path.contains('/dl.zip')) {
+        return (status: 200, body: '', bytes: zip);
+      }
+      return (status: -1, body: '', bytes: null);
+    }, headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    // 让第一次官方请求失败:adapter 之外用抛错标志——直接让 archiver.php 第一次 500
+    final o2 = _RouterAdapter((req) {
+      if (req.path.contains('/dl.zip') && officialCalls == 1) {
+        return (status: -1, body: '', bytes: null);
+      }
+      if (req.path.contains('/archiver.php')) officialCalls++;
+      if (req.path.contains('/archiver.php')) {
+        return (status: 302, body: '', bytes: null);
+      }
+      if (req.path.contains('/dl.zip')) {
+        return (status: 200, body: '', bytes: zip);
+      }
+      return (status: -1, body: '', bytes: null);
+    }, headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    final dir = await Directory.systemTemp.createTemp('arch_auto2');
+    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    final r = await manager(direct: d, aah: a, official: o2).download(
+        u: parsed, meta: meta, cacheRoot: dir.path,
+        mode: DownloadMode.archive, source: 'auto', dltype: 'res');
+    expect(r.provenance, 'official(res)');
+    expect(officialCalls, 2, reason: 'org 失败后必须重试 res');
+  });
+
+  test('归档-自动(设置):AAH 成功则不碰官方', () async {
+    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final a = _RouterAdapter(aahOk);
+    final o = _RouterAdapter(officialOk,
+        headersFor: {'location': ['https://cdn2.example.com/dl.zip']});
+    final dir = await Directory.systemTemp.createTemp('arch_auto3');
+    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    final r = await manager(direct: d, aah: a, official: o).download(
+        u: parsed, meta: meta, cacheRoot: dir.path,
+        mode: DownloadMode.archive, source: 'auto', dltype: 'org');
+    expect(r.provenance, startsWith('aah'));
+    expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
+  });
 }

@@ -25,9 +25,12 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final _urlController = TextEditingController();
   final Set<String> _selected = {};
+
+  /// 下载方式(三段互斥,合并原「模式 + 来源」双下拉:
+  /// direct=直下图廊;auto=有 AAH 密钥则归档,否则直下;archive=官方归档(耗 GP))。
   String _mode = 'direct';
-  String _source = 'auto';
   String _imageSize = 'resample';
+  String _dltype = 'org';
   bool _cover = true;
   bool _cbz = false;
   bool _confirm = true;
@@ -77,8 +80,9 @@ class _HomePageState extends State<HomePage> {
     AppState.instance.submitBatch(
       urls,
       ConvertOptions(
-        mode: _mode,
-        source: _source,
+        mode: _mode == 'archive' ? 'archive' : _mode,
+        source: _mode == 'archive' ? 'official' : 'auto',
+        dltype: _dltype,
         imageSize: _imageSize,
         cover: _cover,
         cbz: _cbz,
@@ -392,84 +396,194 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildInputCard() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TextField(
-            controller: _urlController,
-            minLines: 2,
-            maxLines: 4,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              hintText: '每行一个 E-Hentai/ExHentai 图廊 URL,支持批量队列',
-              prefixIcon: Icon(Icons.link),
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _urlController,
+              minLines: 2,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                hintText: '每行一个 E-Hentai/ExHentai 图廊 URL,支持批量队列',
+                prefixIcon: Icon(Icons.link),
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              DropdownButton<String>(
-                value: _mode,
-                // 顺序与默认值一致:直下(默认)→ 自动 → 归档
-                items: const [
-                  DropdownMenuItem(value: 'direct', child: Text('模式: 直下')),
-                  DropdownMenuItem(value: 'auto', child: Text('模式: 自动')),
-                  DropdownMenuItem(value: 'archive', child: Text('模式: 归档')),
-                ],
-                onChanged: (v) => setState(() => _mode = v ?? 'direct'),
-              ),
-              DropdownButton<String>(
-                value: _imageSize,
-                items: const [
-                  DropdownMenuItem(
-                    value: 'resample',
-                    child: Text('尺寸: 重采样(默认)'),
+            const SizedBox(height: 16),
+            const _GroupLabel('下载方式'),
+            const SizedBox(height: 6),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                  value: 'direct',
+                  label: Text('直下'),
+                  icon: Icon(Icons.download_outlined),
+                ),
+                ButtonSegment(
+                  value: 'auto',
+                  label: Text('自动(推荐)'),
+                  icon: Icon(Icons.auto_awesome),
+                ),
+                ButtonSegment(
+                  value: 'archive',
+                  label: Text('官方归档'),
+                  icon: Icon(Icons.paid_outlined),
+                ),
+              ],
+              selected: {_mode},
+              showSelectedIcon: false,
+              onSelectionChanged: (s) =>
+                  setState(() => _mode = s.first),
+            ),
+            const SizedBox(height: 10),
+            // 条件联动:仅显示与所选方式相关的选项(不相关的选项不出现)
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 150),
+              child: switch (_mode) {
+                'direct' => _ConditionRow(
+                    key: const ValueKey('size'),
+                    label: '图片尺寸',
+                    hint: '重采样体积小、受风控影响小;原图清晰但更慢',
+                    child: SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                            value: 'resample', label: Text('重采样 1280px')),
+                        ButtonSegment(
+                            value: 'original', label: Text('原图')),
+                      ],
+                      selected: {_imageSize},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (s) =>
+                          setState(() => _imageSize = s.first),
+                    ),
                   ),
-                  DropdownMenuItem(value: 'original', child: Text('尺寸: 原图')),
-                ],
-                onChanged: (v) => setState(() => _imageSize = v ?? 'resample'),
-              ),
-              DropdownButton<String>(
-                value: _source,
-                items: const [
-                  DropdownMenuItem(value: 'auto', child: Text('来源: 自动')),
-                  DropdownMenuItem(value: 'aah', child: Text('来源: AAH')),
-                  DropdownMenuItem(
-                    value: 'official',
-                    child: Text('来源: 官方(耗GP)'),
+                'archive' => _ConditionRow(
+                    key: const ValueKey('dltype'),
+                    label: '归档类型',
+                    hint: '官方归档会消耗账号 GP(约 20 GP/MiB)',
+                    child: SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(value: 'org', label: Text('原图')),
+                        ButtonSegment(
+                            value: 'res', label: Text('重采样 1280px')),
+                      ],
+                      selected: {_dltype},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (s) =>
+                          setState(() => _dltype = s.first),
+                    ),
                   ),
-                ],
-                onChanged: (v) => setState(() => _source = v ?? 'auto'),
-              ),
-              FilterChip(
-                label: const Text('封面页'),
-                selected: _cover,
-                onSelected: (v) => setState(() => _cover = v),
-              ),
-              FilterChip(
-                label: const Text('CBZ'),
-                selected: _cbz,
-                onSelected: (v) => setState(() => _cbz = v),
-              ),
-              FilterChip(
-                label: const Text('确认后开始'),
-                selected: _confirm,
-                onSelected: (v) => setState(() => _confirm = v),
-              ),
-              FilledButton.icon(
+                _ => _ConditionRow(
+                    key: const ValueKey('auto'),
+                    label: '自动',
+                    child: const Text(
+                      '有 AAH 密钥时走归档(免费、快),没有或失败时自动直下图廊',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                  ),
+              },
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                FilterChip(
+                  label: const Text('封面页'),
+                  selected: _cover,
+                  onSelected: (v) => setState(() => _cover = v),
+                ),
+                FilterChip(
+                  label: const Text('CBZ'),
+                  selected: _cbz,
+                  onSelected: (v) => setState(() => _cbz = v),
+                ),
+                FilterChip(
+                  label: const Text('确认后开始'),
+                  selected: _confirm,
+                  onSelected: (v) => setState(() => _confirm = v),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.icon(
                 onPressed: _submit,
                 icon: const Icon(Icons.add),
                 label: const Text('加入队列'),
               ),
-            ],
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+/// 输入卡内的分组小标题。
+class _GroupLabel extends StatelessWidget {
+  const _GroupLabel(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Text(
+      text,
+      style: theme.textTheme.labelMedium?.copyWith(
+        color: theme.colorScheme.primary,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+  }
+}
+
+/// 条件联动行:标签 + 控件 + 一行小字说明。
+class _ConditionRow extends StatelessWidget {
+  const _ConditionRow({
+    super.key,
+    required this.label,
+    required this.child,
+    this.hint,
+  });
+
+  final String label;
+  final Widget child;
+  final String? hint;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 88,
+              child: Text(label, style: const TextStyle(fontSize: 13)),
+            ),
+            Expanded(child: child),
+          ],
+        ),
+        if (hint != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 88, top: 4),
+            child: Text(
+              hint!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.outline,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

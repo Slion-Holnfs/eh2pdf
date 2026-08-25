@@ -319,24 +319,53 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
           _section('归档'),
-          DropdownButtonFormField<String>(
-            initialValue: _archiveSource,
-            items: const [
-              DropdownMenuItem(value: 'auto', child: Text('自动(AAH 优先, 失败直下)')),
-              DropdownMenuItem(value: 'aah', child: Text('仅 AAH')),
-              DropdownMenuItem(value: 'official', child: Text('官方归档(消耗 GP)')),
-            ],
-            onChanged: (v) => setState(() => _archiveSource = v ?? 'auto'),
-            decoration: const InputDecoration(labelText: '归档来源'),
-          ),
-          DropdownButtonFormField<String>(
-            initialValue: _archiveDltype,
-            items: const [
-              DropdownMenuItem(value: 'org', child: Text('原图(org)')),
-              DropdownMenuItem(value: 'res', child: Text('1280px 重采样(res)')),
-            ],
-            onChanged: (v) => setState(() => _archiveDltype = v ?? 'org'),
-            decoration: const InputDecoration(labelText: '官方归档类型'),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'auto', label: Text('自动')),
+                    ButtonSegment(value: 'aah', label: Text('仅 AAH')),
+                    ButtonSegment(value: 'official', label: Text('官方')),
+                  ],
+                  selected: {_archiveSource},
+                  showSelectedIcon: false,
+                  onSelectionChanged: (s) =>
+                      setState(() => _archiveSource = s.first),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '归档来源:自动 = AAH 密钥池优先,失败回退直下图廊(不耗 GP);'
+                  '仅 AAH = 只用密钥池;官方 = 从站点下载归档,消耗账号 GP',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'org', label: Text('官方归档:原图')),
+                    ButtonSegment(
+                        value: 'res', label: Text('官方归档:1280px 重采样')),
+                  ],
+                  selected: {_archiveDltype},
+                  showSelectedIcon: false,
+                  onSelectionChanged: (s) =>
+                      setState(() => _archiveDltype = s.first),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '原图分辨率更高但更耗 GP;重采样 1280px 更省(仅官方归档时生效)',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
+                ),
+              ],
+            ),
           ),
           _section('PDF'),
           SwitchListTile(

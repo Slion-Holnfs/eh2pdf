@@ -695,7 +695,10 @@ class Coordinator {
       _emit(t);
 
       final site = t.parsed!.site;
-      leased = await _leaseAccount(site, t.options.accountName);
+      leased = await _leaseAccount(site, t.options.accountName,
+          isActive: () =>
+              !_cancelRequested.contains(t.id) &&
+              !_pauseRequested.contains(t.id));
       final session = EhSession(
         account: leased,
         proxy: leased.proxy ?? config.settings.globalProxy,
@@ -1054,9 +1057,14 @@ class Coordinator {
 
   /// 租借账号:按站点过滤(exhentai 需 igneous/已探明权限),轮询空闲账号;
   /// 全部被占时等待释放(500ms 轮询,最长 5 分钟)。
-  Future<Account> _leaseAccount(EhSite site, String? name) async {
+  /// [isActive] 为 false(任务被取消/暂停)时立即中断等待。
+  Future<Account> _leaseAccount(
+      EhSite site, String? name, {bool Function()? isActive}) async {
     final deadline = DateTime.now().add(const Duration(minutes: 5));
     while (true) {
+      if (isActive != null && !isActive()) {
+        throw const DownloadInterrupt(); // 取消/暂停立即生效
+      }
       final candidates = _accountCandidates(site, name);
       if (candidates.isEmpty) {
         throw StateError(name != null

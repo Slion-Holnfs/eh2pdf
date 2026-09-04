@@ -22,6 +22,7 @@ class ManifestPage {
       this.file,
       this.fshash,
       this.size,
+      this.requestedSize,
       this.url});
 
   final int page;
@@ -35,10 +36,12 @@ class ManifestPage {
   /// 站点 f_shash(内容身份令牌,供漂移检测)。
   final String? fshash;
 
-  /// 下载尺寸(resample=重采样 1280x,original=原图)。
-  /// 旧清单无此字段(视为任意尺寸,向后兼容);存在时用于校验
-  /// 只复用相同尺寸的缓存。
+  /// 实际下载尺寸(resample=重采样 1280x,original=原图)。
   final String? size;
+
+  /// 用户请求的尺寸。原图因配额回退重采样时，此字段仍为 original，
+  /// [size] 则为 resample，既能准确审计，也允许本次回退结果断点复用。
+  final String? requestedSize;
 
   /// 生成该条目的图页 URL。URL 变化时即使页码相同也不能复用旧文件。
   final String? url;
@@ -49,6 +52,7 @@ class ManifestPage {
         'file': file,
         'fshash': fshash,
         'size': size,
+        'requested_size': requestedSize,
         'url': url,
       };
 
@@ -58,6 +62,7 @@ class ManifestPage {
         file: j['file'] as String?,
         fshash: j['fshash'] as String?,
         size: j['size'] as String?,
+        requestedSize: j['requested_size'] as String?,
         url: j['url'] as String?,
       );
 }

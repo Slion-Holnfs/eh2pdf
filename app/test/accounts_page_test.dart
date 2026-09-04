@@ -33,7 +33,8 @@ void main() {
     await tester.tap(find.byType(FloatingActionButton));
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
-    expect(fields, findsNWidgets(6));
+    expect(fields, findsNWidgets(5));
+    expect(find.textContaining('限速'), findsNothing);
     final gap =
         tester.getTopLeft(fields.at(1)).dy -
         tester.getBottomLeft(fields.at(0)).dy;

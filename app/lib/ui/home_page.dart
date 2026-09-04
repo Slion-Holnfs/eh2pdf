@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../state.dart';
@@ -27,7 +28,6 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final _urlController = TextEditingController();
   final Set<String> _selected = {};
-  bool _composerExpanded = true;
 
   /// 下载设置统一挂在 AppState.homeSettings(主页控件直接绑定;
   /// 收藏夹/搜索导入同样遵循它)。
@@ -77,11 +77,33 @@ class _HomePageState extends State<HomePage> {
     }
     AppState.instance.submitBatch(urls, _home.toOptions());
     _urlController.clear();
-    if (MediaQuery.sizeOf(context).width < AppBreakpoints.wide) {
-      setState(() => _composerExpanded = false);
-    }
     _snack('已加入 ${urls.length} 个任务');
   }
+
+  Future<void> _pasteClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty) {
+      _snack('剪贴板中没有可用链接');
+      return;
+    }
+    final current = _urlController.text.trim();
+    _urlController.text = current.isEmpty ? text : '$current\n$text';
+    _urlController.selection = TextSelection.collapsed(
+      offset: _urlController.text.length,
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openDownloadOptions() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    constraints: const BoxConstraints(maxWidth: 680),
+    builder: (_) => _DownloadOptionsSheet(
+      initial: _home,
+      onChanged: AppState.instance.updateHomeSettings,
+    ),
+  );
 
   // ------------------------------------------------------------ 队列管理菜单
 
@@ -526,64 +548,68 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildWorkspace(AppState state, {required bool desktop}) {
-    final input = desktop
-        ? SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 14, 18, 24),
-            child: _buildInputCard(embedded: true),
-          )
-        : _buildInputCard();
-    final queue = _buildQueue(state, desktop: desktop);
-    if (desktop) {
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          final inputWidth = (constraints.maxWidth * 0.37).clamp(400.0, 520.0);
-          return Row(
-            children: [
-              SizedBox(width: inputWidth, child: input),
-              const VerticalDivider(width: 1),
-              Expanded(child: queue),
-            ],
-          );
-        },
+    if (!desktop) {
+      return CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+              child: _buildComposer(desktop: false),
+            ),
+          ),
+          const SliverToBoxAdapter(child: Divider(height: 1)),
+          SliverToBoxAdapter(child: _buildQueueHeader(state, desktop: false)),
+          if (state.tasks.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: AppEmptyState(
+                icon: state.ready ? Icons.inbox_outlined : Icons.sync_rounded,
+                title: state.ready ? '队列还是空的' : '正在启动服务',
+                message: state.ready ? '粘贴链接并开始转换，任务进度会显示在这里。' : '正在恢复任务与本地配置…',
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+              sliver: SliverList.builder(
+                itemCount: state.tasks.length,
+                itemBuilder: (_, i) {
+                  final t = state.tasks[i];
+                  return _TaskCard(
+                    task: t,
+                    selected: _selected.contains(t.id),
+                    onSelectChanged: (v) => _toggleSelect(t.id, v),
+                  );
+                },
+              ),
+            ),
+        ],
       );
     }
-    return Column(
-      children: [
-        input,
-        const Divider(height: 1),
-        Expanded(child: queue),
-      ],
+
+    final input = SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(28, 28, 28, 24),
+      child: _buildComposer(desktop: true),
+    );
+    final queue = _buildQueue(state, desktop: true);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final inputWidth = (constraints.maxWidth * 0.38).clamp(420.0, 560.0);
+        return Row(
+          children: [
+            SizedBox(width: inputWidth, child: input),
+            const VerticalDivider(width: 1, indent: 20, endIndent: 20),
+            Expanded(child: queue),
+          ],
+        );
+      },
     );
   }
 
   Widget _buildQueue(AppState state, {required bool desktop}) {
-    final active = state.activeCount;
-    final done = state.tasks.where((t) => t.state == TaskState.done).length;
     return Column(
       children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            desktop ? 24 : 16,
-            16,
-            desktop ? 24 : 16,
-            8,
-          ),
-          child: SectionHeader(
-            '任务队列',
-            subtitle: state.tasks.isEmpty
-                ? '下载与封装进度会显示在这里'
-                : '${state.tasks.length} 个任务 · $active 个活动 · $done 个完成',
-            trailing: state.tasks.isEmpty
-                ? null
-                : TextButton.icon(
-                    onPressed: _selectAll,
-                    icon: const Icon(Icons.done_all_rounded, size: 18),
-                    label: Text(
-                      _selected.length == state.tasks.length ? '取消全选' : '全选',
-                    ),
-                  ),
-          ),
-        ),
+        _buildQueueHeader(state, desktop: desktop),
         Expanded(
           child: state.tasks.isEmpty
               ? AppEmptyState(
@@ -615,276 +641,459 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildInputCard({bool embedded = false}) {
-    return Card(
-      margin: embedded
-          ? EdgeInsets.zero
-          : const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SectionHeader(
-              '新建转换',
-              subtitle: embedded || _composerExpanded
-                  ? '支持 EH / EX 图廊链接，每行一个'
-                  : '点击展开并添加新的转换任务',
-              trailing: embedded
-                  ? null
-                  : IconButton.filledTonal(
-                      tooltip: _composerExpanded ? '收起' : '展开',
-                      onPressed: () => setState(
-                        () => _composerExpanded = !_composerExpanded,
-                      ),
-                      icon: AnimatedRotation(
-                        turns: _composerExpanded ? 0.5 : 0,
-                        duration: const Duration(milliseconds: 180),
-                        child: const Icon(Icons.keyboard_arrow_down_rounded),
-                      ),
-                    ),
-            ),
-            if (embedded || _composerExpanded) ...[
-              const SizedBox(height: 16),
-              TextField(
-                controller: _urlController,
-                minLines: 2,
-                maxLines: 4,
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  hintText: '粘贴图廊 URL…',
-                  prefixIcon: Icon(Icons.link),
+  Widget _buildQueueHeader(AppState state, {required bool desktop}) {
+    final active = state.activeCount;
+    final done = state.tasks.where((t) => t.state == TaskState.done).length;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        desktop ? 24 : 16,
+        22,
+        desktop ? 24 : 16,
+        12,
+      ),
+      child: SectionHeader(
+        '任务队列',
+        subtitle: state.tasks.isEmpty
+            ? '下载与封装进度会显示在这里'
+            : '${state.tasks.length} 个任务 · $active 个活动 · $done 个完成',
+        trailing: state.tasks.isEmpty
+            ? null
+            : TextButton.icon(
+                onPressed: _selectAll,
+                icon: const Icon(Icons.done_all_rounded, size: 18),
+                label: Text(
+                  _selected.length == state.tasks.length ? '取消全选' : '全选',
                 ),
               ),
-              const SizedBox(height: 16),
-              const _GroupLabel('下载方式'),
-              const SizedBox(height: 6),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(
-                    value: 'auto',
-                    label: Text('自动(推荐)'),
-                    icon: Icon(Icons.auto_awesome),
-                  ),
-                  ButtonSegment(
-                    value: 'direct',
-                    label: Text('直下'),
-                    icon: Icon(Icons.download_outlined),
-                  ),
-                  ButtonSegment(
-                    value: 'archive',
-                    label: Text('归档'),
-                    icon: Icon(Icons.archive_outlined),
-                  ),
-                ],
-                selected: {_home.mode},
-                showSelectedIcon: false,
-                onSelectionChanged: (s) => AppState.instance.updateHomeSettings(
-                  _home.copyWith(mode: s.first),
-                ),
-              ),
-              const SizedBox(height: 10),
-              // 条件联动:仅显示与所选方式相关的选项(不相关的选项不出现)
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 150),
-                child: switch (_home.mode) {
-                  'direct' => _ConditionRow(
-                    key: const ValueKey('size'),
-                    label: '图片尺寸',
-                    hint: '重采样体积小、受风控影响小;原图清晰但更慢',
-                    child: SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(
-                          value: 'resample',
-                          label: Text('重采样 1280px'),
-                        ),
-                        ButtonSegment(value: 'original', label: Text('原图')),
-                      ],
-                      selected: {_home.imageSize},
-                      showSelectedIcon: false,
-                      onSelectionChanged: (s) =>
-                          AppState.instance.updateHomeSettings(
-                            _home.copyWith(imageSize: s.first),
-                          ),
-                    ),
-                  ),
-                  'archive' => _ArchiveSourceRow(
-                    key: const ValueKey('archivesrc'),
-                    // 设置页「归档来源」= official 时,归档类型由首页选择;
-                    // auto/AAH 时类型由自动链/AAH 原图决定,不显示选择器
-                    archiveSource: Config.load().settings.archiveSource,
-                    dltype: _home.dltype,
-                    onDltypeChanged: (v) => AppState.instance
-                        .updateHomeSettings(_home.copyWith(dltype: v)),
-                  ),
-                  _ => _ConditionRow(
-                    key: const ValueKey('auto'),
-                    label: '自动',
-                    child: const Text(
-                      '按 直下 → AAH 归档 → 官方归档 依次尝试;'
-                      '前一级失败(配额/峰值等)自动升级下一级',
-                      style: TextStyle(fontSize: 13),
-                    ),
-                  ),
-                },
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  FilterChip(
-                    label: const Text('封面页'),
-                    selected: _home.cover,
-                    onSelected: (v) => AppState.instance.updateHomeSettings(
-                      _home.copyWith(cover: v),
-                    ),
-                  ),
-                  FilterChip(
-                    label: const Text('CBZ'),
-                    selected: _home.cbz,
-                    onSelected: (v) => AppState.instance.updateHomeSettings(
-                      _home.copyWith(cbz: v),
-                    ),
-                  ),
-                  FilterChip(
-                    label: const Text('确认后开始'),
-                    selected: _home.confirm,
-                    onSelected: (v) => AppState.instance.updateHomeSettings(
-                      _home.copyWith(confirm: v),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              FilledButton.icon(
-                onPressed: _submit,
-                icon: const Icon(Icons.playlist_add_rounded),
-                label: const Text('加入转换队列'),
-              ),
-            ],
-          ],
-        ),
       ),
     );
   }
+
+  Widget _buildComposer({required bool desktop}) {
+    final theme = Theme.of(context);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 560),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('创建 PDF', style: theme.textTheme.headlineSmall),
+          const SizedBox(height: 6),
+          Text(
+            '粘贴 EH / EX 图廊链接，每行一个。',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 24),
+          TextField(
+            key: const ValueKey('galleryUrlInput'),
+            controller: _urlController,
+            minLines: desktop ? 3 : 2,
+            maxLines: 6,
+            decoration: const InputDecoration(
+              labelText: '图廊链接',
+              hintText: 'https://e-hentai.org/g/…',
+              prefixIcon: Icon(Icons.link_rounded),
+              alignLabelWithHint: true,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Material(
+            color: theme.colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(18),
+            child: InkWell(
+              key: const ValueKey('downloadOptionsButton'),
+              borderRadius: BorderRadius.circular(18),
+              onTap: _openDownloadOptions,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(
+                        _home.mode == 'archive'
+                            ? Icons.archive_outlined
+                            : _home.mode == 'direct'
+                            ? Icons.download_outlined
+                            : Icons.autorenew,
+                        color: theme.colorScheme.onSecondaryContainer,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _home.label,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            _optionSummary,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              IconButton.filledTonal(
+                tooltip: '粘贴剪贴板',
+                onPressed: _pasteClipboard,
+                icon: const Icon(Icons.content_paste),
+              ),
+              const SizedBox(width: 10),
+              IconButton.filledTonal(
+                tooltip: '从站点导入',
+                onPressed: _openImport,
+                icon: const Icon(Icons.public),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton.icon(
+                  key: const ValueKey('submitDownloadButton'),
+                  onPressed: _submit,
+                  icon: const Icon(Icons.file_download),
+                  label: const Text('开始转换'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String get _optionSummary {
+    final extras = [
+      if (_home.cover) '封面',
+      if (_home.cbz) 'CBZ',
+      if (_home.confirm) '下载前确认',
+    ].join(' · ');
+    return extras.isEmpty ? '点击配置下载方式与输出' : extras;
+  }
 }
 
-/// 输入卡内的分组小标题。
-class _GroupLabel extends StatelessWidget {
-  const _GroupLabel(this.text);
-  final String text;
+class _DownloadOptionsSheet extends StatefulWidget {
+  const _DownloadOptionsSheet({required this.initial, required this.onChanged});
+
+  final HomeSettings initial;
+  final ValueChanged<HomeSettings> onChanged;
+
+  @override
+  State<_DownloadOptionsSheet> createState() => _DownloadOptionsSheetState();
+}
+
+class _DownloadOptionsSheetState extends State<_DownloadOptionsSheet> {
+  late HomeSettings value = widget.initial;
+
+  void update(HomeSettings next) {
+    setState(() => value = next);
+    widget.onChanged(next);
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Text(
-      text,
-      style: theme.textTheme.labelMedium?.copyWith(
-        color: theme.colorScheme.primary,
-        fontWeight: FontWeight.w600,
+    final archiveSource = Config.load().settings.archiveSource;
+    return SafeArea(
+      child: FractionallySizedBox(
+        heightFactor: 0.9,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 16, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('下载配置', style: theme.textTheme.titleLarge),
+                        const SizedBox(height: 3),
+                        Text(
+                          '调整本次转换',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                children: [
+                  Text('下载方式', style: theme.textTheme.labelLarge),
+                  const SizedBox(height: 10),
+                  _ModeChoice(
+                    key: const ValueKey('mode-auto'),
+                    icon: Icons.autorenew,
+                    title: '自动（推荐）',
+                    subtitle: '直下失败后自动尝试 AAH 与官方归档',
+                    selected: value.mode == 'auto',
+                    onTap: () => update(value.copyWith(mode: 'auto')),
+                  ),
+                  const SizedBox(height: 8),
+                  _ModeChoice(
+                    key: const ValueKey('mode-direct'),
+                    icon: Icons.download_outlined,
+                    title: '直下',
+                    subtitle: '逐页下载，支持断点续传与尺寸选择',
+                    selected: value.mode == 'direct',
+                    onTap: () => update(value.copyWith(mode: 'direct')),
+                  ),
+                  const SizedBox(height: 8),
+                  _ModeChoice(
+                    key: const ValueKey('mode-archive'),
+                    icon: Icons.archive_outlined,
+                    title: '归档',
+                    subtitle: '使用 AAH 或官方归档一次性获取',
+                    selected: value.mode == 'archive',
+                    onTap: () => update(value.copyWith(mode: 'archive')),
+                  ),
+                  const SizedBox(height: 24),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: _buildModeOptions(archiveSource),
+                  ),
+                  const SizedBox(height: 24),
+                  Text('输出选项', style: theme.textTheme.labelLarge),
+                  const SizedBox(height: 8),
+                  _OptionSwitch(
+                    icon: Icons.book,
+                    title: '生成封面页',
+                    subtitle: '在 PDF 首页加入标题与图廊信息',
+                    value: value.cover,
+                    onChanged: (v) => update(value.copyWith(cover: v)),
+                  ),
+                  _OptionSwitch(
+                    icon: Icons.archive,
+                    title: '同时导出 CBZ',
+                    subtitle: '保留适合漫画阅读器的归档文件',
+                    value: value.cbz,
+                    onChanged: (v) => update(value.copyWith(cbz: v)),
+                  ),
+                  _OptionSwitch(
+                    icon: Icons.visibility,
+                    title: '下载前确认',
+                    subtitle: '解析元数据后先显示预览',
+                    value: value.confirm,
+                    onChanged: (v) => update(value.copyWith(confirm: v)),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.check),
+                  label: const Text('完成'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModeOptions(String archiveSource) {
+    if (value.mode == 'direct') {
+      return _OptionPanel(
+        key: const ValueKey('direct-options'),
+        title: '图片尺寸',
+        subtitle: '重采样通常最长边为 1280px；小图可能与原图相同。',
+        child: SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'resample', label: Text('重采样 1280px')),
+            ButtonSegment(value: 'original', label: Text('原图')),
+          ],
+          selected: {value.imageSize},
+          showSelectedIcon: false,
+          onSelectionChanged: (s) => update(value.copyWith(imageSize: s.first)),
+        ),
+      );
+    }
+    if (value.mode == 'archive') {
+      final description = switch (archiveSource) {
+        'aah' => '当前仅使用 AAH 密钥池，归档为原图。',
+        'official' => '当前使用官方归档，可能消耗账号 GP。',
+        _ => '按 AAH → 官方原图 → 官方重采样自动尝试。',
+      };
+      return _OptionPanel(
+        key: const ValueKey('archive-options'),
+        title: '归档来源',
+        subtitle: description,
+        child: archiveSource == 'official'
+            ? SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'org', label: Text('原图归档')),
+                  ButtonSegment(value: 'res', label: Text('重采样归档')),
+                ],
+                selected: {value.dltype},
+                showSelectedIcon: false,
+                onSelectionChanged: (s) =>
+                    update(value.copyWith(dltype: s.first)),
+              )
+            : const SizedBox.shrink(),
+      );
+    }
+    return const _OptionPanel(
+      key: ValueKey('auto-options'),
+      title: '智能回退',
+      subtitle: '优先使用直下重采样；遇到配额、TLS 或站点错误时再切换归档渠道。',
+      child: SizedBox.shrink(),
+    );
+  }
+}
+
+class _ModeChoice extends StatelessWidget {
+  const _ModeChoice({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: selected ? colors.primaryContainer : colors.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              Icon(icon, color: selected ? colors.onPrimaryContainer : null),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: colors.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                color: selected ? colors.primary : colors.outline,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
-/// 归档模式的条件行:按设置页「归档来源」联动。
-///
-/// - official:显示归档类型选择(原图/重采样),由首页控制;
-/// - auto:不显示类型,自动链(AAH → 官方原图 → 官方重采样);
-/// - aah:不显示类型,仅密钥池(AAH 只支持原图归档)。
-class _ArchiveSourceRow extends StatelessWidget {
-  const _ArchiveSourceRow({
+class _OptionPanel extends StatelessWidget {
+  const _OptionPanel({
     super.key,
-    required this.archiveSource,
-    required this.dltype,
-    required this.onDltypeChanged,
+    required this.title,
+    required this.subtitle,
+    required this.child,
   });
 
-  final String archiveSource;
-  final String dltype;
-  final ValueChanged<String> onDltypeChanged;
+  final String title;
+  final String subtitle;
+  final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    switch (archiveSource) {
-      case 'official':
-        return _ConditionRow(
-          label: '归档类型',
-          hint: '下载源为官方归档,会消耗账号 GP(约 20 GP/MiB)',
-          child: SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(value: 'org', label: Text('原图')),
-              ButtonSegment(value: 'res', label: Text('重采样 1280px')),
-            ],
-            selected: {dltype},
-            showSelectedIcon: false,
-            onSelectionChanged: (s) => onDltypeChanged(s.first),
-          ),
-        );
-      case 'aah':
-        return const _ConditionRow(
-          label: '归档',
-          child: Text(
-            '仅使用 AAH 密钥池(AAH 只支持原图归档,不耗 GP)',
-            style: TextStyle(fontSize: 13),
-          ),
-        );
-      default: // auto
-        return const _ConditionRow(
-          label: '归档',
-          child: Text(
-            '按设置自动升级:AAH 密钥池 → 官方原图 → 官方重采样(后两级耗 GP)',
-            style: TextStyle(fontSize: 13),
-          ),
-        );
-    }
-  }
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text(title, style: Theme.of(context).textTheme.labelLarge),
+      const SizedBox(height: 5),
+      Text(
+        subtitle,
+        style: Theme.of(context).textTheme.bodySmall
+            ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+      ),
+      if (child is! SizedBox) ...[const SizedBox(height: 12), child],
+    ],
+  );
 }
 
-/// 条件联动行:标签 + 控件 + 一行小字说明。
-class _ConditionRow extends StatelessWidget {
-  const _ConditionRow({
-    super.key,
-    required this.label,
-    required this.child,
-    this.hint,
+class _OptionSwitch extends StatelessWidget {
+  const _OptionSwitch({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
   });
 
-  final String label;
-  final Widget child;
-  final String? hint;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            SizedBox(
-              width: 88,
-              child: Text(label, style: const TextStyle(fontSize: 13)),
-            ),
-            Expanded(child: child),
-          ],
-        ),
-        if (hint != null)
-          Padding(
-            padding: const EdgeInsets.only(left: 88, top: 4),
-            child: Text(
-              hint!,
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.outline,
-              ),
-            ),
-          ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => SwitchListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+    secondary: Icon(icon),
+    title: Text(title),
+    subtitle: Text(subtitle),
+    value: value,
+    onChanged: onChanged,
+  );
 }
 
 class _TaskCard extends StatelessWidget {

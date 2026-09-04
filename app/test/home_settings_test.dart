@@ -30,9 +30,7 @@ void main() {
   });
 
   test('归档模式 → source 取设置页「归档来源」(official)', () async {
-    await Config(
-      settings: AppSettings(archiveSource: 'official'),
-    ).save();
+    await Config(settings: AppSettings(archiveSource: 'official')).save();
     const h = HomeSettings(mode: 'archive', dltype: 'res');
     final o = h.toOptions();
     expect(o.mode, 'archive');
@@ -41,10 +39,11 @@ void main() {
   });
 
   test('自动模式 → source=auto(自动链由 core 决定)', () {
-    const h = HomeSettings(mode: 'auto', cbz: true);
+    const h = HomeSettings(mode: 'auto', imageSize: 'original', cbz: true);
     final o = h.toOptions();
     expect(o.mode, 'auto');
     expect(o.source, 'auto');
+    expect(o.imageSize, 'resample');
     expect(o.cbz, isTrue);
   });
 }

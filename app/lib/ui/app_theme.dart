@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 class AppTheme {
   const AppTheme._();
 
-  static const _seed = Color(0xFF5267D8);
+  // 参考 Seal 的 Material 3 视觉语言：温暖的纸张底色配低饱和橄榄绿，
+  // 让主要下载操作突出，同时保持长时间阅读时的舒适度。
+  static const _seed = Color(0xFF667A16);
 
   static ThemeData light() => _build(Brightness.light);
 
@@ -15,8 +17,8 @@ class AppTheme {
       seedColor: _seed,
       brightness: brightness,
       surface: brightness == Brightness.light
-          ? const Color(0xFFF8F9FE)
-          : const Color(0xFF111318),
+          ? const Color(0xFFFFF9EE)
+          : const Color(0xFF14160F),
     );
     final base = ThemeData(
       colorScheme: scheme,

@@ -49,6 +49,15 @@ void main() {
       expect(r.enablePreview, isTrue);
     });
 
+    test('升级时忽略已移除的域名前置历史配置', () {
+      final r = AppSettings.fromJson(const {
+        'http': {'domain_fronting': true},
+      });
+      expect(r.domainFronting, isFalse);
+      expect(
+          (r.toJson()['http'] as Map).containsKey('domain_fronting'), isFalse);
+    });
+
     test('重试次数、超时和延迟配置会被限制/规范化', () {
       final r = AppSettings.fromJson(const {
         'retry': 99,
@@ -96,18 +105,18 @@ void main() {
 
   group('galleryOutputBaseName / estimateDownloadedSize', () {
     GalleryMeta meta(String? jpn, String title) => GalleryMeta(
-        gid: 42, token: 'aaaaaaaaaa', site: EhSite.ehentai,
-        title: title, titleJpn: jpn, filesize: 100000000);
+        gid: 42,
+        token: 'aaaaaaaaaa',
+        site: EhSite.ehentai,
+        title: title,
+        titleJpn: jpn,
+        filesize: 100000000);
 
     test('输出文件名优先日文标题并净化非法字符', () {
-      expect(galleryOutputBaseName(meta('日文タイトル', 'Romaji Title')),
-          '日文タイトル');
-      expect(galleryOutputBaseName(meta(null, 'Romaji Title')),
-          'Romaji Title');
-      expect(galleryOutputBaseName(meta('a/b:c?d*', 'x')),
-          'a_b_c_d_');
-      expect(galleryOutputBaseName(meta('  spaced  out  ', 'x')),
-          'spaced out');
+      expect(galleryOutputBaseName(meta('日文タイトル', 'Romaji Title')), '日文タイトル');
+      expect(galleryOutputBaseName(meta(null, 'Romaji Title')), 'Romaji Title');
+      expect(galleryOutputBaseName(meta('a/b:c?d*', 'x')), 'a_b_c_d_');
+      expect(galleryOutputBaseName(meta('  spaced  out  ', 'x')), 'spaced out');
     });
 
     test('标题缺失/仅符号时回退 gid;超长截断', () {
@@ -119,8 +128,7 @@ void main() {
 
     test('预览体积按尺寸估算', () {
       expect(estimateDownloadedSize(100000000, 'original'), 100000000);
-      expect(estimateDownloadedSize(100000000, 'resample'),
-          100000000 * 0.25);
+      expect(estimateDownloadedSize(100000000, 'resample'), 100000000 * 0.25);
       expect(estimateDownloadedSize(null, 'resample'), isNull);
     });
   });

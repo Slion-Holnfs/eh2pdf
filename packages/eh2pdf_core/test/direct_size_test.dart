@@ -43,16 +43,19 @@ void main() {
   });
 
   group('ManifestPage 尺寸标记', () {
-    test('JSON 往返保留 size(resample/original),旧清单缺省 null', () {
+    test('JSON 往返保留请求尺寸与实际尺寸,旧清单缺省 null', () {
       final j = const ManifestPage(
         page: 3,
         sha1: 'abc',
         file: '003.webp',
-        size: 'original',
+        size: 'resample',
+        requestedSize: 'original',
       ).toJson();
-      expect(j['size'], 'original');
+      expect(j['size'], 'resample');
+      expect(j['requested_size'], 'original');
       final r = ManifestPage.fromJson(j);
-      expect(r.size, 'original');
+      expect(r.size, 'resample');
+      expect(r.requestedSize, 'original');
 
       // 旧清单(无 size 字段)兼容
       final legacy = ManifestPage.fromJson({
@@ -61,6 +64,7 @@ void main() {
         'file': '001.jpg',
       });
       expect(legacy.size, isNull);
+      expect(isManifestEntryCompatible(legacy, 'resample'), isFalse);
     });
   });
 

@@ -278,7 +278,9 @@ class HomeSettings {
     mode: mode,
     source: mode == 'archive' ? Config.load().settings.archiveSource : 'auto',
     dltype: dltype,
-    imageSize: imageSize,
+    // 自动模式固定从更省流量、更稳定的重采样直下开始；直下模式才应用
+    // 用户显式选择的图片尺寸，避免隐藏状态造成结果不确定。
+    imageSize: mode == 'auto' ? 'resample' : imageSize,
     cover: cover,
     cbz: cbz,
     requireConfirm: confirm,

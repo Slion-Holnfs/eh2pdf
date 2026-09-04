@@ -150,9 +150,6 @@ class _AccountsPageState extends State<AccountsPage> {
     final idCtrl = TextEditingController(text: existing?.ipbMemberId ?? '');
     final hashCtrl = TextEditingController(text: existing?.ipbPassHash ?? '');
     final igneousCtrl = TextEditingController(text: existing?.igneous ?? '');
-    final throttleCtrl = TextEditingController(
-      text: '${existing?.throttleSeconds ?? 3.0}',
-    );
     final proxyCtrl = TextEditingController(text: existing?.proxy ?? '');
     var enabled = existing?.enabled ?? true;
     var showSecrets = false;
@@ -205,11 +202,6 @@ class _AccountsPageState extends State<AccountsPage> {
                             setSt(() => showSecrets = !showSecrets),
                       ),
                     ),
-                  ),
-                  TextField(
-                    controller: throttleCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: '限速(秒/请求)'),
                   ),
                   TextField(
                     controller: proxyCtrl,
@@ -294,7 +286,9 @@ class _AccountsPageState extends State<AccountsPage> {
       igneous: cookie.igneous,
       rawCookie: cookie.toHeader(),
       proxy: proxyCtrl.text.trim().isEmpty ? null : proxyCtrl.text.trim(),
-      throttleSeconds: double.tryParse(throttleCtrl.text) ?? 3.0,
+      // 单账号限速不再暴露为添加/编辑选项；保留旧账号已有值，新账号使用
+      // 安全默认值。全局节奏统一在设置页控制。
+      throttleSeconds: existing?.throttleSeconds ?? 3.0,
       enabled: enabled,
       exhentaiOk: existing?.exhentaiOk,
     );
@@ -608,7 +602,6 @@ class _AccountCard extends StatelessWidget {
                       if (a.exhentaiOk == true) 'EX ✓',
                       if (a.exhentaiOk == false) 'EX ✗',
                       if (a.igneous != null) '含 igneous',
-                      '限速 ${a.throttleSeconds}s',
                       if (a.proxy != null) '代理',
                     ].join(' · '),
                     style: theme.textTheme.bodySmall,

@@ -27,7 +27,6 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _cjkFont;
   late final TextEditingController _userAgent;
   late final TextEditingController _globalProxy;
-  late bool _domainFronting;
   late bool _preferJapaneseTitle;
   late int _tagDbAutoHours;
   String? _tagDbVersion;
@@ -57,7 +56,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _cjkFont = TextEditingController(text: s.cjkFont ?? '');
     _userAgent = TextEditingController(text: s.userAgent ?? '');
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
-    _domainFronting = s.domainFronting;
     _preferJapaneseTitle = s.preferJapaneseTitle;
     _tagDbAutoHours = s.tagDbAutoUpdateHours;
     _archiveSource = s.archiveSource;
@@ -130,7 +128,9 @@ class _SettingsPageState extends State<SettingsPage> {
       globalProxy: _globalProxy.text.trim().isEmpty
           ? null
           : _globalProxy.text.trim(),
-      domainFronting: _domainFronting,
+      // 域名前置已从产品设置中移除；保存时关闭历史配置，避免隐藏开关
+      // 继续影响网络行为。
+      domainFronting: false,
       preferJapaneseTitle: _preferJapaneseTitle,
       tagDbAutoUpdateHours: _tagDbAutoHours,
     );
@@ -420,16 +420,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   labelText: '全局代理(可选)',
                   hintText: 'http://host:port 或 socks5://host:port(参考 JHenTai 支持 http/socks5/direct)',
                 ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('域名前置(Domain Fronting)'),
-                subtitle: const Text(
-                  '直连站点 IP 并保持 Host 头(IP 池与 JHenTai 同源),'
-                  '用于绕过 DNS 污染/SNI 封锁;失败 IP 自动拉黑 5 分钟',
-                ),
-                value: _domainFronting,
-                onChanged: (v) => setState(() => _domainFronting = v),
               ),
               _section('关于'),
               ListTile(

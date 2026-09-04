@@ -9,7 +9,9 @@ VERSION="$(grep -E '^version:' "$APP_ROOT/pubspec.yaml" | awk '{print $2}' | cut
 OUT_NAME="EH-To-PDF-${VERSION}-Linux-x86_64.AppImage"
 
 cd "$APP_ROOT"
-flutter build linux --release
+# 部分平台的图标字体子集化会漏掉条件渲染的 Material glyph，完整保留
+# MaterialIcons，避免首页出现空白图标。
+flutter build linux --release --no-tree-shake-icons
 
 cd build/linux
 rm -rf AppDir

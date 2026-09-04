@@ -287,12 +287,28 @@ class EhClient {
       );
 
   /// 瞬态网络错误判定(供重试的 retryIf 使用)。
-  static bool isTransientError(Object e) =>
-      e is DioException &&
-      (e.type == DioExceptionType.connectionTimeout ||
-          e.type == DioExceptionType.connectionError ||
-          e.type == DioExceptionType.receiveTimeout ||
-          e.type == DioExceptionType.sendTimeout);
+  static bool isTransientError(Object e) {
+    if (e is HandshakeException || e is SocketException || e is HttpException) {
+      return true;
+    }
+    if (e is! DioException) return false;
+    if (e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.connectionError ||
+        e.type == DioExceptionType.receiveTimeout ||
+        e.type == DioExceptionType.sendTimeout) {
+      return true;
+    }
+    // dart:io 的 TLS 握手中断经 Dio 包装后通常表现为 unknown，真正原因
+    // 位于 error。此前遗漏该分支，导致配置的重试次数完全没有生效。
+    return e.type == DioExceptionType.unknown &&
+        (e.error is HandshakeException ||
+            e.error is SocketException ||
+            e.error is HttpException);
+  }
+
+  static bool isHandshakeError(Object e) =>
+      e is HandshakeException ||
+      (e is DioException && e.error is HandshakeException);
 
   /// 是否命中 EH 域名或其前置 IP(用于 403/404 的站点错误分类)。
   bool _isEhEndpoint(String host) =>
@@ -347,7 +363,7 @@ class EhClient {
     if (status == 403) {
       return EHSiteException(
         type: EHSiteExceptionType.cloudflare,
-        message: '被站点安全防护拦截(403 Cloudflare),请稍后重试或开启代理/域名前置',
+        message: '被站点安全防护拦截(403 Cloudflare),请稍后重试或使用代理',
         shouldPauseAllDownloadTasks: false,
       );
     }

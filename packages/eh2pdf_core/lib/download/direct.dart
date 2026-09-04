@@ -27,10 +27,10 @@ enum PageOutcome { reused, completed }
 
 /// 清单条目能否用于当前图片尺寸。
 ///
-/// 旧清单没有 [ManifestPage.size]，无法区分尺寸，保留旧版本的复用行为；
-/// 新清单则只能复用同一尺寸，避免把 original 标记成 resample（或反之）。
+/// 旧清单没有 [ManifestPage.size]，无法区分尺寸，因此不再复用；新清单按
+/// 请求尺寸严格匹配，避免把 original 标记成 resample（或反之）。
 bool isManifestEntryCompatible(ManifestPage entry, String imageSize) =>
-    entry.size == null || entry.size == imageSize;
+    (entry.requestedSize ?? entry.size) == imageSize;
 
 /// 按所选图片尺寸生成下载候选(移植 JHenTai 语义:图页 #img 显示图即
 /// 大图的 1280px 重采样,「Download original」为 fullimg 原图链接)。
@@ -200,13 +200,14 @@ class DirectDownloader {
 
     final out = <String>[];
     for (final (_, n) in pages) {
-      for (final ext in const ['jpg', 'png', 'gif', 'webp']) {
-        final f =
-            File(p.join(dir.path, '${n.toString().padLeft(3, '0')}.$ext'));
-        if (f.existsSync()) {
-          out.add(f.path);
-          break;
-        }
+      // 以清单记录为唯一输出来源，不能再按扩展名顺序扫描。尺寸切换时
+      // 旧 original.jpg 与新 resample.webp 可能短暂共存，扫描会误选旧原图。
+      final entry = manifest.pages[n];
+      if (entry != null &&
+          entry.file != null &&
+          isManifestEntryCompatible(entry, size)) {
+        final f = File(p.join(dir.path, entry.file!));
+        if (f.existsSync()) out.add(f.path);
       }
     }
     if (out.length != pages.length) {
@@ -236,25 +237,8 @@ class DirectDownloader {
       }
     }
 
-    // 2. 仅在完全没有清单条目时，才把既有文件当作旧缓存/断点迁移。
-    // 若已有条目但尺寸不匹配，不能在这里把旧 original/resample 伪装成当前
-    // 尺寸，必须继续走下载流程。
-    if (entry == null) {
-      for (final ext in const ['jpg', 'png', 'gif', 'webp']) {
-        final f = File(p.join(dir, '${n.toString().padLeft(3, '0')}.$ext'));
-        if (f.existsSync()) {
-          manifest.pages[n] = ManifestPage(
-            page: n,
-            sha1: sha1Hex(await f.readAsBytes()),
-            file: p.basename(f.path),
-            size: imageSize,
-            url: pagePath,
-          );
-          onPageDone();
-          return PageOutcome.completed;
-        }
-      }
-    }
+    // 没有尺寸清单的旧缓存无法判断是原图还是重采样，必须重新下载，不能
+    // 根据当前选择给旧文件补标签，否则会造成“选择重采样却拿到原图”。
 
     // 3. 图页解析 → 按所选尺寸下载(默认重采样 1280x;原图失败时
     //    GP/高峰画廊自动回退重采样,见下方降级分支)
@@ -305,14 +289,24 @@ class DirectDownloader {
           );
         }
         final ext = detectImageExt(bytes);
-        final dest = p.join(dir, '${n.toString().padLeft(3, '0')}.$ext');
+        final stem = n.toString().padLeft(3, '0');
+        final dest = p.join(dir, '$stem.$ext');
+        // 清理同页旧尺寸/旧格式。最终输出虽以清单为准，移除旧文件还能
+        // 避免 CBZ、人工浏览缓存目录及旧版本客户端误取错误尺寸。
+        for (final oldExt in const ['jpg', 'png', 'gif', 'webp']) {
+          final old = File(p.join(dir, '$stem.$oldExt'));
+          if (old.path != dest && old.existsSync()) await old.delete();
+        }
         await File(part).rename(dest);
+        final actualSize =
+            cand.url == info.originalUrl ? 'original' : 'resample';
         manifest.pages[n] = ManifestPage(
           page: n,
           sha1: sha1Hex(bytes),
           file: p.basename(dest),
           fshash: info.originalHash,
-          size: imageSize,
+          size: actualSize,
+          requestedSize: imageSize,
           url: pagePath,
         );
         onPageDone();
@@ -327,14 +321,28 @@ class DirectDownloader {
         if (e.type == DioExceptionType.cancel) {
           throw const DownloadInterrupt(); // 取消/暂停:立即中止,不重试
         }
-        rethrow;
+        if (!EhClient.isTransientError(e)) rethrow;
+        lastError.add(e.error ?? e);
+        if (attempt + 1 < retries) {
+          await Future<void>.delayed(_retryDelay(attempt));
+        }
       } catch (e) {
         lastError.add(e);
-        await Future<void>.delayed(
-            Duration(seconds: 2 << attempt)); // 2/4/8/16s
+        if (attempt + 1 < retries) {
+          await Future<void>.delayed(_retryDelay(attempt));
+        }
       }
     }
+    if (lastError.isNotEmpty && lastError.any((e) => e is HandshakeException)) {
+      throw StateError('TLS 握手被远端中断，已自动重试 $retries 次；'
+          '下载分片已保留，可稍后继续或降低直下并发数');
+    }
     throw StateError('下载失败($pagePath): $lastError');
+  }
+
+  Duration _retryDelay(int attempt) {
+    final exponentialMs = min(30000, 1000 * (1 << attempt));
+    return Duration(milliseconds: exponentialMs + _rand.nextInt(750));
   }
 
   String _bytesAsText(List<int> bytes) {

@@ -483,7 +483,6 @@ class AppSettings {
         'http': {
           'user_agent': userAgent,
           'proxy': globalProxy,
-          'domain_fronting': domainFronting,
         },
         'gallery': {'prefer_japanese_title': preferJapaneseTitle},
         'tags': {'auto_update_hours': tagDbAutoUpdateHours},
@@ -522,7 +521,9 @@ class AppSettings {
       cjkFont: pdf['cjk_font'] as String?,
       userAgent: http['user_agent'] as String?,
       globalProxy: http['proxy'] as String?,
-      domainFronting: http['domain_fronting'] as bool? ?? false,
+      // 域名前置已从用户设置移除。忽略旧配置中的残留值，避免升级后
+      // 一个不可见的历史开关继续改变网络行为。
+      domainFronting: false,
       preferJapaneseTitle: gallery['prefer_japanese_title'] as bool? ?? true,
       tagDbAutoUpdateHours:
           ((tags['auto_update_hours'] as num?)?.toInt() ?? 24).clamp(0, 8760),

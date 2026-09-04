@@ -64,8 +64,8 @@ void main() {
       final legacy = ManifestPage(page: 1, sha1: 'a' * 40, file: '001.jpg');
       expect(isManifestEntryCompatible(original, 'resample'), isFalse);
       expect(isManifestEntryCompatible(original, 'original'), isTrue);
-      expect(isManifestEntryCompatible(legacy, 'resample'), isTrue,
-          reason: '旧清单没有尺寸字段，维持向后兼容');
+      expect(isManifestEntryCompatible(legacy, 'resample'), isFalse,
+          reason: '旧清单尺寸未知，不能冒充当前选择的尺寸');
     });
 
     test('token 变化会使旧清单失效', () {

@@ -9,11 +9,37 @@ import 'package:path/path.dart' as p;
 
 import '../magic.dart';
 
-/// 从归档文件名解析页码(EH 约定:2-4 位数字前缀 + 下划线,如 01_xxx.jpg)。
-int? parsePageNumber(String filename) {
-  final base = p.basename(filename);
-  final m = RegExp(r'^(\d{1,4})[_\.]').firstMatch(base);
-  if (m != null) return int.parse(m.group(1)!);
+/// 从归档文件名解析页码。
+///
+/// 归档来源的命名并不统一，常见形式包括 `001.jpg`、`01_hash.jpg`、
+/// `image_1.jpg` 与 `1185166-1-title.jpg`。优先识别开头页码；若开头是
+/// 当前画廊 ID，则取其后的数字；最后再从不超过预期页数的数字段中选择。
+int? parsePageNumber(
+  String filename, {
+  int? galleryId,
+  int? expectCount,
+}) {
+  final stem = p.basenameWithoutExtension(filename);
+  final matches = RegExp(r'\d+').allMatches(stem).toList(growable: false);
+  if (matches.isEmpty) return null;
+  final values = [for (final m in matches) int.tryParse(m.group(0)!)];
+  bool pageLike(int? value) =>
+      value != null &&
+      value > 0 &&
+      (expectCount == null || value <= expectCount);
+
+  final first = values.first;
+  if (pageLike(first) && matches.first.start == 0 && first != galleryId) {
+    return first;
+  }
+  if (galleryId != null && first == galleryId) {
+    for (final value in values.skip(1)) {
+      if (pageLike(value)) return value;
+    }
+  }
+  for (final value in values.reversed) {
+    if (pageLike(value) && value != galleryId) return value;
+  }
   return null;
 }
 
@@ -33,7 +59,7 @@ class Unpacker {
     int? expectCount,
   }) async {
     final archive = ar.ZipDecoder().decodeBytes(zipBytes);
-    final entries = <({int? page, ar.ArchiveFile file})>[];
+    final entries = <({int index, int? page, ar.ArchiveFile file})>[];
     var total = 0;
     for (final f in archive.files) {
       if (!f.isFile) continue;
@@ -55,8 +81,16 @@ class Unpacker {
         continue;
       }
       final content = f.content;
-      if (content is! Uint8List || !isImageMagic(content)) continue;
-      entries.add((page: parsePageNumber(f.name), file: f));
+      if (!isImageMagic(content)) continue;
+      entries.add((
+        index: entries.length,
+        page: parsePageNumber(
+          f.name,
+          galleryId: gid,
+          expectCount: expectCount,
+        ),
+        file: f,
+      ));
     }
     if (entries.isEmpty) throw StateError('归档内没有文件');
     if (expectCount != null && entries.length != expectCount) {
@@ -65,7 +99,10 @@ class Unpacker {
 
     entries.sort((a, b) {
       final an = a.page, bn = b.page;
-      if (an != null && bn != null) return an.compareTo(bn);
+      if (an != null && bn != null) {
+        final byPage = an.compareTo(bn);
+        return byPage != 0 ? byPage : a.index.compareTo(b.index);
+      }
       if (an == null && bn == null) return a.file.name.compareTo(b.file.name);
       return an == null ? 1 : -1;
     });

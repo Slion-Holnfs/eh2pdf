@@ -17,7 +17,8 @@ mkdir AppDir
 cp -r x64/release/bundle/* AppDir
 mkdir -p AppDir/usr/share/icons/hicolor/512x512/apps
 mkdir -p AppDir/usr/share/applications
-cp ../../linux/assets/eh2pdf.desktop AppDir/usr/share/applications/eh2pdf.desktop
+cp ../../linux/assets/eh2pdf.desktop \
+  AppDir/usr/share/applications/org.slion.eh2pdf.desktop
 cp ../../linux/assets/eh2pdf.png AppDir/usr/share/icons/hicolor/512x512/apps/eh2pdf.png
 
 if [ ! -x appimage-builder ]; then
@@ -33,5 +34,5 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 # appimage-builder 按 app_info.name+version 命名(如 "EH To PDF-1.7.0-x86_64.AppImage"),
 # 统一改为带平台标识的规范名
 ls -la
-mv "EH To PDF-${VERSION}-x86_64.AppImage" "../$OUT_NAME"
+mv "EH To PDF-${VERSION}-x86_64.AppImage" "$OUT_NAME"
 echo "==> AppImage: build/linux/$OUT_NAME"

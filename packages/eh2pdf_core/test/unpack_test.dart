@@ -22,6 +22,39 @@ final _webp = Uint8List.fromList(
     [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x00]);
 
 void main() {
+  test('兼容官方与 AAH 的多种归档页码命名', () {
+    expect(parsePageNumber('001.jpg', expectCount: 20), 1);
+    expect(parsePageNumber('01_hash.jpg', expectCount: 20), 1);
+    expect(parsePageNumber('image_12.jpg', expectCount: 20), 12);
+    expect(
+      parsePageNumber(
+        '1185166-10-title.jpg',
+        galleryId: 1185166,
+        expectCount: 20,
+      ),
+      10,
+    );
+  });
+
+  test('非前缀页码按数值而不是字符串顺序重排', () async {
+    final zip = _zip({
+      'image_10.jpg': Uint8List.fromList([..._jpg, 10]),
+      'image_2.jpg': Uint8List.fromList([..._jpg, 2]),
+      'image_1.jpg': Uint8List.fromList([..._jpg, 1]),
+    });
+    final dir = await Directory.systemTemp.createTemp('unpack_natural_order');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final paths = await Unpacker().unpackToCache(
+      zip,
+      1185166,
+      dir.path,
+      expectCount: 10,
+    );
+    expect(File(paths[0]).readAsBytesSync().last, 1);
+    expect(File(paths[1]).readAsBytesSync().last, 2);
+    expect(File(paths[2]).readAsBytesSync().last, 10);
+  });
+
   test('按 EH 页码重排 + 魔数扩展名', () async {
     final zip = _zip({'03_c.png': _png, '01_a.jpg': _jpg, '02_b.webp': _webp});
     final dir = await Directory.systemTemp.createTemp('unpack_test');

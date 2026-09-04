@@ -65,9 +65,9 @@ class CoverFetcher {
     for (var hop = 0; hop < 6; hop++) {
       final headers = <String, String>{};
       if (_cookie != null &&
-          _cookie!.isNotEmpty &&
+          _cookie.isNotEmpty &&
           isAllowedImageHost(current.host)) {
-        headers['Cookie'] = _cookie!;
+        headers['Cookie'] = _cookie;
       }
       response = await _dio.get<ResponseBody>(
         current.toString(),

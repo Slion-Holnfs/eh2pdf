@@ -24,7 +24,47 @@ void main() {
   testWidgets('账号页空态渲染', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: AccountsPage()));
     await tester.pump();
-    expect(find.textContaining('尚未配置账号'), findsOneWidget);
+    expect(find.textContaining('添加第一个账号'), findsOneWidget);
     expect(find.byType(FloatingActionButton), findsOneWidget);
+  });
+
+  testWidgets('账号输入框保持舒适间距', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: AccountsPage()));
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(6));
+    final gap =
+        tester.getTopLeft(fields.at(1)).dy -
+        tester.getBottomLeft(fields.at(0)).dy;
+    expect(gap, greaterThanOrEqualTo(10));
+  });
+
+  testWidgets('账号校验异常弹窗可以关闭', (tester) async {
+    const account = Account(
+      id: 'test',
+      name: '测试账号',
+      enabled: false,
+      ipbMemberId: '1',
+      ipbPassHash: 'invalid',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AccountsPage(
+          initialAccounts: const [account],
+          checkAccount: (_) async => throw StateError('模拟校验失败'),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('校验'));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('账号校验失败'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('账号校验失败'), findsNothing);
   });
 }

@@ -23,10 +23,12 @@ class _RouterAdapter implements HttpClientAdapter {
     final r = route(options);
     if (r.status == -1) throw DioException(requestOptions: options);
     return ResponseBody.fromBytes(
-      r.bytes ??
-          Uint8List.fromList(utf8.encode(r.body)),
+      r.bytes ?? Uint8List.fromList(utf8.encode(r.body)),
       r.status,
-      headers: headersFor ?? {'content-type': ['application/json']},
+      headers: headersFor ??
+          {
+            'content-type': ['application/json']
+          },
     );
   }
 
@@ -123,11 +125,7 @@ void main() {
 
   ({int status, String body, Uint8List? bytes}) officialOk(RequestOptions o) {
     if (o.path.contains('/archiver.php')) {
-      return (
-        status: 302,
-        body: '',
-        bytes: null
-      );
+      return (status: 302, body: '', bytes: null);
     }
     if (o.path.contains('/dl.zip')) {
       return (status: 200, body: '', bytes: zip);
@@ -143,7 +141,9 @@ void main() {
     final session = EhSession(account: null);
     final limiter = RateLimiter(minInterval: Duration.zero);
     final client = EhClient(
-        session: session, limiter: limiter, dio: Dio()..httpClientAdapter = direct);
+        session: session,
+        limiter: limiter,
+        dio: Dio()..httpClientAdapter = direct);
     return DownloadManager(
       client: client,
       direct: DirectDownloader(client: client, retries: 1),
@@ -173,13 +173,22 @@ void main() {
   test('自动:直下成功 → 不触碰 AAH/官方', () async {
     final d = _RouterAdapter(galleryOk);
     final a = _RouterAdapter(aahOk);
-    final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
+    final o = _RouterAdapter(officialOk, headersFor: {
+      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
+    });
     final dir = await Directory.systemTemp.createTemp('auto_d');
-    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
     final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed, meta: meta, cacheRoot: dir.path,
-        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.auto,
+        source: 'auto',
+        dltype: 'org');
     expect(r.provenance, 'direct');
     expect(a.calls.where((c) => c.path.contains('archive-at-home')), isEmpty);
     expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
@@ -188,13 +197,22 @@ void main() {
   test('自动:直下失败 → AAH 成功', () async {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter(aahOk);
-    final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
+    final o = _RouterAdapter(officialOk, headersFor: {
+      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
+    });
     final dir = await Directory.systemTemp.createTemp('auto_b');
-    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
     final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed, meta: meta, cacheRoot: dir.path,
-        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.auto,
+        source: 'auto',
+        dltype: 'org');
     expect(r.provenance, startsWith('aah'));
     expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
   });
@@ -202,13 +220,22 @@ void main() {
   test('自动:直下+AAH 失败 → 官方归档', () async {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
+    final o = _RouterAdapter(officialOk, headersFor: {
+      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
+    });
     final dir = await Directory.systemTemp.createTemp('auto_c');
-    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
     final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed, meta: meta, cacheRoot: dir.path,
-        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.auto,
+        source: 'auto',
+        dltype: 'org');
     expect(r.provenance, 'official(org)');
   });
 
@@ -217,33 +244,52 @@ void main() {
     final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final o = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final dir = await Directory.systemTemp.createTemp('auto_d2');
-    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
     await expectLater(
       manager(direct: d, aah: a, official: o).download(
-          u: parsed, meta: meta, cacheRoot: dir.path,
-          mode: DownloadMode.auto, source: 'auto', dltype: 'org'),
-      throwsA(isA<StateError>().having((e) => e.message,
-          'message', contains('自动回退链全部失败'))),
+          u: parsed,
+          meta: meta,
+          cacheRoot: dir.path,
+          mode: DownloadMode.auto,
+          source: 'auto',
+          dltype: 'org'),
+      throwsA(isA<StateError>()
+          .having((e) => e.message, 'message', contains('自动回退链全部失败'))),
     );
   });
 
   test('自动:无 AAH 密钥 → 直下失败后直接官方', () async {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
+    final o = _RouterAdapter(officialOk, headersFor: {
+      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
+    });
     final dir = await Directory.systemTemp.createTemp('auto_e');
-    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
-    final r = await manager(direct: d, aah: _RouterAdapter(aahOk),
-        official: o, withPool: false).download(
-        u: parsed, meta: meta, cacheRoot: dir.path,
-        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final r = await manager(
+            direct: d, aah: _RouterAdapter(aahOk), official: o, withPool: false)
+        .download(
+            u: parsed,
+            meta: meta,
+            cacheRoot: dir.path,
+            mode: DownloadMode.auto,
+            source: 'auto',
+            dltype: 'org');
     expect(r.provenance, 'official(org)');
   });
 
   test('AAH 链接过期(404) → 自动 force 重解析换新链接(链接处理回归)', () async {
     // 状态机:parse#1(cached, url A) → 下载 A 404 → parse#2(force=true, url B) → 成功
     var parseCount = 0;
-    ({int status, String body, Uint8List? bytes}) aahLifecycle(RequestOptions o) {
+    ({int status, String body, Uint8List? bytes}) aahLifecycle(
+        RequestOptions o) {
       final path = o.path;
       if (path.endsWith('/api/v1/parse')) {
         parseCount++;
@@ -280,13 +326,22 @@ void main() {
 
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter(aahLifecycle);
-    final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
+    final o = _RouterAdapter(officialOk, headersFor: {
+      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
+    });
     final dir = await Directory.systemTemp.createTemp('auto_f');
-    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
     final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed, meta: meta, cacheRoot: dir.path,
-        mode: DownloadMode.auto, source: 'auto', dltype: 'org');
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.auto,
+        source: 'auto',
+        dltype: 'org');
     expect(r.provenance, startsWith('aah'));
     expect(parseCount, 2, reason: '404 后必须 force=false 一次 + force=true 一次');
     expect(a.calls.where((c) => c.path.endsWith('/api/v1/parse')).length, 2);
@@ -305,12 +360,22 @@ void main() {
         return (status: 200, body: '', bytes: zip);
       }
       return (status: -1, body: '', bytes: null);
-    }, headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
+    }, headersFor: {
+      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
+    });
     final dir = await Directory.systemTemp.createTemp('arch_auto');
-    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
     final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed, meta: meta, cacheRoot: dir.path,
-        mode: DownloadMode.archive, source: 'auto', dltype: 'org');
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.archive,
+        source: 'auto',
+        dltype: 'org');
     expect(r.provenance, 'official(org)');
     expect(officialCalls, 1, reason: 'org 成功则不再尝试 res');
   });
@@ -319,16 +384,6 @@ void main() {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     var officialCalls = 0;
-    final o = _RouterAdapter((req) {
-      officialCalls++;
-      if (req.path.contains('/archiver.php')) {
-        return (status: 302, body: '', bytes: null);
-      }
-      if (req.path.contains('/dl.zip')) {
-        return (status: 200, body: '', bytes: zip);
-      }
-      return (status: -1, body: '', bytes: null);
-    }, headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
     // 让第一次官方请求失败:adapter 之外用抛错标志——直接让 archiver.php 第一次 500
     final o2 = _RouterAdapter((req) {
       if (req.path.contains('/dl.zip') && officialCalls == 1) {
@@ -342,12 +397,22 @@ void main() {
         return (status: 200, body: '', bytes: zip);
       }
       return (status: -1, body: '', bytes: null);
-    }, headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
+    }, headersFor: {
+      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
+    });
     final dir = await Directory.systemTemp.createTemp('arch_auto2');
-    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
     final r = await manager(direct: d, aah: a, official: o2).download(
-        u: parsed, meta: meta, cacheRoot: dir.path,
-        mode: DownloadMode.archive, source: 'auto', dltype: 'res');
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.archive,
+        source: 'auto',
+        dltype: 'res');
     expect(r.provenance, 'official(res)');
     expect(officialCalls, 2, reason: 'org 失败后必须重试 res');
   });
@@ -355,13 +420,22 @@ void main() {
   test('归档-自动(设置):AAH 成功则不碰官方', () async {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter(aahOk);
-    final o = _RouterAdapter(officialOk,
-        headersFor: {'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']});
+    final o = _RouterAdapter(officialOk, headersFor: {
+      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
+    });
     final dir = await Directory.systemTemp.createTemp('arch_auto3');
-    addTearDown(() { try { dir.deleteSync(recursive: true); } catch (_) {} });
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
     final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed, meta: meta, cacheRoot: dir.path,
-        mode: DownloadMode.archive, source: 'auto', dltype: 'org');
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.archive,
+        source: 'auto',
+        dltype: 'org');
     expect(r.provenance, startsWith('aah'));
     expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
   });
@@ -372,8 +446,7 @@ void main() {
     final token = CancelToken()..cancel('test');
     final a = _RouterAdapter(aahOk);
     var officialTouched = 0;
-    (_RouterAdapter, int) officialProbe() =>
-        (
+    (_RouterAdapter, int) officialProbe() => (
           _RouterAdapter((o) {
             if (o.path.contains('/archiver.php')) officialTouched++;
             return officialOk(o);

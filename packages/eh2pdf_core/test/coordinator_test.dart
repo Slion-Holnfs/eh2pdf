@@ -19,6 +19,7 @@ void main() {
       t.stage = 'downloading';
       t.pageDone = 3;
       t.pageTotal = 10;
+      t.retryCount = 2;
       final j = jsonDecode(jsonEncode(t.toJson())) as Map<String, dynamic>;
       final r = ConvertTask.fromJson(j);
       expect(r.options.mode, 'archive');
@@ -27,6 +28,7 @@ void main() {
       expect(r.progress, 0.3);
       expect(r.parsed?.gid, 123456);
       expect(r.url, t.url);
+      expect(r.retryCount, 2);
       final q = ConvertTask.fromJson(j, resetActive: true);
       expect(q.state, TaskState.queued);
     });
@@ -448,6 +450,30 @@ void main() {
       expect(c.clearFinished(), 3);
       expect(c.taskById('d'), isNotNull);
       expect(c.taskById('a'), isNull);
+      await c.dispose();
+    });
+
+    test('失败任务可重新入队并保留重试次数', () async {
+      File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
+        'tasks': [
+          {
+            'id': 'retry-me',
+            'url': 'https://e-hentai.org/g/123456/abcdef1234/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'failed',
+            'retry_count': 1,
+          },
+        ],
+      }));
+      final c = Coordinator(
+        config: const Config(),
+        maxConcurrency: 1,
+        persistJobs: true,
+        jobsDir: tmp.path,
+      );
+      expect(c.retryTask('retry-me'), isTrue);
+      expect(c.taskById('retry-me')?.retryCount, 2);
+      expect(c.retryTask('missing'), isFalse);
       await c.dispose();
     });
 

@@ -230,9 +230,8 @@ class _BrowseSheetState extends State<BrowseSheet> {
     // 遵循首页设置的规则(模式/尺寸/封面/CBZ/确认),而非写死默认值
     state.submitBatch(urls, AppState.instance.homeSettings.toOptions());
     Navigator.of(context).pop();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入 ${urls.length} 个任务')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已加入 ${urls.length} 个任务')));
   }
 
   @override
@@ -273,9 +272,10 @@ class _BrowseSheetState extends State<BrowseSheet> {
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  SegmentedButton<String>(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = constraints.maxWidth < 620;
+                  final mode = SegmentedButton<String>(
                     segments: const [
                       ButtonSegment(value: 'favorites', label: Text('收藏夹')),
                       ButtonSegment(value: 'search', label: Text('搜索')),
@@ -290,36 +290,49 @@ class _BrowseSheetState extends State<BrowseSheet> {
                       });
                       _fetch();
                     },
-                  ),
-                  const SizedBox(width: 12),
-                  if (_kind == 'search')
-                    Expanded(
-                      child: TextField(
-                        controller: _termController,
-                        focusNode: _searchFocus,
-                        decoration: const InputDecoration(
-                          isDense: true,
-                          hintText: '搜索关键词(支持 tag 联想,可输入中文)',
-                          border: OutlineInputBorder(),
-                        ),
-                        onChanged: _onSearchChanged,
-                        onSubmitted: (_) {
+                  );
+                  final search = TextField(
+                    controller: _termController,
+                    focusNode: _searchFocus,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: '搜索关键词(支持 tag 联想,可输入中文)',
+                      suffixIcon: IconButton(
+                        tooltip: '搜索',
+                        icon: const Icon(Icons.search_rounded),
+                        onPressed: () {
                           _page = 0;
                           _fetch();
                         },
                       ),
                     ),
-                  if (_kind == 'search') ...[
-                    const SizedBox(width: 8),
-                    IconButton(
-                      icon: const Icon(Icons.search),
-                      onPressed: () {
-                        _page = 0;
-                        _fetch();
-                      },
-                    ),
-                  ],
-                ],
+                    onChanged: _onSearchChanged,
+                    onSubmitted: (_) {
+                      _page = 0;
+                      _fetch();
+                    },
+                  );
+                  if (_kind != 'search') {
+                    return Align(alignment: Alignment.centerLeft, child: mode);
+                  }
+                  if (compact) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Align(alignment: Alignment.centerLeft, child: mode),
+                        const SizedBox(height: 10),
+                        search,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      mode,
+                      const SizedBox(width: 12),
+                      Expanded(child: search),
+                    ],
+                  );
+                },
               ),
             ),
             if (_suggestions.isNotEmpty)
@@ -390,40 +403,67 @@ class _BrowseSheetState extends State<BrowseSheet> {
             ),
             Padding(
               padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.chevron_left),
-                    onPressed: _page == 0
-                        ? null
-                        : () {
-                            _page--;
-                            _fetch();
-                          },
-                  ),
-                  Text('第 ${_page + 1} 页'),
-                  IconButton(
-                    icon: const Icon(Icons.chevron_right),
-                    onPressed: () {
-                      _page++;
-                      _fetch();
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                  // 提示:入队遵循首页设置(镜像首页提交逻辑)
-                  Expanded(
-                    child: Text(
-                      '按首页设置入队(${AppState.instance.homeSettings.label})',
-                      style: Theme.of(context).textTheme.bodySmall,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  FilledButton.icon(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = constraints.maxWidth < 560;
+                  final pager = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton.filledTonal(
+                        tooltip: '上一页',
+                        icon: const Icon(Icons.chevron_left),
+                        onPressed: _page == 0
+                            ? null
+                            : () {
+                                _page--;
+                                _fetch();
+                              },
+                      ),
+                      Text('第 ${_page + 1} 页'),
+                      IconButton.filledTonal(
+                        tooltip: '下一页',
+                        icon: const Icon(Icons.chevron_right),
+                        onPressed: () {
+                          _page++;
+                          _fetch();
+                        },
+                      ),
+                    ],
+                  );
+                  final add = FilledButton.icon(
                     onPressed: _selected.isEmpty ? null : _enqueueSelected,
                     icon: const Icon(Icons.playlist_add),
                     label: Text('加入所选(${_selected.length})'),
-                  ),
-                ],
+                  );
+                  if (compact) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(children: [pager, const Spacer(), add]),
+                        const SizedBox(height: 6),
+                        Text(
+                          '按首页设置入队(${AppState.instance.homeSettings.label})',
+                          style: Theme.of(context).textTheme.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      pager,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          '按首页设置入队(${AppState.instance.homeSettings.label})',
+                          style: Theme.of(context).textTheme.bodySmall,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      add,
+                    ],
+                  );
+                },
               ),
             ),
           ],

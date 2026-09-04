@@ -68,6 +68,11 @@ class CoordinatorHost {
   void resume(String taskId) =>
       _cmdPort?.send({'cmd': 'resume', 'task_id': taskId});
 
+  void retryTask(String taskId) =>
+      _cmdPort?.send({'cmd': 'retry', 'task_id': taskId});
+
+  void retryAllFailed() => _cmdPort?.send({'cmd': 'retry_failed'});
+
   void pauseAll() => _cmdPort?.send({'cmd': 'pause_all'});
 
   void resumeAll() => _cmdPort?.send({'cmd': 'resume_all'});

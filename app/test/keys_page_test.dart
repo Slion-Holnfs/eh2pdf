@@ -24,7 +24,19 @@ void main() {
   testWidgets('密钥页空态渲染', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: KeysPage()));
     await tester.pump();
-    expect(find.textContaining('尚未配置密钥'), findsOneWidget);
+    expect(find.textContaining('还没有归档密钥'), findsOneWidget);
     expect(find.byType(FloatingActionButton), findsOneWidget);
+  });
+
+  testWidgets('密钥输入框保持舒适间距', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: KeysPage()));
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(2));
+    final gap =
+        tester.getTopLeft(fields.at(1)).dy -
+        tester.getBottomLeft(fields.at(0)).dy;
+    expect(gap, greaterThanOrEqualTo(10));
   });
 }

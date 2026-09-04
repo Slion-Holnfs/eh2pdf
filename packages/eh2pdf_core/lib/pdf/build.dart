@@ -63,14 +63,17 @@ Future<Uint8List> _runTranscode(Uint8List raw, int quality) =>
 
 /// CBZ 并行打包桥(封装 worker 内使用);File 不可跨 isolate,闭包返回路径。
 /// [ns]/[tags] 为 EhTagTranslation 数据(空则 ComicInfo 标签不汉化)。
-Future<String> _runCbz(List<String> imagePaths, String outPath, GalleryMeta? meta,
-        Map<String, String> ns, Map<String, String> tags) =>
+Future<String> _runCbz(List<String> imagePaths, String outPath,
+        GalleryMeta? meta, Map<String, String> ns, Map<String, String> tags) =>
     Isolate.run(() {
       final tagDb = (ns.isEmpty && tags.isEmpty)
           ? null
           : TagDb(namespaces: ns, tags: tags, version: '');
       return CbzExporter.export(
-              imagePaths: imagePaths, outPath: outPath, meta: meta, tagDb: tagDb)
+              imagePaths: imagePaths,
+              outPath: outPath,
+              meta: meta,
+              tagDb: tagDb)
           .then((_) => outPath);
     });
 
@@ -127,22 +130,21 @@ class PdfBuilder {
         final path = imagePaths[next++];
         // 内存护栏:pdf 包在 save() 前持有整文档全部图片字节 + 拷贝,
         // 超大图库会导致静默 OOM;超过护栏给出明确错误而非崩溃
-        inflight.add(() async {
-          final f = await File(path).length();
-          totalInputBytes += f;
-          if (totalInputBytes > maxTotalInputBytes) {
-            throw StateError(
-                '图片总大小 ${(totalInputBytes / (1 << 30)).toStringAsFixed(1)}GB '
-                '超出 PDF 组装内存护栏 ${(maxTotalInputBytes / (1 << 30)).toStringAsFixed(1)}GB,'
-                '请分成多个画廊或降低图片尺寸');
-          }
-          return prepare(path);
-        }());
+        // 先同步累计文件元数据再启动异步预取，避免窗口内后续 Future
+        // 提前失败形成未处理异步异常。
+        totalInputBytes += File(path).lengthSync();
+        if (totalInputBytes > maxTotalInputBytes) {
+          throw StateError(
+              '图片总大小 ${(totalInputBytes / (1 << 30)).toStringAsFixed(1)}GB '
+              '超出 PDF 组装内存护栏 ${(maxTotalInputBytes / (1 << 30)).toStringAsFixed(1)}GB,'
+              '请分成多个画廊或降低图片尺寸');
+        }
+        inflight.add(prepare(path));
       }
     }
 
-    fill();
     try {
+      fill();
       while (inflight.isNotEmpty) {
         final bytes = await inflight.removeAt(0);
         fill(); // 边消费边补位,保持窗口常满
@@ -185,6 +187,13 @@ class PdfBuilder {
     required PdfBuildOptions options,
   }) =>
       packPool.run(() => _packWorker(options));
+}
+
+/// 封装并发策略。Android 上限制为单任务，避免多个大型 [pw.Document]
+/// 同时驻留内存并争抢闪存；桌面端继续使用用户配置的并发数。
+int effectivePdfPackConcurrency(int configured, {bool? android}) {
+  final bounded = configured.clamp(1, 16);
+  return (android ?? Platform.isAndroid) ? 1 : bounded;
 }
 
 /// 封装 worker 的任务参数(全部字段可跨 isolate 发送)。
@@ -231,6 +240,7 @@ class PdfBuildOptions {
 
 /// 封装 worker 主体(顶层函数,供 isolate 执行)。
 Future<File> _packWorker(PdfBuildOptions o) async {
+  final mobileOptimized = Platform.isAndroid;
   final doc = pw.Document(
     title: o.meta?.title,
     author: o.meta?.uploader,
@@ -262,12 +272,16 @@ Future<File> _packWorker(PdfBuildOptions o) async {
 
   // CBZ 与 PDF 并行(CBZ 在临时 isolate 中执行;File 不可跨 isolate,
   // 闭包返回路径字符串)
-  final cbzF = o.cbzPath == null
+  // Android 闪存与内存带宽有限，PDF 和 CBZ 同时读取整库反而会显著变慢；
+  // 桌面端仍保持并行打包。
+  final cbzF = o.cbzPath == null || mobileOptimized
       ? null
       : _runCbz(o.imagePaths, o.cbzPath!, o.meta, o.tagNamespaces, o.tagTags);
 
-  // 有界窗口流水线:窗口 4 页在途,非 JPEG 经 Isolate.run 并行转码
-  const window = 4;
+  // Android 已经运行在封装 worker 中，再逐页 Isolate.run 会反复启动 isolate
+  // 并复制大块图片字节。移动端改为 worker 内直接转码、2 页预读；桌面端
+  // 继续以 4 页窗口并行转码。
+  final window = mobileOptimized ? 2 : 4;
   final inflight = <Future<Uint8List>>[];
   var next = 0;
   var totalInputBytes = 0;
@@ -285,7 +299,8 @@ Future<File> _packWorker(PdfBuildOptions o) async {
         }
         final raw = await File(path).readAsBytes();
         if (isJpeg(raw)) return raw;
-        // 转码经顶层桥函数(避免流水线闭包上下文携带不可发送状态)
+        if (mobileOptimized) return _convertToJpeg(raw, o.quality);
+        // 桌面端转码经顶层桥函数并行执行。
         return _runTranscode(raw, o.quality);
       }());
     }
@@ -317,6 +332,22 @@ Future<File> _packWorker(PdfBuildOptions o) async {
   final out = File(o.outPath);
   await out.parent.create(recursive: true);
   await out.writeAsBytes(await doc.save(), flush: true);
-  if (cbzF != null) await cbzF;
+  if (mobileOptimized && o.cbzPath != null) {
+    final tagDb = (o.tagNamespaces.isEmpty && o.tagTags.isEmpty)
+        ? null
+        : TagDb(
+            namespaces: o.tagNamespaces,
+            tags: o.tagTags,
+            version: '',
+          );
+    await CbzExporter.export(
+      imagePaths: o.imagePaths,
+      outPath: o.cbzPath!,
+      meta: o.meta,
+      tagDb: tagDb,
+    );
+  } else if (cbzF != null) {
+    await cbzF;
+  }
   return out;
 }

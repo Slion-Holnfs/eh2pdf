@@ -12,10 +12,17 @@ import 'package:flutter/services.dart';
 import '../workers/coordinator_host.dart';
 import 'browser_import_sheet.dart';
 import 'confirm_dialog.dart';
+import 'adaptive.dart';
 import 'login_sheet.dart';
 
 class AccountsPage extends StatefulWidget {
-  const AccountsPage({super.key});
+  const AccountsPage({super.key, this.checkAccount, this.initialAccounts});
+
+  /// 测试可注入校验实现；正常运行时使用 [AccountChecker]。
+  final Future<AccountCheckResult> Function(Account account)? checkAccount;
+
+  /// 测试用账号快照；传入后不访问配置或网络余额接口。
+  final List<Account>? initialAccounts;
 
   @override
   State<AccountsPage> createState() => _AccountsPageState();
@@ -36,7 +43,9 @@ class _AccountsPageState extends State<AccountsPage> {
     _refreshBalances();
   }
 
-  void _load() => setState(() => _accounts = Config.load().accounts);
+  void _load() => setState(
+    () => _accounts = widget.initialAccounts ?? Config.load().accounts,
+  );
 
   Future<void> _save(List<Account> accounts) async {
     final cfg = Config.load();
@@ -53,7 +62,8 @@ class _AccountsPageState extends State<AccountsPage> {
   /// 逐账号拉取余额(GP/Credits/Hath,移植 JHenTai:exchange.php?t=gp +
   /// hathperks.php)。
   void _refreshBalances() {
-    for (final a in _accounts) {
+    if (widget.initialAccounts != null) return;
+    for (final a in _accounts.where((account) => account.enabled)) {
       _fetchBalance(a);
     }
   }
@@ -102,55 +112,17 @@ class _AccountsPageState extends State<AccountsPage> {
   }
 
   Future<void> _test(Account account) async {
-    showDialog<void>(
+    final checked = await showDialog<AccountCheckResult>(
       context: context,
-      barrierDismissible: false,
-      builder: (_) => const AlertDialog(
-        content: Row(
-          children: [
-            CircularProgressIndicator(),
-            SizedBox(width: 16),
-            Text('校验中...'),
-          ],
-        ),
+      builder: (_) => _AccountCheckDialog(
+        account: account,
+        check: () =>
+            widget.checkAccount?.call(account) ??
+            AccountChecker().check(account),
       ),
     );
-    final result = await AccountChecker().check(account);
-    if (!mounted) return;
-    Navigator.of(context).pop();
-    await showDialog<void>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: Text('${account.name} 校验结果'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '登录态: ${result.loggedIn ? '有效' : '无效'}'
-              '${result.username != null ? '(${result.username})' : ''}',
-            ),
-            const SizedBox(height: 8),
-            Text('exhentai 权限: ${result.exhentaiOk ? '可用' : '不可用'}'),
-            for (final n in result.notes)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '· $n',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
-    );
-    if (result.loggedIn && result.exhentaiOk != account.exhentaiOk) {
+    if (!mounted || checked == null) return;
+    if (checked.loggedIn && checked.exhentaiOk != account.exhentaiOk) {
       await _save([
         for (final a in _accounts)
           if (a.id == account.id)
@@ -164,7 +136,7 @@ class _AccountsPageState extends State<AccountsPage> {
               proxy: a.proxy,
               throttleSeconds: a.throttleSeconds,
               enabled: a.enabled,
-              exhentaiOk: result.exhentaiOk,
+              exhentaiOk: checked.exhentaiOk,
             )
           else
             a,
@@ -197,6 +169,7 @@ class _AccountsPageState extends State<AccountsPage> {
             builder: (ctx, setSt) => SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                spacing: 12,
                 children: [
                   TextField(
                     controller: nameCtrl,
@@ -384,7 +357,6 @@ class _AccountsPageState extends State<AccountsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('账号管理'),
@@ -396,91 +368,166 @@ class _AccountsPageState extends State<AccountsPage> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _edit(),
-        child: const Icon(Icons.add),
+        icon: const Icon(Icons.person_add_alt_1_rounded),
+        label: const Text('添加账号'),
       ),
       body: _accounts.isEmpty
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.person_add_alt_outlined,
-                      size: 56,
-                      color: theme.colorScheme.outline,
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      '尚未配置账号',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '获取 Cookie 的三种方式:\n'
-                      '· 剪切板导入(复制 Cookie 后一键粘贴)\n'
-                      '· 浏览器登录(桌面读取浏览器 Cookie / Android 应用内登录)\n'
-                      '· 手动填写 ipb_member_id / ipb_pass_hash / igneous',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                  ],
-                ),
+          ? AppEmptyState(
+              icon: Icons.person_add_alt_1_rounded,
+              title: '添加第一个账号',
+              message: '可从剪切板或浏览器导入 Cookie，也可以手动填写登录信息。账号仅保存在本机。',
+              action: FilledButton.icon(
+                onPressed: () => _edit(),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('添加账号'),
               ),
             )
-          : ListView.builder(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
-              itemCount: _accounts.length,
-              itemBuilder: (_, i) {
-                final a = _accounts[i];
-                return _AccountCard(
-                  account: a,
-                  balance: _balanceLine(a),
-                  onToggle: (v) => _save([
-                    for (final x in _accounts)
-                      if (x.id == a.id)
-                        Account(
-                          id: a.id,
-                          name: a.name,
-                          ipbMemberId: a.ipbMemberId,
-                          ipbPassHash: a.ipbPassHash,
-                          igneous: a.igneous,
-                          rawCookie: a.rawCookie,
-                          proxy: a.proxy,
-                          throttleSeconds: a.throttleSeconds,
-                          enabled: v,
-                          exhentaiOk: a.exhentaiOk,
-                        )
-                      else
-                        x,
-                  ]),
-                  onRefreshBalance: () => _fetchBalance(a),
-                  onVerify: () => _test(a),
-                  onEdit: () => _edit(a),
-                  onDelete: () async {
-                    final ok = await showEhConfirm(
-                      context,
-                      title: '删除账号 ${a.name}?',
-                      content: '删除后该账号将从队列调度中移除。',
-                      okText: '删除',
-                      danger: true,
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 920),
+                child: ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                  itemCount: _accounts.length,
+                  itemBuilder: (_, i) {
+                    final a = _accounts[i];
+                    return _AccountCard(
+                      account: a,
+                      balance: _balanceLine(a),
+                      onToggle: (v) => _save([
+                        for (final x in _accounts)
+                          if (x.id == a.id)
+                            Account(
+                              id: a.id,
+                              name: a.name,
+                              ipbMemberId: a.ipbMemberId,
+                              ipbPassHash: a.ipbPassHash,
+                              igneous: a.igneous,
+                              rawCookie: a.rawCookie,
+                              proxy: a.proxy,
+                              throttleSeconds: a.throttleSeconds,
+                              enabled: v,
+                              exhentaiOk: a.exhentaiOk,
+                            )
+                          else
+                            x,
+                      ]),
+                      onRefreshBalance: () => _fetchBalance(a),
+                      onVerify: () => _test(a),
+                      onEdit: () => _edit(a),
+                      onDelete: () async {
+                        final ok = await showEhConfirm(
+                          context,
+                          title: '删除账号 ${a.name}?',
+                          content: '删除后该账号将从队列调度中移除。',
+                          okText: '删除',
+                          danger: true,
+                        );
+                        if (ok) {
+                          await _save(
+                            _accounts.where((x) => x.id != a.id).toList(),
+                          );
+                        }
+                      },
                     );
-                    if (ok) {
-                      await _save(
-                        _accounts.where((x) => x.id != a.id).toList(),
-                      );
-                    }
                   },
-                );
-              },
+                ),
+              ),
             ),
     );
   }
+}
+
+/// 单一路由承载加载、成功和失败三种状态，避免连续 push/pop 弹窗时的
+/// Navigator 竞态；每个状态都提供明确的关闭入口。
+class _AccountCheckDialog extends StatefulWidget {
+  const _AccountCheckDialog({required this.account, required this.check});
+
+  final Account account;
+  final Future<AccountCheckResult> Function() check;
+
+  @override
+  State<_AccountCheckDialog> createState() => _AccountCheckDialogState();
+}
+
+class _AccountCheckDialogState extends State<_AccountCheckDialog> {
+  late final Future<AccountCheckResult> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    // 让 FutureBuilder 先订阅错误通道；同步失败也不会成为未处理异常。
+    _future = Future<void>.delayed(Duration.zero).then((_) => widget.check());
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<AccountCheckResult>(
+    future: _future,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return AlertDialog(
+          title: Text('${widget.account.name} 账号校验'),
+          content: const Row(
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(width: 16),
+              Expanded(child: Text('正在检查登录状态与 ExHentai 权限…')),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('隐藏'),
+            ),
+          ],
+        );
+      }
+      if (snapshot.hasError) {
+        return AlertDialog(
+          icon: const Icon(Icons.error_outline_rounded),
+          title: const Text('账号校验失败'),
+          content: SelectableText('${snapshot.error}'),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
+        );
+      }
+      final checked = snapshot.requireData;
+      return AlertDialog(
+        title: Text('${widget.account.name} 校验结果'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '登录态: ${checked.loggedIn ? '有效' : '无效'}'
+              '${checked.username != null ? '(${checked.username})' : ''}',
+            ),
+            const SizedBox(height: 8),
+            Text('exhentai 权限: ${checked.exhentaiOk ? '可用' : '不可用'}'),
+            for (final note in checked.notes)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '· $note',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(checked),
+            child: const Text('关闭'),
+          ),
+        ],
+      );
+    },
+  );
 }
 
 /// 单个账号卡片:头像 + 名称/元信息/余额 + 启用开关 + 更多操作。
@@ -550,10 +597,7 @@ class _AccountCard extends StatelessWidget {
                             color: theme.colorScheme.surfaceContainerHighest,
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Text(
-                            '未启用',
-                            style: theme.textTheme.labelSmall,
-                          ),
+                          child: Text('未启用', style: theme.textTheme.labelSmall),
                         ),
                       ],
                     ],

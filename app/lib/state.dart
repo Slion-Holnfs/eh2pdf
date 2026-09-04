@@ -5,6 +5,7 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/foundation.dart';
 
 import 'platform/services.dart';
+import 'services/app_log.dart';
 import 'workers/coordinator_host.dart';
 
 class AppState extends ChangeNotifier {
@@ -66,6 +67,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _onEvent(Map<String, dynamic> m) {
+    AppLog.instance.recordCoordinatorEvent(m);
     switch (m['type']) {
       case 'snapshot':
         for (final j in (m['tasks'] as List? ?? const [])) {
@@ -163,6 +165,10 @@ class AppState extends ChangeNotifier {
 
   void resume(String id) => CoordinatorHost.instance.resume(id);
 
+  void retryTask(String id) => CoordinatorHost.instance.retryTask(id);
+
+  void retryAllFailed() => CoordinatorHost.instance.retryAllFailed();
+
   void pauseAll() => CoordinatorHost.instance.pauseAll();
 
   void resumeAll() => CoordinatorHost.instance.resumeAll();
@@ -257,34 +263,31 @@ class HomeSettings {
     bool? cover,
     bool? cbz,
     bool? confirm,
-  }) =>
-      HomeSettings(
-        mode: mode ?? this.mode,
-        imageSize: imageSize ?? this.imageSize,
-        dltype: dltype ?? this.dltype,
-        cover: cover ?? this.cover,
-        cbz: cbz ?? this.cbz,
-        confirm: confirm ?? this.confirm,
-      );
+  }) => HomeSettings(
+    mode: mode ?? this.mode,
+    imageSize: imageSize ?? this.imageSize,
+    dltype: dltype ?? this.dltype,
+    cover: cover ?? this.cover,
+    cbz: cbz ?? this.cbz,
+    confirm: confirm ?? this.confirm,
+  );
 
   /// 生成任务选项:下载源与首页提交完全一致
   /// (归档模式以设置页「归档来源」为准)。
   ConvertOptions toOptions() => ConvertOptions(
-        mode: mode,
-        source: mode == 'archive'
-            ? Config.load().settings.archiveSource
-            : 'auto',
-        dltype: dltype,
-        imageSize: imageSize,
-        cover: cover,
-        cbz: cbz,
-        requireConfirm: confirm,
-      );
+    mode: mode,
+    source: mode == 'archive' ? Config.load().settings.archiveSource : 'auto',
+    dltype: dltype,
+    imageSize: imageSize,
+    cover: cover,
+    cbz: cbz,
+    requireConfirm: confirm,
+  );
 
   /// 简短描述(站点导入界面展示「按首页设置入队」)。
   String get label => switch (mode) {
-        'archive' => '归档(来源:设置)',
-        'direct' => imageSize == 'original' ? '直下·原图' : '直下·重采样',
-        _ => '自动',
-      };
+    'archive' => '归档(来源:设置)',
+    'direct' => imageSize == 'original' ? '直下·原图' : '直下·重采样',
+    _ => '自动',
+  };
 }

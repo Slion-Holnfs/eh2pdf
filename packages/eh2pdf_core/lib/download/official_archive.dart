@@ -11,7 +11,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:path/path.dart' as p;
 
 import '../client/limiter.dart';
 import '../client/session.dart';
@@ -31,7 +30,7 @@ class OfficialArchiver {
     Dio? dio,
     Duration connectTimeout = const Duration(seconds: 10),
     Duration receiveTimeout = const Duration(minutes: 2),
-  })  : _dio = dio ??
+  }) : _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: connectTimeout,
               receiveTimeout: receiveTimeout,
@@ -78,114 +77,115 @@ class OfficialArchiver {
     if (partPath != null) part.parent.createSync(recursive: true);
     var offset = part.existsSync() ? part.lengthSync() : 0;
     try {
-    // 最多 3 轮:Range 被拒(416)需要清空分片从头;正常路径 1 轮结束。
-    for (var round = 0; round < 3; round++) {
-      // 1. POST 生成归档,手动跟随 3xx 得到最终 2xx(带 Range 时整条链
-      //    都携带,最终文件 hop 直接续传)
-      var current = await _post(
-        initial,
-        FormData.fromMap({
-          'dltype': dltype,
-          'dlcheck': dltype == 'org'
-              ? 'Download Original Archive'
-              : 'Download Resample Archive',
-        }),
-        session.headers(),
-        cancelToken,
-      );
-      var currentUri = initial;
-      var hops = 0;
-      while ((current.statusCode ?? 0) >= 300 &&
-          (current.statusCode ?? 0) < 400 &&
-          hops < 8) {
-        final loc = current.headers.value('location');
-        await _drainOrNull(current.data);
-        if (loc == null || loc.isEmpty) break;
-        final next = currentUri.resolve(loc);
-        // 归档重定位到 *.hath.network(H@H 节点,实测 /archive/ 路径);
-        // 与图片服务同策略:EH 自有域名 + HTTPS,端口不限
-        if (!isAllowedImageUri(next)) {
-          throw OfficialArchiveException('官方归档重定向到了非预期地址: $next');
+      // 最多 3 轮:Range 被拒(416)需要清空分片从头;正常路径 1 轮结束。
+      for (var round = 0; round < 3; round++) {
+        // 1. POST 生成归档,手动跟随 3xx 得到最终 2xx(带 Range 时整条链
+        //    都携带,最终文件 hop 直接续传)
+        var current = await _post(
+          initial,
+          FormData.fromMap({
+            'dltype': dltype,
+            'dlcheck': dltype == 'org'
+                ? 'Download Original Archive'
+                : 'Download Resample Archive',
+          }),
+          session.headers(),
+          cancelToken,
+        );
+        var currentUri = initial;
+        var hops = 0;
+        while ((current.statusCode ?? 0) >= 300 &&
+            (current.statusCode ?? 0) < 400 &&
+            hops < 8) {
+          final loc = current.headers.value('location');
+          await _drainOrNull(current.data);
+          if (loc == null || loc.isEmpty) break;
+          final next = currentUri.resolve(loc);
+          // 归档重定位到 *.hath.network(H@H 节点,实测 /archive/ 路径);
+          // 与图片服务同策略:EH 自有域名 + HTTPS,端口不限
+          if (!isAllowedImageUri(next)) {
+            throw OfficialArchiveException('官方归档重定向到了非预期地址: $next');
+          }
+          await limiter.acquire();
+          current =
+              await _get(next, _headersFor(session, next), offset, cancelToken);
+          currentUri = next;
+          hops++;
         }
-        await limiter.acquire();
-        current = await _get(next, _headersFor(session, next), offset,
-            cancelToken);
-        currentUri = next;
-        hops++;
-      }
-      final status = current.statusCode ?? 0;
-      if (status >= 300 && status < 400) {
-        throw OfficialArchiveException('官方归档重定向次数过多');
-      }
+        final status = current.statusCode ?? 0;
+        if (status >= 300 && status < 400) {
+          throw OfficialArchiveException('官方归档重定向次数过多');
+        }
 
-      // 2. 非 2xx/416 分支:错误页(GP 不足等)→ 文本化上抛
-      if (status != 200 && status != 206 && status != 416) {
-        final bytes = await _readOrEmpty(current.data);
-        throw OfficialArchiveException(
-            _extractErrorText(bytes).isEmpty ? '官方归档失败(HTTP $status)' : _extractErrorText(bytes));
-      }
-      // 3. 416:Range 分片无效
-      if (status == 416 && offset > 0) {
-        final cr = current.headers.value('content-range');
-        final m = RegExp(r'/(\d+)$').firstMatch(cr ?? '');
-        final serverTotal = m == null ? null : int.parse(m.group(1)!);
-        await _drainOrNull(current.data);
-        if (serverTotal != null && offset >= serverTotal) {
-          // 分片已完整(恰好等于总大小):直接收尾
-          return _finalize(part, offset, onBytes);
+        // 2. 非 2xx/416 分支:错误页(GP 不足等)→ 文本化上抛
+        if (status != 200 && status != 206 && status != 416) {
+          final bytes = await _readOrEmpty(current.data);
+          throw OfficialArchiveException(_extractErrorText(bytes).isEmpty
+              ? '官方归档失败(HTTP $status)'
+              : _extractErrorText(bytes));
         }
-        // 文件内容变化 → 清空分片,从零重来
-        offset = 0;
-        await part.writeAsBytes(const [], flush: true);
-        continue;
-      }
-      // 4. 正常 200/206:写入 .part(206 追加;200 全量重写)
-      final body = current.data;
-      if (body == null) throw OfficialArchiveException('官方归档响应为空');
-      if (offset > 0 && status == 200) {
-        // 服务器忽略 Range → 从头写
-        offset = 0;
-      } else if (offset > 0 && status != 206) {
-        await _drainOrNull(body);
-        throw OfficialArchiveException('官方归档续传响应未返回 206');
-      }
-      final declared = body.contentLength;
-      int? total;
-      if (status == 206) {
-        final cr = current.headers.value('content-range');
-        final m = RegExp(r'/(\d+)$').firstMatch(cr ?? '');
-        if (m != null) total = int.parse(m.group(1)!);
-      } else {
-        total = declared >= 0 ? declared : null;
-      }
-      if (total != null && total > maxArchiveBytes) {
-        await _drainOrNull(body);
-        throw OfficialArchiveException('官方归档超过安全大小上限');
-      }
-      final sink = part.openWrite(
-          mode: offset > 0 ? FileMode.append : FileMode.write);
-      var written = offset;
-      try {
-        await for (final chunk in body.stream) {
-          if (cancelToken?.isCancelled ?? false) {
-            throw const DownloadInterrupt();
+        // 3. 416:Range 分片无效
+        if (status == 416 && offset > 0) {
+          final cr = current.headers.value('content-range');
+          final m = RegExp(r'/(\d+)$').firstMatch(cr ?? '');
+          final serverTotal = m == null ? null : int.parse(m.group(1)!);
+          await _drainOrNull(current.data);
+          if (serverTotal != null && offset >= serverTotal) {
+            // 分片已完整(恰好等于总大小):直接收尾
+            return _finalize(part, offset, onBytes);
           }
-          written += chunk.length;
-          if (written > maxArchiveBytes) {
-            throw OfficialArchiveException('官方归档超过安全大小上限');
-          }
-          sink.add(chunk);
-          onBytes?.call(written, total);
+          // 文件内容变化 → 清空分片,从零重来
+          offset = 0;
+          await part.writeAsBytes(const [], flush: true);
+          continue;
         }
-      } finally {
-        await sink.close();
+        // 4. 正常 200/206:写入 .part(206 追加;200 全量重写)
+        final body = current.data;
+        if (body == null) throw OfficialArchiveException('官方归档响应为空');
+        if (offset > 0 && status == 200) {
+          // 服务器忽略 Range → 从头写
+          offset = 0;
+        } else if (offset > 0 && status != 206) {
+          await _drainOrNull(body);
+          throw OfficialArchiveException('官方归档续传响应未返回 206');
+        }
+        final declared = body.contentLength;
+        int? total;
+        if (status == 206) {
+          final cr = current.headers.value('content-range');
+          final m = RegExp(r'/(\d+)$').firstMatch(cr ?? '');
+          if (m != null) total = int.parse(m.group(1)!);
+        } else {
+          total = declared >= 0 ? declared : null;
+        }
+        if (total != null && total > maxArchiveBytes) {
+          await _drainOrNull(body);
+          throw OfficialArchiveException('官方归档超过安全大小上限');
+        }
+        final sink =
+            part.openWrite(mode: offset > 0 ? FileMode.append : FileMode.write);
+        var written = offset;
+        try {
+          await for (final chunk in body.stream) {
+            if (cancelToken?.isCancelled ?? false) {
+              throw const DownloadInterrupt();
+            }
+            written += chunk.length;
+            if (written > maxArchiveBytes) {
+              throw OfficialArchiveException('官方归档超过安全大小上限');
+            }
+            sink.add(chunk);
+            onBytes?.call(written, total);
+          }
+        } finally {
+          await sink.close();
+        }
+        if (total != null && total > 0 && written < total) {
+          throw OfficialArchiveException('官方归档下载不完整($written/$total)');
+        }
+        return _finalize(part, written, onBytes, total: total);
       }
-      if (total != null && total > 0 && written < total) {
-        throw OfficialArchiveException('官方归档下载不完整($written/$total)');
-      }
-      return _finalize(part, written, onBytes, total: total);
-    }
-    throw OfficialArchiveException('官方归档下载失败(Range 重试次数过多)');
+      throw OfficialArchiveException('官方归档下载失败(Range 重试次数过多)');
     } finally {
       // 未传 partPath 的临时缓冲:用后即删(显式 partPath = 断点文件,保留)
       if (partPath == null && part.existsSync()) {
@@ -197,22 +197,20 @@ class OfficialArchiver {
   }
 
   /// 读 .part 校验 ZIP 魔数并返回字节;非 ZIP 时按错误页文本上抛。
-  Uint8List _finalize(File part, int written,
-      void Function(int received, int? total)? onBytes,
+  Uint8List _finalize(
+      File part, int written, void Function(int received, int? total)? onBytes,
       {int? total}) {
     final bytes = part.readAsBytesSync();
     onBytes?.call(bytes.length, total ?? bytes.length);
     if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
       final text = _extractErrorText(bytes);
-      throw OfficialArchiveException(
-          text.isEmpty ? '官方归档失败(未知原因)' : text);
+      throw OfficialArchiveException(text.isEmpty ? '官方归档失败(未知原因)' : text);
     }
     return bytes;
   }
 
-  Future<Response<ResponseBody>> _post(
-      Uri uri, Object data, Map<String, String> headers,
-      CancelToken? token) async {
+  Future<Response<ResponseBody>> _post(Uri uri, Object data,
+      Map<String, String> headers, CancelToken? token) async {
     try {
       return await _dio.post<ResponseBody>(
         uri.toString(),
@@ -226,9 +224,8 @@ class OfficialArchiver {
     }
   }
 
-  Future<Response<ResponseBody>> _get(
-      Uri uri, Map<String, String> headers, int rangeOffset,
-      CancelToken? token) async {
+  Future<Response<ResponseBody>> _get(Uri uri, Map<String, String> headers,
+      int rangeOffset, CancelToken? token) async {
     try {
       return await _dio.get<ResponseBody>(
         uri.toString(),

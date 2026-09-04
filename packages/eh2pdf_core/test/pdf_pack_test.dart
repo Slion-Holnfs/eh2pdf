@@ -22,6 +22,12 @@ List<(double, double)> _mediaBoxes(String pdfPath) {
 }
 
 void main() {
+  test('Android PDF 封装强制单任务，桌面保留配置并发', () {
+    expect(effectivePdfPackConcurrency(8, android: true), 1);
+    expect(effectivePdfPackConcurrency(8, android: false), 8);
+    expect(effectivePdfPackConcurrency(99, android: false), 16);
+  });
+
   test('buildInWorker:混合方向页序保持 + DCTDecode 直嵌(CBZ 并行)', () async {
     final dir = await Directory.systemTemp.createTemp('eh2pdf_pack');
     addTearDown(() {

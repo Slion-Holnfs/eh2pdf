@@ -24,7 +24,6 @@ import '../client/mytags.dart';
 import '../client/session.dart';
 import '../exceptions.dart';
 import '../config.dart';
-import '../download/cbz.dart';
 import '../download/direct.dart';
 import '../download/interrupt.dart';
 import '../download/keypool.dart';
@@ -153,6 +152,7 @@ class ConvertTask {
   String? provenance;
   String? outputPath;
   String? cbzPath;
+  int retryCount = 0;
   DateTime createdAt = DateTime.now();
   DateTime updatedAt = DateTime.now();
 
@@ -174,6 +174,7 @@ class ConvertTask {
         'provenance': provenance,
         'output_path': outputPath,
         'cbz_path': cbzPath,
+        'retry_count': retryCount,
         'progress': progress,
         'created_at': createdAt.toIso8601String(),
         'updated_at': updatedAt.toIso8601String(),
@@ -212,6 +213,7 @@ class ConvertTask {
     t.provenance = json['provenance'] as String?;
     t.outputPath = json['output_path'] as String?;
     t.cbzPath = json['cbz_path'] as String?;
+    t.retryCount = (json['retry_count'] as num?)?.toInt() ?? 0;
     final ca = json['created_at'];
     if (ca is String) t.createdAt = DateTime.tryParse(ca) ?? DateTime.now();
     final ua = json['updated_at'];
@@ -313,7 +315,8 @@ class Coordinator {
   /// 一个画廊下载完成即释放下载槽,下一个排队画廊立刻开始下载,
   /// 封装在同段并行进行(参考 JHenTai 下载/归档分层,避免下载被
   /// 本地封装阻塞)。可从设置调整(pack_concurrency)。
-  int get _buildConcurrency => config.settings.packConcurrency.clamp(1, 16);
+  int get _buildConcurrency =>
+      effectivePdfPackConcurrency(config.settings.packConcurrency);
   int _building = 0;
   final _buildQueue = <({ConvertTask task, List<String> imagePaths})>[];
   int _accountCursor = 0;
@@ -472,6 +475,43 @@ class Coordinator {
     _persist(force: true);
     _pump();
     return true;
+  }
+
+  /// 重新尝试失败或已取消的任务。已下载图片与 .part 文件保留，下载器会
+  /// 自动复用缓存或从断点继续；已确认的预览也不会重复弹出。
+  bool retryTask(String taskId) {
+    final t = taskById(taskId);
+    if (t == null ||
+        (t.state != TaskState.failed && t.state != TaskState.cancelled)) {
+      return false;
+    }
+    _cancelRequested.remove(taskId);
+    _pauseRequested.remove(taskId);
+    _removeRequested.remove(taskId);
+    t.state = TaskState.queued;
+    t.stage = 'queued';
+    t.error = null;
+    t.message = '重新尝试，等待调度';
+    t.frac = null;
+    t.progressText = null;
+    t.retryCount++;
+    _emit(t);
+    _persist(force: true);
+    _pump();
+    return true;
+  }
+
+  /// 重新尝试队列中全部失败任务。
+  int retryAllFailed() {
+    final ids = _tasks
+        .where((t) => t.state == TaskState.failed)
+        .map((t) => t.id)
+        .toList(growable: false);
+    var count = 0;
+    for (final id in ids) {
+      if (retryTask(id)) count++;
+    }
+    return count;
   }
 
   /// 暂停全部活动任务(排队/运行/待确认),返回生效数量。
@@ -751,8 +791,7 @@ class Coordinator {
         _emit(t);
         final rawMeta = await client.metadata(t.parsed!);
         // 标题语言偏好(移植自 JHenTai preferJapaneseTitle,默认日语原版)
-        meta =
-            rawMeta.withDisplayTitle(config.settings.preferJapaneseTitle);
+        meta = rawMeta.withDisplayTitle(config.settings.preferJapaneseTitle);
         t.meta = meta;
         t.pageTotal = meta.filecount ?? 0;
         t.message = '元数据就绪';
@@ -983,8 +1022,7 @@ class Coordinator {
           !identical(other, t) &&
           _isActive(other) &&
           other.meta != null &&
-          p.normalize(p.join(
-                  other.options.outputDir ?? config.downloadDir,
+          p.normalize(p.join(other.options.outputDir ?? config.downloadDir,
                   '${galleryOutputBaseName(other.meta!)}.pdf')) ==
               p.normalize(outFile));
       if (conflicting.isNotEmpty) {
@@ -1069,8 +1107,8 @@ class Coordinator {
   /// 租借账号:按站点过滤(exhentai 需 igneous/已探明权限),轮询空闲账号;
   /// 全部被占时等待释放(500ms 轮询,最长 5 分钟)。
   /// [isActive] 为 false(任务被取消/暂停)时立即中断等待。
-  Future<Account> _leaseAccount(
-      EhSite site, String? name, {bool Function()? isActive}) async {
+  Future<Account> _leaseAccount(EhSite site, String? name,
+      {bool Function()? isActive}) async {
     final deadline = DateTime.now().add(const Duration(minutes: 5));
     while (true) {
       if (isActive != null && !isActive()) {
@@ -1172,8 +1210,7 @@ class Coordinator {
       'filesize': estSize,
       'size_estimated': estSize != meta.filesize,
       'rating': meta.rating,
-      'size_human':
-          estSize != null ? humanReadableSize(estSize) : null,
+      'size_human': estSize != null ? humanReadableSize(estSize) : null,
       'tags': [
         if (info != null)
           for (final i in info)
@@ -1405,6 +1442,10 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
         coord.pause(msg['task_id'] as String);
       case 'resume':
         coord.resume(msg['task_id'] as String);
+      case 'retry':
+        coord.retryTask(msg['task_id'] as String);
+      case 'retry_failed':
+        coord.retryAllFailed();
       case 'pause_all':
         coord.pauseAll();
       case 'resume_all':

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../workers/coordinator_host.dart';
 import 'confirm_dialog.dart';
+import 'adaptive.dart';
 
 class KeysPage extends StatefulWidget {
   const KeysPage({super.key});
@@ -51,6 +52,7 @@ class _KeysPageState extends State<KeysPage> {
           child: StatefulBuilder(
             builder: (ctx, setSt) => Column(
               mainAxisSize: MainAxisSize.min,
+              spacing: 12,
               children: [
                 TextField(
                   controller: labelCtrl,
@@ -94,8 +96,9 @@ class _KeysPageState extends State<KeysPage> {
     final key = keyCtrl.text.trim();
     if (key.isEmpty) {
       // 密钥为必填(镜像账号管理:必填缺失给提示,不静默丢弃)
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('API Key 为必填(ark-... 或 sk-...)')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('API Key 为必填(ark-... 或 sk-...)')),
+      );
       return;
     }
     var label = labelCtrl.text.trim();
@@ -180,7 +183,9 @@ class _KeysPageState extends State<KeysPage> {
 
   String _balanceText(AahKey k) {
     final b = k.balance;
-    return b == null ? '未刷新' : '余额 ${b.toInt() >= 100000 ? '${(b / 10000).toStringAsFixed(2)} 万' : b}';
+    return b == null
+        ? '未刷新'
+        : '余额 ${b.toInt() >= 100000 ? '${(b / 10000).toStringAsFixed(2)} 万' : b}';
   }
 
   @override
@@ -203,175 +208,166 @@ class _KeysPageState extends State<KeysPage> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _edit(),
-        child: const Icon(Icons.add),
+        icon: const Icon(Icons.add_rounded),
+        label: const Text('添加密钥'),
       ),
       body: _keys.isEmpty
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.key_outlined,
-                      size: 56,
-                      color: theme.colorScheme.outline,
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      '尚未配置密钥',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '在 archive-at-home.org 用 Telegram 登录获取 sk- 开头的\n'
-                      'API Key;多密钥自动轮换(余额快照 + 429 冷却)',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                  ],
-                ),
+          ? AppEmptyState(
+              icon: Icons.key_rounded,
+              title: '还没有归档密钥',
+              message: '添加 Archive at Home API Key 后，可在归档下载时自动轮换并避开冷却中的密钥。',
+              action: FilledButton.icon(
+                onPressed: () => _edit(),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('添加密钥'),
               ),
             )
-          : ListView.builder(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
-              itemCount: _keys.length,
-              itemBuilder: (_, i) {
-                final k = _keys[i];
-                final masked = k.key.length <= 8
-                    ? '***'
-                    : '${k.key.substring(0, 5)}...';
-                final cooling = k.cooldownUntil != null &&
-                    k.cooldownUntil!.isAfter(DateTime.now());
-                return Card(
-                  margin: const EdgeInsets.symmetric(vertical: 4),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
-                    child: Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 20,
-                          backgroundColor: theme.colorScheme.secondaryContainer,
-                          child: Icon(
-                            Icons.key,
-                            size: 20,
-                            color: theme.colorScheme.onSecondaryContainer,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 920),
+                child: ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                  itemCount: _keys.length,
+                  itemBuilder: (_, i) {
+                    final k = _keys[i];
+                    final masked = k.key.length <= 8
+                        ? '***'
+                        : '${k.key.substring(0, 5)}...';
+                    final cooling =
+                        k.cooldownUntil != null &&
+                        k.cooldownUntil!.isAfter(DateTime.now());
+                    return Card(
+                      margin: const EdgeInsets.symmetric(vertical: 4),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+                        child: Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 20,
+                              backgroundColor:
+                                  theme.colorScheme.secondaryContainer,
+                              child: Icon(
+                                Icons.key,
+                                size: 20,
+                                color: theme.colorScheme.onSecondaryContainer,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Flexible(
-                                    child: Text(
-                                      k.label,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w600,
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          k.label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
                                       ),
-                                    ),
+                                      if (!k.enabled) ...[
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 1,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: theme
+                                                .colorScheme
+                                                .surfaceContainerHighest,
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            '未启用',
+                                            style: theme.textTheme.labelSmall,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
                                   ),
-                                  if (!k.enabled) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 1,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: theme
-                                            .colorScheme.surfaceContainerHighest,
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Text(
-                                        '未启用',
-                                        style: theme.textTheme.labelSmall,
-                                      ),
-                                    ),
-                                  ],
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    [
+                                      masked,
+                                      _balanceText(k),
+                                      if (cooling)
+                                        '冷却至 ${k.cooldownUntil!.toLocal().toString().substring(0, 16)}',
+                                    ].join(' · '),
+                                    style: theme.textTheme.bodySmall,
+                                  ),
                                 ],
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                [
-                                  masked,
-                                  _balanceText(k),
-                                  if (cooling)
-                                    '冷却至 ${k.cooldownUntil!.toLocal().toString().substring(0, 16)}',
-                                ].join(' · '),
-                                style: theme.textTheme.bodySmall,
-                              ),
-                            ],
-                          ),
-                        ),
-                        Switch(
-                          value: k.enabled,
-                          onChanged: (v) => _save([
-                            for (final x in _keys)
-                              if (x.id == k.id)
-                                AahKey(
-                                  id: x.id,
-                                  label: x.label,
-                                  key: x.key,
-                                  balance: x.balance,
-                                  cooldownUntil: x.cooldownUntil,
-                                  enabled: v,
-                                )
-                              else
-                                x,
-                          ]),
-                        ),
-                        PopupMenuButton<String>(
-                          tooltip: '更多操作',
-                          onSelected: (v) => switch (v) {
-                            'refresh' => _refreshOne(k),
-                            'edit' => _edit(k),
-                            _ => _delete(k),
-                          },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: 'refresh',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.refresh),
-                                title: Text('刷新余额'),
-                              ),
                             ),
-                            PopupMenuItem(
-                              value: 'edit',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.edit_outlined),
-                                title: Text('编辑'),
-                              ),
+                            Switch(
+                              value: k.enabled,
+                              onChanged: (v) => _save([
+                                for (final x in _keys)
+                                  if (x.id == k.id)
+                                    AahKey(
+                                      id: x.id,
+                                      label: x.label,
+                                      key: x.key,
+                                      balance: x.balance,
+                                      cooldownUntil: x.cooldownUntil,
+                                      enabled: v,
+                                    )
+                                  else
+                                    x,
+                              ]),
                             ),
-                            PopupMenuItem(
-                              value: 'delete',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.delete_outline),
-                                title: Text('删除'),
-                              ),
+                            PopupMenuButton<String>(
+                              tooltip: '更多操作',
+                              onSelected: (v) => switch (v) {
+                                'refresh' => _refreshOne(k),
+                                'edit' => _edit(k),
+                                _ => _delete(k),
+                              },
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'refresh',
+                                  child: ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: Icon(Icons.refresh),
+                                    title: Text('刷新余额'),
+                                  ),
+                                ),
+                                PopupMenuItem(
+                                  value: 'edit',
+                                  child: ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: Icon(Icons.edit_outlined),
+                                    title: Text('编辑'),
+                                  ),
+                                ),
+                                PopupMenuItem(
+                                  value: 'delete',
+                                  child: ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: Icon(Icons.delete_outline),
+                                    title: Text('删除'),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
-                      ],
-                    ),
-                  ),
-                );
-              },
+                      ),
+                    );
+                  },
+                ),
+              ),
             ),
     );
   }

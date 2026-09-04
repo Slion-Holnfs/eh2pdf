@@ -8,8 +8,10 @@ import 'package:path_provider/path_provider.dart';
 
 import 'platform/services.dart';
 import 'services/tagdb_updater.dart';
+import 'services/app_log.dart';
 import 'state.dart';
 import 'ui/home_page.dart';
+import 'ui/app_theme.dart';
 import 'workers/coordinator_host.dart';
 
 Future<void> main() async {
@@ -29,6 +31,8 @@ Future<void> main() async {
       Config.androidExternalDir = (await getExternalStorageDirectory())?.path;
     } catch (_) {}
   }
+  await AppLog.instance.init();
+  AppLog.instance.info('EH To PDF 正在启动');
   await PlatformServices.init();
   await CoordinatorHost.instance.start();
   await AppState.instance.init();
@@ -44,10 +48,9 @@ class Eh2pdfApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'EH To PDF',
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF3F51B5),
-        useMaterial3: true,
-      ),
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: ThemeMode.system,
       home: const HomePage(),
       debugShowCheckedModeBanner: false,
     );

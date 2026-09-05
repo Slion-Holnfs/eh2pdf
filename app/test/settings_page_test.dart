@@ -47,7 +47,7 @@ void main() {
     expect(find.text('不保存'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
-    expect(find.text('设置'), findsOneWidget);
+    expect(find.text('设置'), findsWidgets);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

@@ -382,7 +382,14 @@ class _ThemeColorChoice extends StatelessWidget {
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
-                    ColoredBox(color: accent1),
+                    // Stack 会给无 child 的非定位 ColoredBox 松约束，尺寸会
+                    // 收缩为 0，导致圆形色板的上半部透明。显式铺满圆形。
+                    Positioned.fill(
+                      child: ColoredBox(
+                        key: ValueKey('theme-swatch-base-${color.toARGB32()}'),
+                        color: accent1,
+                      ),
+                    ),
                     Positioned(
                       left: 0,
                       bottom: 0,

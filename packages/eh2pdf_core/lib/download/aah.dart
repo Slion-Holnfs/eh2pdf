@@ -51,7 +51,7 @@ class AahClient {
     Dio? dio,
     Duration connectTimeout = const Duration(seconds: 10),
     Duration receiveTimeout = const Duration(minutes: 2),
-  })  : _dio = dio ??
+  }) : _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: connectTimeout,
               receiveTimeout: receiveTimeout,
@@ -175,6 +175,10 @@ class AahClient {
           }
         } on DownloadInterrupt {
           rethrow; // 取消/暂停:立即中止,.part 保留供续传
+        } on AahArchiveGoneException {
+          // 过期链接不是瞬时断流；立即交给上层重新 parse，避免对同一
+          // 404/410 地址进行 2/4/8 秒的无意义重试。
+          rethrow;
         } catch (e) {
           lastError = e;
           if (attempt >= _maxDownloadRetries) rethrow;
@@ -276,7 +280,8 @@ class AahClient {
 
       // 流式写入临时文件(206 时追加;200 从头时截断)
       final sink = tmp.openSync(
-          mode: downloaded == 0 ? FileMode.writeOnly : FileMode.writeOnlyAppend);
+          mode:
+              downloaded == 0 ? FileMode.writeOnly : FileMode.writeOnlyAppend);
       try {
         await for (final chunk in body.stream) {
           if (cancelToken?.isCancelled ?? false) {
@@ -353,7 +358,6 @@ class AahClient {
     }
     return false;
   }
-
 
   Future<void> _drain(ResponseBody body) async {
     await for (final _ in body.stream) {}

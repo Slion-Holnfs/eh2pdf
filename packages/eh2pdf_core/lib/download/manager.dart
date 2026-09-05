@@ -2,10 +2,11 @@
 ///
 /// auto 回退链(首页「自动」):直下图廊 → AAH 密钥池(免费) → 官方归档
 /// (最后手段,消耗账号 GP);全部失败时抛出最后一个错误。
-/// 归档模式(首页「归档」):按 source 配置,auto=AAH 优先失败回退直下,
+/// 归档模式(首页「归档」):按 source 配置,auto=AAH → 官方 → 直下,
 /// aah=仅密钥池,official=官方归档(需显式选择)。
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -76,6 +77,7 @@ class DownloadManager {
     void Function(int done, int total)? onProgress,
     void Function(double frac, String text)? onArchiveProgress,
     CancelToken? cancelToken,
+    String? resumeId,
   }) async {
     if (mode == DownloadMode.direct) {
       final paths = await direct.downloadAll(u, meta, cacheRoot,
@@ -87,21 +89,28 @@ class DownloadManager {
           imageSize: imageSize,
           onProgress: onProgress,
           onArchiveProgress: onArchiveProgress,
-          cancelToken: cancelToken);
+          cancelToken: cancelToken,
+          resumeId: resumeId);
     }
 
     // archive:按设置页「归档来源」分派
     switch (source) {
       case 'aah':
         return _downloadAahOnly(u, meta, cacheRoot,
-            onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
+            onArchiveProgress: onArchiveProgress,
+            cancelToken: cancelToken,
+            resumeId: resumeId);
       case 'official':
         return _downloadOfficial(u, meta, cacheRoot, dltype,
             onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
-      default: // 'auto':AAH → 官方原图 → 官方重采样(设置页归档-自动的专用逻辑,
+      default: // 'auto':AAH → 所选官方归档 → 直下(设置页归档-自动的专用逻辑,
         // 与首页「自动」(直下→AAH→官方)不同)
         return _downloadArchiveAuto(u, meta, cacheRoot, dltype,
-            onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
+            imageSize: imageSize,
+            onProgress: onProgress,
+            onArchiveProgress: onArchiveProgress,
+            cancelToken: cancelToken,
+            resumeId: resumeId);
     }
   }
 
@@ -129,59 +138,32 @@ class DownloadManager {
 
   /// 仅 AAH 密钥池:失败直接重抛(不静默降级,与 JHenTai archive bot-only 语义一致)。
   Future<DownloadResult> _downloadAahOnly(
-      ParsedUrl u,
-      GalleryMeta meta,
-      String cacheRoot, {
-      void Function(double frac, String text)? onArchiveProgress,
-      CancelToken? cancelToken,
-    }) async {
+    ParsedUrl u,
+    GalleryMeta meta,
+    String cacheRoot, {
+    void Function(double frac, String text)? onArchiveProgress,
+    CancelToken? cancelToken,
+    String? resumeId,
+  }) async {
     final aahKeys = pool?.keys ?? const <AahKey>[];
     if (aahKeys.any((k) => k.enabled)) {
-      AahKey? used;
-      try {
-        used = await pool!.acquire();
-        final res = await aahClient.parse(
-          key: used.key,
-          galleryId: u.gid,
-          galleryKey: meta.token,
-        );
-        final zip = await _aahDownload(used, u, meta, res.archiveUrl, cacheRoot,
-            onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
-        final paths = await Unpacker().unpackToCache(
-          zip,
-          u.gid,
-          cacheRoot,
-          expectCount: meta.filecount,
-        );
-        _cleanupPart(cacheRoot, u.gid, '.aah.part');
-        pool!.reportSuccess(used);
-        return DownloadResult(
-          imagePaths: paths,
-          provenance:
-              'aah(${res.cached ? '缓存命中' : '新解析'}${res.gpCost != null ? ',GP=${res.gpCost}' : ''})',
-        );
-      } on PoolExhaustedException {
-        rethrow;
-      } on AahException {
-        if (used != null) pool!.reportFailure(used);
-        rethrow;
-      } catch (_) {
-        if (used != null) pool!.release(used);
-        rethrow;
-      }
+      return _downloadAah(u, meta, cacheRoot,
+          onArchiveProgress: onArchiveProgress,
+          cancelToken: cancelToken,
+          resumeId: resumeId);
     }
     throw StateError('没有启用的 AAH 密钥(请在密钥管理中添加)');
   }
 
   /// 显式官方归档:失败重抛(让用户看到 GP 不足等真实站点错误)。
   Future<DownloadResult> _downloadOfficial(
-      ParsedUrl u,
-      GalleryMeta meta,
-      String cacheRoot,
-      String dltype, {
-      void Function(double frac, String text)? onArchiveProgress,
-      CancelToken? cancelToken,
-    }) async {
+    ParsedUrl u,
+    GalleryMeta meta,
+    String cacheRoot,
+    String dltype, {
+    void Function(double frac, String text)? onArchiveProgress,
+    CancelToken? cancelToken,
+  }) async {
     final zip = await archiver.download(
       session: session,
       limiter: limiter,
@@ -201,116 +183,187 @@ class DownloadManager {
     );
     // 断点文件成功后清理(失败/取消时保留供续传)
     try {
-      final part = File(p.join(cacheRoot, '${u.gid}', '.official-$dltype.part'));
+      final part =
+          File(p.join(cacheRoot, '${u.gid}', '.official-$dltype.part'));
       if (part.existsSync()) part.deleteSync();
     } catch (_) {}
     return DownloadResult(imagePaths: paths, provenance: 'official($dltype)');
   }
 
-  /// 设置页「归档-自动」回退链:AAH → 官方原图(org) → 官方重采样(res)。
-  ///
-  /// 与首页「自动」(_downloadAuto:直下 → AAH → 官方)是不同的逻辑。
+  /// 设置页「归档-自动」回退链:AAH → 用户所选官方归档 → 直下。
   /// 全部失败抛回退链错误(含最后原因)。
   Future<DownloadResult> _downloadArchiveAuto(
-      ParsedUrl u,
-      GalleryMeta meta,
-      String cacheRoot,
-      String dltype, {
-      void Function(double frac, String text)? onArchiveProgress,
-      CancelToken? cancelToken,
-    }) async {
+    ParsedUrl u,
+    GalleryMeta meta,
+    String cacheRoot,
+    String dltype, {
+    String? imageSize,
+    void Function(int done, int total)? onProgress,
+    void Function(double frac, String text)? onArchiveProgress,
+    CancelToken? cancelToken,
+    String? resumeId,
+  }) async {
     final errors = <Object>[];
     // 1. AAH(免费额度)
     final aahKeys = pool?.keys ?? const <AahKey>[];
     if (aahKeys.any((k) => k.enabled)) {
-      AahKey? used;
       try {
-        used = await pool!.acquire();
-        final res = await aahClient.parse(
-          key: used.key,
-          galleryId: u.gid,
-          galleryKey: meta.token,
-        );
-        final zip = await _aahDownload(used, u, meta, res.archiveUrl, cacheRoot,
-            onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
-        final paths = await Unpacker().unpackToCache(
-          zip,
-          u.gid,
-          cacheRoot,
-          expectCount: meta.filecount,
-        );
-        _cleanupPart(cacheRoot, u.gid, '.aah.part');
-        pool!.reportSuccess(used);
-        return DownloadResult(
-          imagePaths: paths,
-          provenance:
-              'aah(${res.cached ? '缓存命中' : '新解析'}${res.gpCost != null ? ',GP=${res.gpCost}' : ''})',
-        );
+        return await _downloadAah(u, meta, cacheRoot,
+            onArchiveProgress: onArchiveProgress,
+            cancelToken: cancelToken,
+            resumeId: resumeId);
       } on PoolExhaustedException catch (e) {
         errors.add(e);
       } on DownloadInterrupt {
         rethrow; // 取消/暂停:立即中止,不做回退降级
       } catch (e) {
-        if (used != null) pool!.release(used);
         errors.add(e);
       }
     }
-    // 2. 官方原图(耗 GP)
+    // 2. 官方归档(按首页所选原图/重采样,可能消耗 GP)
     try {
-      return await _downloadOfficial(u, meta, cacheRoot, 'org',
+      return await _downloadOfficial(u, meta, cacheRoot, dltype,
           onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
     } on DownloadInterrupt {
       rethrow;
     } catch (e) {
       errors.add(e);
     }
-    // 3. 官方重采样(耗 GP 更少)
+    // 3. 直下(最终兜底)
     try {
-      return await _downloadOfficial(u, meta, cacheRoot, 'res',
-          onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
+      final paths = await direct.downloadAll(u, meta, cacheRoot,
+          imageSize: imageSize, onProgress: onProgress);
+      return DownloadResult(imagePaths: paths, provenance: 'direct');
     } on DownloadInterrupt {
       rethrow;
     } catch (e) {
       errors.add(e);
     }
-    throw StateError(
-        '归档自动回退链全部失败(AAH → 官方原图 → 官方重采样): ${errors.last}');
+    throw StateError('归档自动回退链全部失败(AAH → 官方归档 → 直下): ${errors.last}');
   }
 
-  /// AAH 归档下载:链接 404/410 过期时强制重解析获取新链接
-  /// (JHenTai `_check410Or404Reason` 同款;force=true 会消耗 GP)。
-  Future<Uint8List> _aahDownload(
-      AahKey key,
-      ParsedUrl u,
-      GalleryMeta meta,
-      String url,
-      String cacheRoot, {
-      void Function(double frac, String text)? onArchiveProgress,
-      CancelToken? cancelToken,
-    }) async {
+  /// 完整 AAH 生命周期：暂停时保留链接与分片；恢复时先用旧链接 Range
+  /// 续传。旧链接下载失败后只重新解析一次，再交由上层执行回退链。
+  Future<DownloadResult> _downloadAah(
+    ParsedUrl u,
+    GalleryMeta meta,
+    String cacheRoot, {
+    void Function(double frac, String text)? onArchiveProgress,
+    CancelToken? cancelToken,
+    String? resumeId,
+  }) async {
+    final key = await pool!.acquire();
     final onBytes = _bytesReporter(onArchiveProgress);
-    // 断点文件:取消/暂停后保留,重新运行从既有字节续传;成功后清理
-    final partPath = p.join(cacheRoot, '${u.gid}', '.aah.part');
+    final suffix = resumeId == null ? '' : '-${_safeResumeId(resumeId)}';
+    final partPath = p.join(cacheRoot, '${u.gid}', '.aah$suffix.part');
+    final statePath = p.join(cacheRoot, '${u.gid}', '.aah$suffix.json');
+    AahParseResult? parsed;
+    var resumed = false;
     try {
-      return await aahClient.downloadArchive(url,
-          cancelToken: cancelToken, onBytes: onBytes, partPath: partPath);
-    } on AahArchiveGoneException {
-      final res = await aahClient.parse(
-        key: key.key,
-        galleryId: u.gid,
-        galleryKey: meta.token,
-        force: true,
+      var url = await _readResumeUrl(statePath, u, meta);
+      if (url == null) {
+        parsed = await aahClient.parse(
+          key: key.key,
+          galleryId: u.gid,
+          galleryKey: meta.token,
+        );
+        url = parsed.archiveUrl;
+        await _writeResumeUrl(statePath, u, meta, url);
+      } else {
+        resumed = true;
+      }
+
+      Uint8List zip;
+      try {
+        zip = await aahClient.downloadArchive(url,
+            cancelToken: cancelToken, onBytes: onBytes, partPath: partPath);
+      } on DownloadInterrupt {
+        rethrow;
+      } catch (_) {
+        // 内部断流重试已经耗尽或链接过期：重新向 AAH 请求链接一次。
+        // 先移除已确认失效的旧链接；若重新解析也失败，下次重试应直接
+        // parse，而不是再次请求这个旧地址。分片仍保留供新链接 Range。
+        _cleanupFile(statePath);
+        parsed = await aahClient.parse(
+          key: key.key,
+          galleryId: u.gid,
+          galleryKey: meta.token,
+          force: true,
+        );
+        await _writeResumeUrl(statePath, u, meta, parsed.archiveUrl);
+        zip = await aahClient.downloadArchive(parsed.archiveUrl,
+            cancelToken: cancelToken, onBytes: onBytes, partPath: partPath);
+      }
+      final paths = await Unpacker().unpackToCache(
+        zip,
+        u.gid,
+        cacheRoot,
+        expectCount: meta.filecount,
       );
-      return aahClient.downloadArchive(res.archiveUrl,
-          cancelToken: cancelToken, onBytes: onBytes, partPath: partPath);
+      _cleanupFile(partPath);
+      _cleanupFile(statePath);
+      pool!.reportSuccess(key);
+      final detail =
+          resumed ? '断点续传' : (parsed?.cached == true ? '缓存命中' : '新解析');
+      return DownloadResult(
+        imagePaths: paths,
+        provenance:
+            'aah($detail${parsed?.gpCost != null ? ',GP=${parsed!.gpCost}' : ''})',
+      );
+    } on DownloadInterrupt {
+      // 暂停/取消不惩罚密钥，但必须释放租约，否则恢复会跳过 AAH。
+      pool!.release(key);
+      rethrow;
+    } on AahAuthException {
+      pool!.reportFailure(key, auth: true);
+      rethrow;
+    } on AahRateLimitedException {
+      pool!.reportFailure(key);
+      rethrow;
+    } catch (_) {
+      pool!.release(key);
+      rethrow;
     }
   }
 
-  /// 归档下载成功后清理断点文件(.aah.part / .official-*.part)。
-  void _cleanupPart(String cacheRoot, Object seed, String name) {
+  String _safeResumeId(String value) =>
+      value.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+
+  Future<String?> _readResumeUrl(
+      String path, ParsedUrl u, GalleryMeta meta) async {
     try {
-      final f = File(p.join(cacheRoot, '$seed', name));
-      if (f.existsSync()) f.deleteSync();
+      final file = File(path);
+      if (!await file.exists()) return null;
+      final json =
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      if (json['gid'] != u.gid || json['token'] != meta.token) return null;
+      final url = json['url'] as String?;
+      final uri = url == null ? null : Uri.tryParse(url);
+      return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty
+          ? url
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeResumeUrl(
+      String path, ParsedUrl u, GalleryMeta meta, String url) async {
+    final file = File(path);
+    await file.parent.create(recursive: true);
+    await file.writeAsString(
+        jsonEncode({
+          'gid': u.gid,
+          'token': meta.token,
+          'url': url,
+        }),
+        flush: true);
+  }
+
+  void _cleanupFile(String path) {
+    try {
+      final file = File(path);
+      if (file.existsSync()) file.deleteSync();
     } catch (_) {}
   }
 
@@ -326,6 +379,7 @@ class DownloadManager {
     void Function(int done, int total)? onProgress,
     void Function(double frac, String text)? onArchiveProgress,
     CancelToken? cancelToken,
+    String? resumeId,
   }) async {
     final errors = <Object>[];
 
@@ -343,35 +397,16 @@ class DownloadManager {
     // 2. AAH 归档(密钥池免费额度)
     final aahKeys = pool?.keys ?? const <AahKey>[];
     if (aahKeys.any((k) => k.enabled)) {
-      AahKey? used;
       try {
-        used = await pool!.acquire();
-        final res = await aahClient.parse(
-          key: used.key,
-          galleryId: u.gid,
-          galleryKey: meta.token,
-        );
-        final zip = await _aahDownload(used, u, meta, res.archiveUrl, cacheRoot,
-            onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
-        final paths = await Unpacker().unpackToCache(
-          zip,
-          u.gid,
-          cacheRoot,
-          expectCount: meta.filecount,
-        );
-        _cleanupPart(cacheRoot, u.gid, '.aah.part');
-        pool!.reportSuccess(used);
-        return DownloadResult(
-          imagePaths: paths,
-          provenance:
-              'aah(${res.cached ? '缓存命中' : '新解析'}${res.gpCost != null ? ',GP=${res.gpCost}' : ''})',
-        );
+        return await _downloadAah(u, meta, cacheRoot,
+            onArchiveProgress: onArchiveProgress,
+            cancelToken: cancelToken,
+            resumeId: resumeId);
       } on PoolExhaustedException catch (e) {
         errors.add(e);
       } on DownloadInterrupt {
         rethrow; // 取消/暂停:立即中止,不做回退降级
       } catch (e) {
-        if (used != null) pool!.release(used);
         errors.add(e);
       }
     }

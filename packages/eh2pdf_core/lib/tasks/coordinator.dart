@@ -37,6 +37,29 @@ import '../tags/db.dart';
 import '../tags/translate.dart';
 import 'pools.dart';
 
+/// 将搜索页的轻量条目标题替换为 gdata 返回的日语原题。收藏夹不调用
+/// 此函数，因此仍保持站点列表原样。
+List<GalleryEntry> applyJapaneseSearchTitles(
+  Iterable<GalleryEntry> entries,
+  Map<int, GalleryMeta> metadata,
+) =>
+    [
+      for (final entry in entries)
+        GalleryEntry(
+          gid: entry.gid,
+          token: entry.token,
+          site: entry.site,
+          title: metadata[entry.gid]?.titleJpn?.trim().isNotEmpty == true
+              ? metadata[entry.gid]!.titleJpn!.trim()
+              : entry.title,
+          category: entry.category,
+          pages: entry.pages,
+          thumbUrl: entry.thumbUrl,
+          tags: entry.tags,
+          tagStyles: entry.tagStyles,
+        ),
+    ];
+
 /// 任务状态。
 enum TaskState {
   queued,
@@ -623,7 +646,15 @@ class Coordinator {
         (account?.exhentaiOk == true ? EhSite.exhentai : EhSite.ehentai);
     final client = _clientFor(account);
     final html = await client.searchPageHtml(term, site: s, page: page);
-    return client.parseGalleryEntries(html, s);
+    final entries = client.parseGalleryEntries(html, s);
+    if (entries.isEmpty) return entries;
+    try {
+      final metadata = await client.metadataBatch(entries, s);
+      return applyJapaneseSearchTitles(entries, metadata);
+    } catch (_) {
+      // gdata 暂时失败时仍返回 HTML 搜索结果，避免整个导入页不可用。
+      return entries;
+    }
   }
 
   EhClient _clientFor(Account? account) {
@@ -891,6 +922,7 @@ class Coordinator {
         dltype: t.options.dltype,
         imageSize: t.options.imageSize,
         cancelToken: token,
+        resumeId: t.id,
         onProgress: (done, total) {
           t.pageDone = done;
           t.pageTotal = total;
@@ -1007,7 +1039,8 @@ class Coordinator {
       t.stage = 'building';
       t.message = '组装 PDF...';
       _emit(t);
-      final wantCover = t.options.cover && config.settings.pdfCover;
+      // 封面只由首页/任务配置控制；设置页不再保留重复开关。
+      final wantCover = t.options.cover;
       final needTags = wantCover || t.options.cbz; // CBZ 的 ComicInfo 也汉化
       final font = wantCover ? await _font() : null;
       final tagDb = needTags ? await _tagDb() : null;

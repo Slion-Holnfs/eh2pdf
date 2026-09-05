@@ -11,6 +11,7 @@ import 'platform/services.dart';
 import 'services/tagdb_updater.dart';
 import 'services/app_log.dart';
 import 'services/app_appearance.dart';
+import 'services/cache_service.dart';
 import 'state.dart';
 import 'ui/home_page.dart';
 import 'ui/app_theme.dart';
@@ -38,13 +39,45 @@ Future<void> main() async {
   await PlatformServices.init();
   await CoordinatorHost.instance.start();
   await AppState.instance.init();
+  PlatformServices.beforeShutdown = _clearCacheOnExit;
   // 按设置间隔后台检查 EhTagTranslation 更新(失败静默)
   unawaited(TagDbAutoUpdater.updateIfDue());
   runApp(const Eh2pdfApp());
 }
 
-class Eh2pdfApp extends StatelessWidget {
+Future<void> _clearCacheOnExit() async {
+  final config = Config.load();
+  if (config.settings.clearCacheOnExit) {
+    await CacheService.clearDownloadCache(rootPath: config.cacheRootDir);
+  }
+}
+
+class Eh2pdfApp extends StatefulWidget {
   const Eh2pdfApp({super.key});
+
+  @override
+  State<Eh2pdfApp> createState() => _Eh2pdfAppState();
+}
+
+class _Eh2pdfAppState extends State<Eh2pdfApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Android 没有可靠的“退出”回调；detached 是进程仍有机会执行清理的
+    // 最后阶段。paused/inactive 不清理，避免切后台破坏暂停任务的断点。
+    if (state == AppLifecycleState.detached) unawaited(_clearCacheOnExit());
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -20,6 +20,7 @@ void main() {
       expect(s.dynamicColor, isFalse);
       expect(s.themeSeedColor, 0xFF667A16);
       expect(s.logLevel, 'info');
+      expect(s.clearCacheOnExit, isFalse);
     });
 
     test('新字段 JSON round-trip', () {
@@ -33,6 +34,7 @@ void main() {
         dynamicColor: true,
         themeSeedColor: 0xFF123456,
         logLevel: 'warning',
+        clearCacheOnExit: true,
       );
       final j = jsonDecode(jsonEncode(s.toJson())) as Map<String, dynamic>;
       expect((j['gallery'] as Map)['prefer_japanese_title'], isFalse);
@@ -42,6 +44,7 @@ void main() {
       expect((j['appearance'] as Map)['dynamic_color'], isTrue);
       expect((j['appearance'] as Map)['seed_color'], 0xFF123456);
       expect((j['log'] as Map)['level'], 'warning');
+      expect((j['maintenance'] as Map)['clear_cache_on_exit'], isTrue);
       final r = AppSettings.fromJson(j);
       expect(r.preferJapaneseTitle, isFalse);
       expect(r.tagDbAutoUpdateHours, 168);
@@ -52,6 +55,7 @@ void main() {
       expect(r.dynamicColor, isTrue);
       expect(r.themeSeedColor, 0xFF123456);
       expect(r.logLevel, 'warning');
+      expect(r.clearCacheOnExit, isTrue);
     });
 
     test('旧配置缺字段 → 新默认值(向后兼容)', () {

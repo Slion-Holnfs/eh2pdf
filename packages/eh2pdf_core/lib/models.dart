@@ -407,6 +407,7 @@ class AppSettings {
     this.dynamicColor = false,
     this.themeSeedColor = 0xFF667A16,
     this.logLevel = 'info',
+    this.clearCacheOnExit = false,
   });
 
   final String processing;
@@ -461,6 +462,9 @@ class AppSettings {
   /// 最低日志等级：debug / info / warning / error。
   final String logLevel;
 
+  /// 正常退出应用时清理数字 gid 下载缓存目录。
+  final bool clearCacheOnExit;
+
   /// 将用户配置的重试次数限制在可控范围内。
   int get retryAttempts => retry.clamp(1, 10);
 
@@ -509,6 +513,7 @@ class AppSettings {
           'seed_color': themeSeedColor,
         },
         'log': {'level': logLevel},
+        'maintenance': {'clear_cache_on_exit': clearCacheOnExit},
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -521,6 +526,8 @@ class AppSettings {
     final preview = json['preview'] as Map<String, dynamic>? ?? const {};
     final appearance = json['appearance'] as Map<String, dynamic>? ?? const {};
     final log = json['log'] as Map<String, dynamic>? ?? const {};
+    final maintenance =
+        json['maintenance'] as Map<String, dynamic>? ?? const {};
     final rawThemeMode = appearance['theme_mode'] as String? ?? 'system';
     final rawLogLevel = log['level'] as String? ?? 'info';
     final rawSeedColor = appearance['seed_color'];
@@ -571,6 +578,7 @@ class AppSettings {
           const {'debug', 'info', 'warning', 'error'}.contains(rawLogLevel)
               ? rawLogLevel
               : 'info',
+      clearCacheOnExit: maintenance['clear_cache_on_exit'] as bool? ?? false,
     );
   }
 }

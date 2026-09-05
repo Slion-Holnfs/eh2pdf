@@ -380,25 +380,13 @@ void main() {
     expect(officialCalls, 1, reason: 'org 成功则不再尝试 res');
   });
 
-  test('归档-自动(设置):原图失败 → 重采样成功(链式降级)', () async {
-    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+  test('归档-自动(设置):官方失败 → 直下成功(链式降级)', () async {
+    final d = _RouterAdapter(galleryOk);
     final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     var officialCalls = 0;
-    // 让第一次官方请求失败:adapter 之外用抛错标志——直接让 archiver.php 第一次 500
     final o2 = _RouterAdapter((req) {
-      if (req.path.contains('/dl.zip') && officialCalls == 1) {
-        return (status: -1, body: '', bytes: null);
-      }
       if (req.path.contains('/archiver.php')) officialCalls++;
-      if (req.path.contains('/archiver.php')) {
-        return (status: 302, body: '', bytes: null);
-      }
-      if (req.path.contains('/dl.zip')) {
-        return (status: 200, body: '', bytes: zip);
-      }
       return (status: -1, body: '', bytes: null);
-    }, headersFor: {
-      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
     });
     final dir = await Directory.systemTemp.createTemp('arch_auto2');
     addTearDown(() {
@@ -413,8 +401,57 @@ void main() {
         mode: DownloadMode.archive,
         source: 'auto',
         dltype: 'res');
-    expect(r.provenance, 'official(res)');
-    expect(officialCalls, 2, reason: 'org 失败后必须重试 res');
+    expect(r.provenance, 'direct');
+    expect(officialCalls, 1, reason: '只请求用户选择的官方归档规格');
+  });
+
+  test('归档-自动:恢复任务复用旧 AAH 链接并发送 Range，不重复 parse', () async {
+    const resumeId = 'task-42';
+    final split = zip.length ~/ 2;
+    final dir = await Directory.systemTemp.createTemp('arch_resume');
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final galleryDir = Directory('${dir.path}/1')..createSync(recursive: true);
+    File('${galleryDir.path}/.aah-$resumeId.part')
+        .writeAsBytesSync(zip.sublist(0, split));
+    File('${galleryDir.path}/.aah-$resumeId.json')
+        .writeAsStringSync(jsonEncode({
+      'gid': 1,
+      'token': 'aaaaaaaaaa',
+      'url': 'https://taopjgvkhp.hath.network/resume.zip',
+    }));
+    final a = _RouterAdapter(
+      (request) => request.path.contains('/resume.zip')
+          ? (status: 206, body: '', bytes: zip.sublist(split))
+          : (status: -1, body: '', bytes: null),
+      headersFor: {
+        'content-range': ['bytes $split-${zip.length - 1}/${zip.length}']
+      },
+    );
+    final r = await manager(
+      direct: _RouterAdapter((_) => (status: -1, body: '', bytes: null)),
+      aah: a,
+      official: _RouterAdapter((_) => (status: -1, body: '', bytes: null)),
+    ).download(
+      u: parsed,
+      meta: meta,
+      cacheRoot: dir.path,
+      mode: DownloadMode.archive,
+      source: 'auto',
+      dltype: 'org',
+      resumeId: resumeId,
+    );
+    expect(r.provenance, contains('断点续传'));
+    expect(a.calls.where((c) => c.path.endsWith('/api/v1/parse')), isEmpty);
+    final request = a.calls.singleWhere((c) => c.path.contains('/resume.zip'));
+    expect(request.headers['Range'], 'bytes=$split-');
+    expect(
+        File('${galleryDir.path}/.aah-$resumeId.part').existsSync(), isFalse);
+    expect(
+        File('${galleryDir.path}/.aah-$resumeId.json').existsSync(), isFalse);
   });
 
   test('归档-自动(设置):AAH 成功则不碰官方', () async {
@@ -455,18 +492,32 @@ void main() {
         );
     final (official, _) = officialProbe();
     final mgr = manager(direct: d, aah: a, official: official);
+    final dir = Directory.systemTemp.createTempSync('eh2pdf_mgr_');
+    addTearDown(() => dir.deleteSync(recursive: true));
     await expectLater(
       mgr.download(
         u: parsed,
         meta: meta,
-        cacheRoot: Directory.systemTemp.createTempSync('eh2pdf_mgr_').path,
+        cacheRoot: dir.path,
         mode: DownloadMode.auto,
         source: 'auto',
         dltype: 'org',
         cancelToken: token,
+        resumeId: 'lease-test',
       ),
       throwsA(isA<DownloadInterrupt>()),
     );
     expect(officialTouched, 0, reason: '中断不能降级到官方归档');
+    final resumed = await mgr.download(
+      u: parsed,
+      meta: meta,
+      cacheRoot: dir.path,
+      mode: DownloadMode.archive,
+      source: 'aah',
+      dltype: 'org',
+      resumeId: 'lease-test',
+    );
+    expect(resumed.provenance, contains('断点续传'),
+        reason: '暂停必须释放密钥租约，继续后仍能取得密钥并复用链接');
   });
 }

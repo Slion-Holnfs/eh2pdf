@@ -471,6 +471,49 @@ class EhClient {
     return GalleryMeta.fromGdata(entry, site);
   }
 
+  /// 批量取得列表条目的 gdata 元数据。搜索列表 HTML 只包含站点当前
+  /// 显示语言的标题，而 gdata 同时提供 title/title_jpn；每批最多 25 条。
+  Future<Map<int, GalleryMeta>> metadataBatch(
+      Iterable<GalleryEntry> entries, EhSite site) async {
+    final source = entries.toList(growable: false);
+    final out = <int, GalleryMeta>{};
+    for (var offset = 0; offset < source.length; offset += 25) {
+      final end = offset + 25 < source.length ? offset + 25 : source.length;
+      final batch = source.sublist(offset, end);
+      final resp = await retry(
+        () async {
+          await limiter.acquire();
+          return _dio.post(
+            session.apiUri(site).toString(),
+            data: {
+              'method': 'gdata',
+              'gidlist': [
+                for (final e in batch) [e.gid, e.token]
+              ],
+              'namespace': 1,
+            },
+            options: _opts(type: ResponseType.plain),
+          );
+        },
+        maxAttempts: retryAttempts.clamp(1, 10),
+        retryIf: isTransientError,
+      );
+      _absorbCookies(resp);
+      final body = _decodeJson(resp, 'gdata');
+      for (final raw in body['gmetadata'] as List? ?? const []) {
+        if (raw is! Map || raw['error'] != null) continue;
+        try {
+          final json = raw.cast<String, dynamic>();
+          final meta = GalleryMeta.fromGdata(json, site);
+          out[meta.gid] = meta;
+        } catch (_) {
+          // 单条损坏不影响本页其他搜索结果。
+        }
+      }
+    }
+    return out;
+  }
+
   /// 拉取画廊页 HTML。
   ///
   /// 画廊可能带内容警告插页(Offensive For Everyone),此时页面不含图片列表;

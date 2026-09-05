@@ -52,4 +52,13 @@ void main() {
     expect(previewPrimary(), isNot(previewBefore));
     expect(Config.load().settings.themeSeedColor, 0xFF667A16);
   });
+
+  testWidgets('HCT 预设的主色层铺满圆形，不再丢失上半部', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ThemePage()));
+    await tester.pumpAndSettle();
+    final color = themeSeedPresets.first;
+    final base = find.byKey(ValueKey('theme-swatch-base-${color.toARGB32()}'));
+    expect(base, findsOneWidget);
+    expect(tester.getSize(base), const Size(48, 48));
+  });
 }

@@ -9,6 +9,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../services/app_log.dart';
+import '../services/cache_service.dart';
+import '../state.dart';
 import '../workers/coordinator_host.dart';
 import 'about_page.dart';
 import 'adaptive.dart';
@@ -41,7 +43,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late int _maxConcurrency;
   late int _directConcurrency;
   late int _packConcurrency;
-  late bool _pdfCover;
+  late bool _clearCacheOnExit;
   late double _jpegQuality;
   late String _logLevel;
   late String _savedDraft;
@@ -69,7 +71,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _maxConcurrency = s.maxConcurrency;
     _directConcurrency = s.directConcurrency;
     _packConcurrency = s.packConcurrency;
-    _pdfCover = s.pdfCover;
+    _clearCacheOnExit = s.clearCacheOnExit;
     _jpegQuality = s.jpegQuality.toDouble();
     _logLevel = s.logLevel;
     _savedDraft = _draftSnapshot();
@@ -128,7 +130,7 @@ class _SettingsPageState extends State<SettingsPage> {
     'maxConcurrency': _maxConcurrency,
     'directConcurrency': _directConcurrency,
     'packConcurrency': _packConcurrency,
-    'pdfCover': _pdfCover,
+    'clearCacheOnExit': _clearCacheOnExit,
     'jpegQuality': _jpegQuality,
     'logLevel': _logLevel,
   });
@@ -161,7 +163,8 @@ class _SettingsPageState extends State<SettingsPage> {
               .map((e) => double.tryParse(e.trim()))
               .whereType<double>(),
         ),
-        pdfCover: _pdfCover,
+        // 旧字段仅为配置兼容；生成封面页已统一由首页任务配置控制。
+        pdfCover: s.pdfCover,
         jpegQuality: _jpegQuality.round(),
         cjkFont: _cjkFont.text.trim().isEmpty ? null : _cjkFont.text.trim(),
         userAgent: _userAgent.text.trim().isEmpty
@@ -180,6 +183,7 @@ class _SettingsPageState extends State<SettingsPage> {
         dynamicColor: s.dynamicColor,
         themeSeedColor: s.themeSeedColor,
         logLevel: _logLevel,
+        clearCacheOnExit: _clearCacheOnExit,
       );
       await Config(
         accounts: cfg.accounts,
@@ -385,6 +389,21 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.cleaning_services_outlined),
+                title: const Text('清除下载缓存'),
+                subtitle: const Text('保留任务记录与已导出的 PDF/CBZ'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _clearCache,
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('退出时清除缓存'),
+                subtitle: const Text('正常退出应用时自动清理下载缓存'),
+                value: _clearCacheOnExit,
+                onChanged: (value) => setState(() => _clearCacheOnExit = value),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
                 title: Text('全局任务并发: $_maxConcurrency'),
                 subtitle: Slider(
                   min: 1,
@@ -467,7 +486,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '自动按 AAH → 官方原图 → 官方重采样回退；官方归档可能消耗 GP。',
+                      '自动按 AAH → 所选官方归档 → 直下回退；官方归档可能消耗 GP。',
                       style: TextStyle(
                         fontSize: 12,
                         color: Theme.of(context).colorScheme.outline,
@@ -477,13 +496,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               _section('PDF'),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('生成封面页'),
-                subtitle: const Text('包含标题、链接和标签'),
-                value: _pdfCover,
-                onChanged: (v) => setState(() => _pdfCover = v),
-              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text('JPEG 质量: ${_jpegQuality.round()}'),
@@ -599,6 +611,56 @@ class _SettingsPageState extends State<SettingsPage> {
       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
     ),
   );
+
+  Future<void> _clearCache() async {
+    final hasActive = AppState.instance.tasks.any(
+      (task) =>
+          task.state == TaskState.queued ||
+          task.state == TaskState.running ||
+          task.state == TaskState.paused ||
+          task.state == TaskState.awaitingConfirm,
+    );
+    if (hasActive) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请先完成或取消所有活动任务')));
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清除下载缓存？'),
+        content: const Text('已导出的 PDF/CBZ 和任务记录不会删除。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('清除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final result = await CacheService.clearDownloadCache(
+        rootPath: Config.load().cacheRootDir,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '已清除 ${result.directories} 个缓存目录（${humanReadableSize(result.bytes)}）',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('清除缓存失败：$error')));
+    }
+  }
 
   /// 手动更新 EhTagTranslation(镜像 JHenTai tagTranslationService
   /// fetchDataFromGithub:下载 release 资产 → 解析 → 本地缓存,展示版本)。

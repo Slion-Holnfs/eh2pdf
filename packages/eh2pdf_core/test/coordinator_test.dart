@@ -7,6 +7,32 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
+  test('搜索结果标题使用 gdata 日语原题，缺失时保留列表标题', () {
+    const entries = [
+      GalleryEntry(
+        gid: 1,
+        token: 'aaaaaaaaaa',
+        site: EhSite.ehentai,
+        title: 'Translated title',
+      ),
+      GalleryEntry(
+        gid: 2,
+        token: 'bbbbbbbbbb',
+        site: EhSite.ehentai,
+        title: 'Fallback title',
+      ),
+    ];
+    const meta = GalleryMeta(
+      gid: 1,
+      token: 'aaaaaaaaaa',
+      site: EhSite.ehentai,
+      title: 'Romanized title',
+      titleJpn: '日本語タイトル',
+    );
+    final result = applyJapaneseSearchTitles(entries, {1: meta});
+    expect(result.map((e) => e.title), ['日本語タイトル', 'Fallback title']);
+  });
+
   group('ConvertTask JSON', () {
     test('round-trip 保留选项/状态/进度', () {
       final t = ConvertTask(

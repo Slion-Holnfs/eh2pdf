@@ -24,6 +24,9 @@ class PlatformServices {
   /// 前台服务通知「取消全部任务」按钮回调(由 AppState 注入)。
   static Future<void> Function()? onCancelAll;
 
+  /// 正常退出前的维护任务（例如按设置清理下载缓存）。
+  static Future<void> Function()? beforeShutdown;
+
   static const String _channelId = 'eh2pdf_task';
   static const String _channelName = '转换任务通知';
 
@@ -177,6 +180,9 @@ class PlatformServices {
   }
 
   static Future<void> shutdown() async {
+    try {
+      await beforeShutdown?.call();
+    } catch (_) {}
     try {
       await windowManager.destroy();
     } catch (_) {

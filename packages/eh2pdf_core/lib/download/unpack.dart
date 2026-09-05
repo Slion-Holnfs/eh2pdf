@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as ar;
@@ -58,71 +59,104 @@ class Unpacker {
     String cacheRoot, {
     int? expectCount,
   }) async {
-    final archive = ar.ZipDecoder().decodeBytes(zipBytes);
-    final entries = <({int index, int? page, ar.ArchiveFile file})>[];
-    var total = 0;
-    for (final f in archive.files) {
-      if (!f.isFile) continue;
-      total += f.size;
-      if (total > maxTotalBytes) {
-        throw StateError('归档解压后超出安全上限(${maxTotalBytes >> 30}GB)');
-      }
-      // ComicInfo.xml、目录文件等不是页面，不能计入页数或落盘成伪图片。
-      final name = f.name.toLowerCase();
-      if (!(name.endsWith('.jpg') ||
-          name.endsWith('.jpeg') ||
-          name.endsWith('.png') ||
-          name.endsWith('.gif') ||
-          name.endsWith('.webp') ||
-          name.endsWith('.avif') ||
-          name.endsWith('.bmp') ||
-          name.endsWith('.tif') ||
-          name.endsWith('.tiff'))) {
-        continue;
-      }
-      final content = f.content;
-      if (!isImageMagic(content)) continue;
-      entries.add((
-        index: entries.length,
-        page: parsePageNumber(
-          f.name,
-          galleryId: gid,
-          expectCount: expectCount,
-        ),
-        file: f,
-      ));
-    }
-    if (entries.isEmpty) throw StateError('归档内没有文件');
-    if (expectCount != null && entries.length != expectCount) {
-      stderr.writeln('[警告] 归档内文件数(${entries.length})与图廊页数($expectCount)不一致');
-    }
-
-    entries.sort((a, b) {
-      final an = a.page, bn = b.page;
-      if (an != null && bn != null) {
-        final byPage = an.compareTo(bn);
-        return byPage != 0 ? byPage : a.index.compareTo(b.index);
-      }
-      if (an == null && bn == null) return a.file.name.compareTo(b.file.name);
-      return an == null ? 1 : -1;
-    });
-
-    final dir = Directory(p.join(cacheRoot, '$gid'));
-    await dir.create(recursive: true);
-    final out = <String>[];
-    var actualTotal = 0;
-    for (var n = 1; n <= entries.length; n++) {
-      final bytes = entries[n - 1].file.content;
-      // 中央目录声明的尺寸不可信(zip 炸弹可虚报),按实际解压字节二次校验
-      actualTotal += bytes.length;
-      if (actualTotal > maxTotalBytes) {
-        throw StateError('归档实际解压内容超出安全上限(${maxTotalBytes >> 30}GB)');
-      }
-      final ext = detectImageExt(bytes);
-      final dest = p.join(dir.path, '${n.toString().padLeft(3, '0')}.$ext');
-      await File(dest).writeAsBytes(bytes, flush: true);
-      out.add(dest);
-    }
-    return out;
+    // ZIP 解码是明显的 CPU 峰值；TransferableTypedData 避免大归档跨
+    // isolate 再复制一份，并防止解包阻塞任务协调/界面事件。
+    final transfer = TransferableTypedData.fromList([zipBytes]);
+    return Isolate.run(() => _unpackArchive(
+          transfer.materialize().asUint8List(),
+          gid,
+          cacheRoot,
+          expectCount,
+          maxTotalBytes,
+        ));
   }
+}
+
+Future<List<String>> _unpackArchive(
+  Uint8List zipBytes,
+  int gid,
+  String cacheRoot,
+  int? expectCount,
+  int maxTotalBytes,
+) async {
+  final archive = ar.ZipDecoder().decodeBytes(zipBytes);
+  final entries = <({int index, int? page, ar.ArchiveFile file})>[];
+  var total = 0;
+  for (final f in archive.files) {
+    if (!f.isFile) continue;
+    total += f.size;
+    if (total > maxTotalBytes) {
+      throw StateError('归档解压后超出安全上限(${maxTotalBytes >> 30}GB)');
+    }
+    // ComicInfo.xml、目录文件等不是页面，不能计入页数或落盘成伪图片。
+    final name = f.name.toLowerCase();
+    if (!(name.endsWith('.jpg') ||
+        name.endsWith('.jpeg') ||
+        name.endsWith('.png') ||
+        name.endsWith('.gif') ||
+        name.endsWith('.webp') ||
+        name.endsWith('.avif') ||
+        name.endsWith('.bmp') ||
+        name.endsWith('.tif') ||
+        name.endsWith('.tiff'))) {
+      continue;
+    }
+    final content = f.content;
+    if (!isImageMagic(content)) continue;
+    entries.add((
+      index: entries.length,
+      page: parsePageNumber(
+        f.name,
+        galleryId: gid,
+        expectCount: expectCount,
+      ),
+      file: f,
+    ));
+  }
+  if (entries.isEmpty) throw StateError('归档内没有文件');
+  if (expectCount != null && entries.length != expectCount) {
+    stderr.writeln('[警告] 归档内文件数(${entries.length})与图廊页数($expectCount)不一致');
+  }
+
+  entries.sort((a, b) {
+    final an = a.page, bn = b.page;
+    if (an != null && bn != null) {
+      final byPage = an.compareTo(bn);
+      return byPage != 0 ? byPage : a.index.compareTo(b.index);
+    }
+    if (an == null && bn == null) return a.file.name.compareTo(b.file.name);
+    return an == null ? 1 : -1;
+  });
+
+  final dir = Directory(p.join(cacheRoot, '$gid'));
+  await dir.create(recursive: true);
+  final out = <String>[];
+  final writes = <({String path, List<int> bytes})>[];
+  var actualTotal = 0;
+  for (var n = 1; n <= entries.length; n++) {
+    final bytes = entries[n - 1].file.content;
+    // 中央目录声明的尺寸不可信(zip 炸弹可虚报),按实际解压字节二次校验
+    actualTotal += bytes.length;
+    if (actualTotal > maxTotalBytes) {
+      throw StateError('归档实际解压内容超出安全上限(${maxTotalBytes >> 30}GB)');
+    }
+    final ext = detectImageExt(bytes);
+    final dest = p.join(dir.path, '${n.toString().padLeft(3, '0')}.$ext');
+    out.add(dest);
+    writes.add((path: dest, bytes: bytes));
+  }
+  // 移动端外部存储逐页 flush 会触发数十/数百次昂贵 fsync。普通文件
+  // close 已足够保证后续 PDF 读取可见；用少量并行 worker 提升吞吐，
+  // 又避免一次性打开全部页面造成句柄/内存峰值。
+  var next = 0;
+  final workerCount = writes.length.clamp(1, 4);
+  await Future.wait(List.generate(workerCount, (_) async {
+    while (true) {
+      final index = next++;
+      if (index >= writes.length) return;
+      final write = writes[index];
+      await File(write.path).writeAsBytes(write.bytes, flush: false);
+    }
+  }));
+  return out;
 }

@@ -11,6 +11,7 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
 import '../state.dart';
+import '../services/search_history.dart';
 import 'cover_image.dart';
 
 List<GalleryEntry> appendUniqueGalleryEntries(
@@ -49,6 +50,8 @@ class _BrowseSheetState extends State<BrowseSheet> {
   List<TagAutocomplete> _suggestions = const [];
   Timer? _debounce;
   final FocusNode _searchFocus = FocusNode();
+  final SearchHistoryStore _historyStore = SearchHistoryStore();
+  List<String> _searchHistory = const [];
 
   List<Account> get _accounts =>
       Config.load().accounts.where((a) => a.enabled).toList();
@@ -61,6 +64,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
     _account = _accounts.isEmpty ? null : _accounts.first.name;
     _fetch(reset: true);
     _loadTagDb();
+    _loadSearchHistory();
   }
 
   @override
@@ -141,6 +145,33 @@ class _BrowseSheetState extends State<BrowseSheet> {
     } catch (_) {
       // 无网络时仅无汉化/联想,列表仍可用
     }
+  }
+
+  Future<void> _loadSearchHistory() async {
+    final history = await _historyStore.load();
+    if (mounted) setState(() => _searchHistory = history);
+  }
+
+  Future<void> _search() async {
+    final term = _termController.text.trim();
+    if (term.isNotEmpty) {
+      final history = await _historyStore.add(term);
+      if (mounted) setState(() => _searchHistory = history);
+    }
+    _fetch(reset: true);
+  }
+
+  Future<void> _clearSearchHistory() async {
+    await _historyStore.clear();
+    if (mounted) setState(() => _searchHistory = const []);
+  }
+
+  void _useHistory(String term) {
+    _termController
+      ..text = term
+      ..selection = TextSelection.collapsed(offset: term.length);
+    _suggestions = const [];
+    _search();
   }
 
   void _fetch({bool reset = false}) {
@@ -389,15 +420,11 @@ class _BrowseSheetState extends State<BrowseSheet> {
                       suffixIcon: IconButton(
                         tooltip: '搜索',
                         icon: const Icon(Icons.search_rounded),
-                        onPressed: () {
-                          _fetch(reset: true);
-                        },
+                        onPressed: _search,
                       ),
                     ),
                     onChanged: _onSearchChanged,
-                    onSubmitted: (_) {
-                      _fetch(reset: true);
-                    },
+                    onSubmitted: (_) => _search(),
                   );
                   if (_kind != 'search') {
                     return Align(alignment: Alignment.centerLeft, child: mode);
@@ -458,6 +485,47 @@ class _BrowseSheetState extends State<BrowseSheet> {
                       );
                     },
                   ),
+                ),
+              ),
+            if (_kind == 'search' &&
+                _suggestions.isEmpty &&
+                _termController.text.trim().isEmpty &&
+                _searchHistory.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          '最近搜索',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                        const Spacer(),
+                        TextButton.icon(
+                          onPressed: _clearSearchHistory,
+                          icon: const Icon(
+                            Icons.delete_sweep_outlined,
+                            size: 18,
+                          ),
+                          label: const Text('清空'),
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final term in _searchHistory)
+                          ActionChip(
+                            avatar: const Icon(Icons.history_rounded, size: 16),
+                            label: Text(term),
+                            onPressed: () => _useHistory(term),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             if (_accounts.isEmpty)

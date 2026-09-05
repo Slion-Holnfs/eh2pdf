@@ -1,22 +1,19 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
+import 'package:dynamic_color/dynamic_color.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
+import 'package:material_color_utilities/hct/hct.dart';
 
 import '../services/app_appearance.dart';
 import 'app_theme.dart';
 
-const themeSeedPresets = <Color>[
-  Color(0xFF667A16),
-  Color(0xFF386A20),
-  Color(0xFF006A60),
-  Color(0xFF00658A),
-  Color(0xFF405F91),
-  Color(0xFF65558F),
-  Color(0xFF8C4A60),
-  Color(0xFF9C4238),
-  Color(0xFF8A5100),
-  Color(0xFF5E5E5E),
+final themeSeedPresets = <Color>[
+  AppTheme.defaultSeedColor,
+  for (var hue = 0; hue < 360; hue += 20)
+    Color(Hct.from(hue.toDouble(), 40, 40).toInt()),
+  Color(Hct.from(0, 0, 40).toInt()),
 ];
 
 int? parseThemeHexColor(String input) {
@@ -158,115 +155,129 @@ class _ThemePageState extends State<ThemePage> {
 
   @override
   Widget build(BuildContext context) {
-    final platformDark =
-        MediaQuery.platformBrightnessOf(context) == Brightness.dark;
-    final previewDark =
-        _themeMode == 'dark' || (_themeMode == 'system' && platformDark);
-    final seed = Color(_seedColor);
-    final previewTheme = previewDark
-        ? AppTheme.dark(seedColor: seed)
-        : AppTheme.light(seedColor: seed);
+    return DynamicColorBuilder(
+      builder: (lightDynamic, darkDynamic) {
+        final platformDark =
+            MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+        final previewDark =
+            _themeMode == 'dark' || (_themeMode == 'system' && platformDark);
+        final seed = Color(_seedColor);
+        final dynamicScheme = _dynamicColor
+            ? (previewDark ? darkDynamic : lightDynamic)
+            : null;
+        final previewTheme = previewDark
+            ? AppTheme.dark(colorScheme: dynamicScheme, seedColor: seed)
+            : AppTheme.light(colorScheme: dynamicScheme, seedColor: seed);
 
-    return PopScope<Object?>(
-      canPop: _allowPop || !_hasUnsavedChanges,
-      onPopInvokedWithResult: _onPopInvoked,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('主题'),
-          actions: [
-            IconButton(
-              tooltip: '保存',
-              onPressed: _save,
-              icon: const Icon(Icons.save_outlined),
-            ),
-          ],
-        ),
-        body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 36),
-              children: [
-                Theme(data: previewTheme, child: const _ThemePreview()),
-                const SizedBox(height: 24),
-                Text('显示模式', style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 10),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(
-                      value: 'system',
-                      icon: Icon(Icons.brightness_auto_outlined),
-                      label: Text('跟随系统'),
-                    ),
-                    ButtonSegment(
-                      value: 'light',
-                      icon: Icon(Icons.light_mode_outlined),
-                      label: Text('日间'),
-                    ),
-                    ButtonSegment(
-                      value: 'dark',
-                      icon: Icon(Icons.dark_mode_outlined),
-                      label: Text('夜间'),
-                    ),
-                  ],
-                  selected: {_themeMode},
-                  showSelectedIcon: false,
-                  onSelectionChanged: (value) =>
-                      setState(() => _themeMode = value.first),
-                ),
-                const SizedBox(height: 24),
-                Text('主题颜色', style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(
-                  _dynamicColor
-                      ? '当前使用系统动态色'
-                      : '当前颜色 ${formatThemeHexColor(_seedColor)}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    for (final color in themeSeedPresets)
-                      _ThemeColorChoice(
-                        color: color,
-                        selected:
-                            !_dynamicColor && color.toARGB32() == _seedColor,
-                        dark: previewDark,
-                        onTap: () => setState(() {
-                          _seedColor = color.toARGB32();
-                          _dynamicColor = false;
-                        }),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: _chooseCustomColor,
-                  icon: const Icon(Icons.colorize_rounded),
-                  label: const Text('自定义颜色'),
-                ),
-                const SizedBox(height: 12),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: const Icon(Icons.wallpaper_rounded),
-                  title: const Text('莫奈动态取色'),
-                  subtitle: const Text('使用壁纸或系统强调色；不支持时自动回退'),
-                  value: _dynamicColor,
-                  onChanged: (value) => setState(() => _dynamicColor = value),
-                ),
-                const SizedBox(height: 20),
-                FilledButton.icon(
+        return PopScope<Object?>(
+          canPop: _allowPop || !_hasUnsavedChanges,
+          onPopInvokedWithResult: _onPopInvoked,
+          child: Scaffold(
+            appBar: AppBar(
+              title: const Text('主题'),
+              actions: [
+                IconButton(
+                  tooltip: '保存',
                   onPressed: _save,
-                  icon: const Icon(Icons.check_rounded),
-                  label: const Text('保存主题'),
+                  icon: const Icon(Icons.save_outlined),
                 ),
               ],
             ),
+            body: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 36),
+                  children: [
+                    Theme(data: previewTheme, child: const _ThemePreview()),
+                    const SizedBox(height: 24),
+                    Text(
+                      '显示模式',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 10),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 'system',
+                          icon: Icon(Icons.brightness_auto_outlined),
+                          label: Text('跟随系统'),
+                        ),
+                        ButtonSegment(
+                          value: 'light',
+                          icon: Icon(Icons.light_mode_outlined),
+                          label: Text('日间'),
+                        ),
+                        ButtonSegment(
+                          value: 'dark',
+                          icon: Icon(Icons.dark_mode_outlined),
+                          label: Text('夜间'),
+                        ),
+                      ],
+                      selected: {_themeMode},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (value) =>
+                          setState(() => _themeMode = value.first),
+                    ),
+                    const SizedBox(height: 24),
+                    Text(
+                      '主题颜色',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _dynamicColor
+                          ? '当前使用系统动态色'
+                          : '当前颜色 ${formatThemeHexColor(_seedColor)}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (final color in themeSeedPresets)
+                          _ThemeColorChoice(
+                            color: color,
+                            selected:
+                                !_dynamicColor &&
+                                color.toARGB32() == _seedColor,
+                            onTap: () => setState(() {
+                              _seedColor = color.toARGB32();
+                              _dynamicColor = false;
+                            }),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _chooseCustomColor,
+                      icon: const Icon(Icons.colorize_rounded),
+                      label: const Text('自定义颜色'),
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(Icons.wallpaper_rounded),
+                      title: const Text('莫奈动态取色'),
+                      subtitle: const Text('使用壁纸或系统强调色；不支持时自动回退'),
+                      value: _dynamicColor,
+                      onChanged: (value) =>
+                          setState(() => _dynamicColor = value),
+                    ),
+                    const SizedBox(height: 20),
+                    FilledButton.icon(
+                      onPressed: _save,
+                      icon: const Icon(Icons.check_rounded),
+                      label: const Text('保存主题'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -332,70 +343,84 @@ class _ThemeColorChoice extends StatelessWidget {
   const _ThemeColorChoice({
     required this.color,
     required this.selected,
-    required this.dark,
     required this.onTap,
   });
 
   final Color color;
   final bool selected;
-  final bool dark;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: color,
-      brightness: dark ? Brightness.dark : Brightness.light,
+    final chrome = Theme.of(context).colorScheme;
+    final source = Hct.fromInt(color.toARGB32());
+    final accent1 = Color(
+      Hct.from(source.hue, math.max(48, source.chroma), 80).toInt(),
     );
+    final accent2 = Color(Hct.from(source.hue, 16, 90).toInt());
+    final accent3 = Color(Hct.from(source.hue + 60, 24, 60).toInt());
     return Semantics(
       selected: selected,
       button: true,
       label: formatThemeHexColor(color.toARGB32()),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(16),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          width: 70,
-          height: 70,
+          width: 72,
+          height: 72,
           decoration: BoxDecoration(
-            color: scheme.surfaceContainer,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: selected ? scheme.primary : scheme.outlineVariant,
-              width: selected ? 3 : 1,
-            ),
+            color: chrome.surfaceContainer,
+            borderRadius: BorderRadius.circular(16),
           ),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer,
-                  shape: BoxShape.circle,
+          child: Center(
+            child: ClipOval(
+              child: SizedBox(
+                width: 48,
+                height: 48,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    ColoredBox(color: accent1),
+                    Positioned(
+                      left: 0,
+                      bottom: 0,
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: ColoredBox(color: accent2),
+                      ),
+                    ),
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: ColoredBox(color: accent3),
+                      ),
+                    ),
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      width: selected ? 28 : 0,
+                      height: selected ? 28 : 0,
+                      decoration: BoxDecoration(
+                        color: chrome.primaryContainer,
+                        shape: BoxShape.circle,
+                      ),
+                      child: selected
+                          ? Icon(
+                              Icons.check_rounded,
+                              size: 16,
+                              color: chrome.onPrimaryContainer,
+                            )
+                          : null,
+                    ),
+                  ],
                 ),
               ),
-              Positioned(
-                left: 14,
-                bottom: 14,
-                child: CircleAvatar(
-                  radius: 11,
-                  backgroundColor: scheme.secondary,
-                ),
-              ),
-              Positioned(
-                right: 14,
-                bottom: 14,
-                child: CircleAvatar(
-                  radius: 11,
-                  backgroundColor: scheme.tertiary,
-                ),
-              ),
-              if (selected)
-                Icon(Icons.check_rounded, color: scheme.onPrimaryContainer),
-            ],
+            ),
           ),
         ),
       ),

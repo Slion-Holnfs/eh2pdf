@@ -65,6 +65,8 @@ dependencies:
   webview_cookie_manager: ^2.0.6
   # Material 3 系统动态色：Android 12+ 使用壁纸色板，桌面使用系统强调色。
   dynamic_color: ^1.9.0
+  # Seal 风格预设按钮所需的 HCT 色阶生成。
+  material_color_utilities: ^0.13.0
 
 dev_dependencies:
   flutter_test:

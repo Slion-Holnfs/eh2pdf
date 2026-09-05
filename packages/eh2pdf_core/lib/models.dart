@@ -341,6 +341,15 @@ class GalleryEntry {
       );
 }
 
+/// 站点列表的一页结果。E-Hentai 当前使用 `next=<gid>` 游标翻页，
+/// [nextCursor] 为空表示没有下一页；[entries] 始终只包含当前响应页。
+class GalleryBrowsePage {
+  const GalleryBrowsePage({required this.entries, this.nextCursor});
+
+  final List<GalleryEntry> entries;
+  final String? nextCursor;
+}
+
 /// Archive at Home 第三方归档密钥(M1 起使用)。
 class AahKey {
   const AahKey({

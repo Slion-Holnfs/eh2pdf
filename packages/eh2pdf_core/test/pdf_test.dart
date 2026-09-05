@@ -33,6 +33,62 @@ void main() {
     expect(imageDimensions(_jpeg(100, 200, 10)), (100, 200));
   });
 
+  test('超大图片页面限制在查看器兼容尺寸并保持比例', () {
+    final format = imagePageFormatForDimensions(24000, 12000);
+    expect(format.width, maxPdfPagePoints);
+    expect(format.height, maxPdfPagePoints / 2);
+    expect(format.width / format.height, closeTo(2, 0.0001));
+  });
+
+  test('超大或大体积图片需要兼容性重编码', () {
+    expect(
+      shouldNormalizePdfImage(byteLength: 1024, width: 2000, height: 3000),
+      isFalse,
+    );
+    expect(
+      shouldNormalizePdfImage(
+        byteLength: maxPdfEmbeddedImageBytes + 1,
+        width: 2000,
+        height: 3000,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldNormalizePdfImage(byteLength: 1024, width: 8000, height: 5000),
+      isTrue,
+    );
+    expect(
+      shouldNormalizePdfImage(byteLength: 1024, width: 12000, height: 1000),
+      isTrue,
+    );
+  });
+
+  test('大体积 JPEG 经兼容性重编码后仍生成正常图片页', () async {
+    final dir = await Directory.systemTemp.createTemp('eh2pdf_large_jpeg');
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final path = '${dir.path}/001.jpg';
+    final padded = BytesBuilder(copy: false)
+      ..add(_jpeg(100, 150, 120))
+      // JPEG 允许 EOI 后有尾随数据；借此低内存覆盖“大体积需重编码”路径。
+      ..add(Uint8List(maxPdfEmbeddedImageBytes + 1));
+    File(path).writeAsBytesSync(padded.takeBytes());
+    final out = '${dir.path}/out.pdf';
+
+    await PdfBuilder.build(imagePaths: [path], outPath: out);
+
+    final output = await File(out).readAsBytes();
+    expect(output, isNotEmpty);
+    expect(output.length, lessThan(maxPdfEmbeddedImageBytes));
+    expect(latin1.decode(output, allowInvalid: true), contains('/DCTDecode'));
+    final boxes = _mediaBoxes(out);
+    expect(boxes.single.$1, closeTo(75, 0.5));
+    expect(boxes.single.$2, closeTo(112.5, 0.5));
+  });
+
   test('混合方向 PDF:横向页宽>高,竖向页高>宽(需求 5 核心断言)', () async {
     final dir = await Directory.systemTemp.createTemp('eh2pdf_test');
     final landscape = '${dir.path}/001.jpg';

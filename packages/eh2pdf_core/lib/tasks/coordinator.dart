@@ -621,39 +621,48 @@ class Coordinator {
   // ---------------------------------------------------------------- 浏览
 
   /// 收藏夹解析:用账号 cookie 拉取收藏夹页并解析图廊条目列表。
-  Future<List<GalleryEntry>> browseFavorites({
+  Future<GalleryBrowsePage> browseFavorites({
     EhSite? site,
-    int page = 0,
+    String? cursor,
     String? accountName,
   }) async {
     final account = config.findAccount(accountName);
     final s = site ??
         (account?.exhentaiOk == true ? EhSite.exhentai : EhSite.ehentai);
     final client = _clientFor(account);
-    final html = await client.favoritesPageHtml(site: s, page: page);
-    return client.parseGalleryEntries(html, s);
+    final html = await client.favoritesPageHtml(site: s, cursor: cursor);
+    return GalleryBrowsePage(
+      entries: client.parseGalleryEntries(html, s),
+      nextCursor: client.parseNextGalleryCursor(html),
+    );
   }
 
   /// 搜索结果解析:图廊列表页解析,供勾选入队。
-  Future<List<GalleryEntry>> browseSearch(
+  Future<GalleryBrowsePage> browseSearch(
     String term, {
     EhSite? site,
-    int page = 0,
+    String? cursor,
     String? accountName,
   }) async {
     final account = config.findAccount(accountName);
     final s = site ??
         (account?.exhentaiOk == true ? EhSite.exhentai : EhSite.ehentai);
     final client = _clientFor(account);
-    final html = await client.searchPageHtml(term, site: s, page: page);
+    final html = await client.searchPageHtml(term, site: s, cursor: cursor);
     final entries = client.parseGalleryEntries(html, s);
-    if (entries.isEmpty) return entries;
+    final nextCursor = client.parseNextGalleryCursor(html);
+    if (entries.isEmpty) {
+      return GalleryBrowsePage(entries: entries, nextCursor: nextCursor);
+    }
     try {
       final metadata = await client.metadataBatch(entries, s);
-      return applyJapaneseSearchTitles(entries, metadata);
+      return GalleryBrowsePage(
+        entries: applyJapaneseSearchTitles(entries, metadata),
+        nextCursor: nextCursor,
+      );
     } catch (_) {
       // gdata 暂时失败时仍返回 HTML 搜索结果，避免整个导入页不可用。
-      return entries;
+      return GalleryBrowsePage(entries: entries, nextCursor: nextCursor);
     }
   }
 
@@ -1496,6 +1505,7 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
         try {
           final kind = msg['kind'] as String? ?? 'favorites';
           final page = (msg['page'] as num?)?.toInt() ?? 0;
+          final cursor = msg['cursor'] as String?;
           final accountName = msg['account_name'] as String?;
           final siteName = msg['site'] as String?;
           final site = siteName == null
@@ -1503,15 +1513,16 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
               : EhSite.values.firstWhere((s) => s.name == siteName);
           final entries = kind == 'search'
               ? await coord.browseSearch(msg['term'] as String? ?? '',
-                  site: site, page: page, accountName: accountName)
+                  site: site, cursor: cursor, accountName: accountName)
               : await coord.browseFavorites(
-                  site: site, page: page, accountName: accountName);
+                  site: site, cursor: cursor, accountName: accountName);
           replyTo.send({
             'type': 'browse_result',
             'kind': kind,
             'term': msg['term'] as String? ?? '',
             'page': page,
-            'entries': [for (final e in entries) e.toJson()],
+            'entries': [for (final e in entries.entries) e.toJson()],
+            'next_cursor': entries.nextCursor,
           });
         } catch (e) {
           replyTo.send({

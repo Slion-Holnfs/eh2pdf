@@ -37,8 +37,8 @@ EH To PDF 的核心目标是：在 Android、Linux 和 Windows 上，以可恢�
 
 ### 已验证基线
 
-- Core：195 项测试通过。
-- Flutter App：25 项测试通过。
+- Core：201 项测试通过。
+- Flutter App：26 项测试通过。
 - `flutter analyze`：无问题。
 - Android 签名 APK 与 Linux AppImage：`1.7.5+13` 已完成构建验证。
 

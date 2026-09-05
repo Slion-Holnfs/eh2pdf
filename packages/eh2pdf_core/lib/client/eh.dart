@@ -581,14 +581,14 @@ class EhClient {
   Future<String> imagePageHtml(String pagePath) =>
       _get(session.imagePageUri(pagePath).toString());
 
-  /// 收藏夹第 n 页 HTML(0 起)。
-  Future<String> favoritesPageHtml({required EhSite site, int page = 0}) =>
-      _get(session.favoritesPageUri(site, page: page).toString());
+  /// 收藏夹列表 HTML。后续页传上一页解析出的 [cursor]。
+  Future<String> favoritesPageHtml({required EhSite site, String? cursor}) =>
+      _get(session.favoritesPageUri(site, cursor: cursor).toString());
 
-  /// 搜索结果第 n 页 HTML(0 起)。
+  /// 搜索结果 HTML。后续页传上一页解析出的 [cursor]。
   Future<String> searchPageHtml(String term,
-          {required EhSite site, int page = 0}) =>
-      _get(session.searchPageUri(site, term, page: page).toString());
+          {required EhSite site, String? cursor}) =>
+      _get(session.searchPageUri(site, term, cursor: cursor).toString());
 
   /// 解析图页 HTML(移植自 JHenTai EHSpiderParser.imagePage2GalleryImage):
   /// 显示图 + 原图链接 + 图片哈希 + 重载 key + 509 配额检测。
@@ -751,6 +751,18 @@ class EhClient {
       ));
     }
     return out;
+  }
+
+  /// 从当前列表页读取站点给出的下一页游标。上下两组分页按钮会重复
+  /// `#unext/#dnext`，优先取上方按钮；只接受数字 gid，避免把任意 URL
+  /// 重新送入带登录 Cookie 的请求栈。
+  String? parseNextGalleryCursor(String html) {
+    final doc = html_parser.parse(html);
+    final anchor = doc.querySelector('#unext') ?? doc.querySelector('#dnext');
+    final href = anchor?.attributes['href'];
+    if (href == null || href.isEmpty) return null;
+    final next = Uri.tryParse(href)?.queryParameters['next'];
+    return next != null && RegExp(r'^\d+$').hasMatch(next) ? next : null;
   }
 
   /// 「我的标签」(My Tags)配置:拉取 mytags.php 并解析

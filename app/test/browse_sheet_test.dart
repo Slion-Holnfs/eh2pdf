@@ -17,4 +17,35 @@ void main() {
     );
     expect(merged.map((e) => e.gid), [1, 2, 3]);
   });
+
+  test('无限滚动在接近底部且空闲时请求下一页', () {
+    expect(
+      shouldRequestNextBrowsePage(
+        extentAfter: 120,
+        hasMore: true,
+        loading: false,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldRequestNextBrowsePage(
+        extentAfter: 500,
+        hasMore: true,
+        loading: false,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRequestNextBrowsePage(extentAfter: 0, hasMore: true, loading: true),
+      isFalse,
+    );
+    expect(
+      shouldRequestNextBrowsePage(
+        extentAfter: 0,
+        hasMore: false,
+        loading: false,
+      ),
+      isFalse,
+    );
+  });
 }

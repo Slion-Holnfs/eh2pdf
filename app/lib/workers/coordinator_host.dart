@@ -91,6 +91,7 @@ class CoordinatorHost {
     required String kind,
     String? term,
     int page = 0,
+    String? cursor,
     String? site,
     String? accountName,
   }) {
@@ -99,6 +100,7 @@ class CoordinatorHost {
       'kind': kind,
       'term': ?term,
       'page': page,
+      'cursor': ?cursor,
       'site': ?site,
       'account_name': ?accountName,
     });

@@ -26,6 +26,15 @@ String _formatDate(int? epochSeconds) {
   return '${dt.year}-${two(dt.month)}-${two(dt.day)}';
 }
 
+/// 以 A4 短边为排版基准，随首图页面尺寸等比缩放封面字号与间距。
+/// 下限避免极小/异常图片不可读，上限避免病态尺寸生成过大的字体对象。
+double coverTypographyScale(PdfPageFormat pageFormat) {
+  final shortEdge = pageFormat.width < pageFormat.height
+      ? pageFormat.width
+      : pageFormat.height;
+  return (shortEdge / PdfPageFormat.a4.width).clamp(0.65, 12.0).toDouble();
+}
+
 /// 净化文本:剔除 Helvetica(WinAnsi)与常见 CJK 字体都不覆盖的字符
 /// (emoji、生僻文字等),替换为 '?',避免 pw.Text 静默丢弃造成"缺字/乱码"。
 String _sanitize(String input) {
@@ -90,6 +99,8 @@ class CoverBuilder {
     TagDb? tagDb,
     PdfPageFormat pageFormat = PdfPageFormat.a4,
   }) {
+    final scale = coverTypographyScale(pageFormat);
+    double scaled(double value) => value * scale;
     // 关键:CJK 回退字体(如 DroidSansFallback)通常不含拉丁字形,
     // pw.Text 遇到不支持的字符会静默丢弃 → 必须提供 fontFallback。
     // 拉丁/ASCII 由内建 Helvetica 兜底,CJK 仍走 [font]。
@@ -133,23 +144,29 @@ class CoverBuilder {
       build: (ctx) => pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          pw.Text(_sanitize(meta.title), style: style(20)),
-          pw.SizedBox(height: 6),
-          pw.Text(meta.galleryUrl, style: style(9, color: PdfColors.grey700)),
-          pw.SizedBox(height: 10),
+          pw.Text(_sanitize(meta.title), style: style(scaled(20))),
+          pw.SizedBox(height: scaled(6)),
+          pw.Text(
+            meta.galleryUrl,
+            style: style(scaled(9), color: PdfColors.grey700),
+          ),
+          pw.SizedBox(height: scaled(10)),
           pw.Divider(),
           for (final line in metaLines) ...[
-            pw.SizedBox(height: 2),
-            pw.Text(line, style: style(9.5)),
+            pw.SizedBox(height: scaled(2)),
+            pw.Text(line, style: style(scaled(9.5))),
           ],
-          pw.SizedBox(height: 10),
+          pw.SizedBox(height: scaled(10)),
           pw.Divider(),
-          pw.SizedBox(height: 6),
-          pw.Text('标签 (${meta.tags.length})', style: style(11)),
-          pw.SizedBox(height: 4),
+          pw.SizedBox(height: scaled(6)),
+          pw.Text(
+            '标签 (${meta.tags.length})',
+            style: style(scaled(11)),
+          ),
+          pw.SizedBox(height: scaled(4)),
           for (final line in tagLines) ...[
-            pw.SizedBox(height: 2),
-            pw.Text(line, style: style(8.5)),
+            pw.SizedBox(height: scaled(2)),
+            pw.Text(line, style: style(scaled(8.5))),
           ],
         ],
       ),

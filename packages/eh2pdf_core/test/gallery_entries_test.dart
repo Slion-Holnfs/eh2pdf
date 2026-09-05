@@ -151,4 +151,39 @@ void main() {
     final e = client.parseGalleryEntries(fixture, EhSite.ehentai).single;
     expect(e.thumbUrl, 'https://ehgt.org/g/x/1.webp');
   });
+
+  test('列表下一页使用站点 next gid 游标', () {
+    const fixture = '''
+<html><body>
+  <div id="uprevnext"><a id="unext"
+    href="https://e-hentai.org/?f_search=test&amp;next=4153087">Next &gt;</a></div>
+</body></html>
+''';
+    expect(client.parseNextGalleryCursor(fixture), '4153087');
+    expect(
+      client.parseNextGalleryCursor(
+        '<a id="unext" href="https://example.com/?next=bad">Next</a>',
+      ),
+      isNull,
+    );
+  });
+
+  test('搜索与收藏请求把 next 游标写入查询参数', () {
+    final session = EhSession();
+    final search = session.searchPageUri(
+      EhSite.ehentai,
+      'artist:"some one"',
+      cursor: '4153087',
+    );
+    expect(search.queryParameters['f_search'], 'artist:"some one"');
+    expect(search.queryParameters['next'], '4153087');
+    expect(search.queryParameters.containsKey('page'), isFalse);
+
+    final favorites = session.favoritesPageUri(
+      EhSite.exhentai,
+      cursor: '123456',
+    );
+    expect(favorites.path, '/favorites.php');
+    expect(favorites.queryParameters['next'], '123456');
+  });
 }

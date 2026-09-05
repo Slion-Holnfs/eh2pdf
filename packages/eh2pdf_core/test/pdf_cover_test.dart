@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:image/image.dart' as img;
+import 'package:pdf/pdf.dart';
 import 'package:test/test.dart';
 
 Uint8List _png(int w, int h) {
@@ -44,6 +45,23 @@ Map<String, Object> _extractPdfEvidence(String raw) {
 }
 
 void main() {
+  test('封面字号随页面短边等比缩放', () {
+    expect(coverTypographyScale(PdfPageFormat.a4), closeTo(1, 0.0001));
+    expect(
+      coverTypographyScale(
+        PdfPageFormat(
+          PdfPageFormat.a4.width * 3,
+          PdfPageFormat.a4.height * 3,
+        ),
+      ),
+      closeTo(3, 0.0001),
+    );
+    expect(
+      coverTypographyScale(const PdfPageFormat(100, 200)),
+      0.65,
+    );
+  });
+
   test('封面与第一张图片尺寸一致 + PNG 转码页', () async {
     final font = await FontResolver().resolve();
     if (font == null) {

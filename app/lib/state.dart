@@ -21,6 +21,7 @@ class AppState extends ChangeNotifier {
   String browseResultKind = 'favorites';
   String browseResultTerm = '';
   int browseResultPage = 0;
+  String? browseNextCursor;
   bool ready = false;
   String? lastError;
 
@@ -112,6 +113,7 @@ class AppState extends ChangeNotifier {
         browseResultKind = m['kind'] as String? ?? 'favorites';
         browseResultTerm = m['term'] as String? ?? '';
         browseResultPage = (m['page'] as num?)?.toInt() ?? 0;
+        browseNextCursor = m['next_cursor'] as String?;
         notifyListeners();
       case 'browse_error':
         browseError = m['message'] as String? ?? '浏览失败';
@@ -214,7 +216,7 @@ class AppState extends ChangeNotifier {
 
   void clearAll() => CoordinatorHost.instance.clearAll();
 
-  void browseFavorites({int page = 0, String? accountName}) {
+  void browseFavorites({int page = 0, String? cursor, String? accountName}) {
     if (page == 0) browseEntries = [];
     browseLoading = true;
     browseError = null;
@@ -222,11 +224,17 @@ class AppState extends ChangeNotifier {
     CoordinatorHost.instance.browse(
       kind: 'favorites',
       page: page,
+      cursor: cursor,
       accountName: accountName,
     );
   }
 
-  void browseSearch(String term, {int page = 0, String? accountName}) {
+  void browseSearch(
+    String term, {
+    int page = 0,
+    String? cursor,
+    String? accountName,
+  }) {
     if (page == 0) browseEntries = [];
     browseLoading = true;
     browseError = null;
@@ -235,6 +243,7 @@ class AppState extends ChangeNotifier {
       kind: 'search',
       term: term,
       page: page,
+      cursor: cursor,
       accountName: accountName,
     );
   }
@@ -242,6 +251,7 @@ class AppState extends ChangeNotifier {
   void clearBrowseResults() {
     browseEntries = [];
     browseError = null;
+    browseNextCursor = null;
     notifyListeners();
   }
 

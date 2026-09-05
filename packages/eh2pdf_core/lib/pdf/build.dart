@@ -1,6 +1,6 @@
 /// PDF 组装：封面页（可选，尺寸对齐首图）+ 图片页。
-/// 每页尺寸 = 图片显示尺寸(96dpi 换算点)→ 页面方向自动跟随图片(需求 5)。
-/// JPEG 直嵌(DCTDecode,不重压缩);非 JPEG 经 isolate 池转 JPEG。
+/// 每页尺寸 = 图片显示尺寸(96dpi 换算点,超限时等比缩小)→ 页面方向跟随图片。
+/// 普通 JPEG 直嵌(DCTDecode,不重压缩);非 JPEG 与超大图经 isolate 转 JPEG。
 ///
 /// 性能要点:读文件与转码以有界窗口流水线并发提交,转码在 isolate 池中
 /// 真并行执行(此前循环内逐张 await,多线程池被退化成串行,是大型画廊
@@ -29,6 +29,32 @@ import 'fonts.dart';
 /// 多次组装复用同一批 isolate)。
 final IsolatePool _sharedTranscodePool = IsolatePool();
 
+/// PDF 规范允许的页面边长上限是 14,400pt；保留少量余量可兼容部分
+/// 移动端查看器。超大图片仍保持原比例，只缩小页面的物理尺寸。
+const double maxPdfPagePoints = 14000;
+
+/// 查看器解码超大 JPEG 时常以纯红页/红叉代替内容。超过任一阈值时，
+/// 在封装 worker 内转为常规 RGB JPEG，并按像素上限等比缩小。
+const int maxPdfEmbeddedImageBytes = 16 * 1024 * 1024;
+const int maxPdfRasterPixels = 32 * 1000 * 1000;
+const int maxPdfRasterEdge = 10000;
+
+bool shouldNormalizePdfImage({
+  required int byteLength,
+  required int width,
+  required int height,
+}) =>
+    byteLength > maxPdfEmbeddedImageBytes ||
+    width > maxPdfRasterEdge ||
+    height > maxPdfRasterEdge ||
+    width * height > maxPdfRasterPixels;
+
+double _pdfRasterScale(int width, int height) {
+  final byEdge = maxPdfRasterEdge / math.max(width, height);
+  final byPixels = math.sqrt(maxPdfRasterPixels / (width * height));
+  return math.min(1, math.min(byEdge, byPixels));
+}
+
 /// 读取图片显示尺寸(像素,含 EXIF 方向校正;JPEG 只读头部不解码像素)。
 (int, int) imageDimensions(Uint8List bytes) {
   final image = pw.MemoryImage(bytes);
@@ -38,15 +64,50 @@ final IsolatePool _sharedTranscodePool = IsolatePool();
 /// 与图片页完全相同的 PDF 页面尺寸（96 dpi 像素换算为 72 dpi 点）。
 PdfPageFormat imagePageFormat(Uint8List bytes) {
   final (width, height) = imageDimensions(bytes);
-  return PdfPageFormat(width * 72.0 / 96.0, height * 72.0 / 96.0);
+  return imagePageFormatForDimensions(width, height);
+}
+
+/// 由像素尺寸计算页面格式；超过 PDF/查看器兼容上限时等比收缩物理页面，
+/// 不改变横竖方向和宽高比。
+PdfPageFormat imagePageFormatForDimensions(int width, int height) {
+  if (width <= 0 || height <= 0) {
+    throw ArgumentError('图片尺寸必须大于 0: ${width}x$height');
+  }
+  final rawWidth = width * 72.0 / 96.0;
+  final rawHeight = height * 72.0 / 96.0;
+  final scale = math.min(
+    1,
+    maxPdfPagePoints / math.max(rawWidth, rawHeight),
+  );
+  return PdfPageFormat(rawWidth * scale, rawHeight * scale);
 }
 
 /// 顶层函数(供 isolate 执行):解码任意图片 → JPEG 字节。
 Future<Uint8List> _convertToJpeg(Uint8List bytes, int quality) async {
   final decoded = img.decodeImage(bytes);
   if (decoded == null) throw StateError('图片解码失败');
-  final oriented = img.bakeOrientation(decoded);
-  return Uint8List.fromList(img.encodeJpg(oriented, quality: quality));
+  var normalized = img.bakeOrientation(decoded);
+  final scale = _pdfRasterScale(normalized.width, normalized.height);
+  if (scale < 1) {
+    normalized = img.copyResize(
+      normalized,
+      width: math.max(1, (normalized.width * scale).round()),
+      height: math.max(1, (normalized.height * scale).round()),
+      interpolation: img.Interpolation.average,
+    );
+  }
+  return Uint8List.fromList(img.encodeJpg(normalized, quality: quality));
+}
+
+typedef _PreparedPdfPage = ({Uint8List bytes, PdfPageFormat pageFormat});
+
+void _addImagePage(pw.Document doc, _PreparedPdfPage prepared) {
+  final image = pw.MemoryImage(prepared.bytes);
+  doc.addPage(pw.Page(
+    pageFormat: prepared.pageFormat,
+    margin: pw.EdgeInsets.zero,
+    build: (ctx) => pw.Image(image, fit: pw.BoxFit.fill),
+  ));
 }
 
 /// 提交转码任务的顶层桥函数。
@@ -119,16 +180,25 @@ class PdfBuilder {
 
     // 单页预备:读文件 + 非 JPEG 转码(isolate 池内真并行)。
     // 转码闭包经顶层桥函数创建(见 _submitTranscode 注释)。
-    Future<Uint8List> prepare(String path) async {
+    Future<_PreparedPdfPage> prepare(String path) async {
       final raw = await File(path).readAsBytes();
-      if (isJpeg(raw)) return raw;
-      return _submitTranscode(transcoder, raw, quality);
+      final provider = pw.MemoryImage(raw);
+      final pageFormat = imagePageFormat(raw);
+      final bytes = isJpeg(raw) &&
+              !shouldNormalizePdfImage(
+                byteLength: raw.length,
+                width: provider.width!,
+                height: provider.height!,
+              )
+          ? raw
+          : await _submitTranscode(transcoder, raw, quality);
+      return (bytes: bytes, pageFormat: pageFormat);
     }
 
     // 有界窗口流水线:窗口大小 ≈ 2×池容量,保证 worker 不断粮的同时
     // 限制在途任务数(每个任务的解码位图可达 ~10MB 级,不宜无界提交)。
     final window = math.max(transcoder.size * 2, 4);
-    final inflight = <Future<Uint8List>>[];
+    final inflight = <Future<_PreparedPdfPage>>[];
     var next = 0;
     var totalInputBytes = 0;
     void fill() {
@@ -152,16 +222,9 @@ class PdfBuilder {
     try {
       fill();
       while (inflight.isNotEmpty) {
-        final bytes = await inflight.removeAt(0);
+        final prepared = await inflight.removeAt(0);
         fill(); // 边消费边补位,保持窗口常满
-        final image = pw.MemoryImage(bytes); // JPEG → DCTDecode 直嵌(无损)
-        final pageWidth = image.width! * 72.0 / 96.0;
-        final pageHeight = image.height! * 72.0 / 96.0;
-        doc.addPage(pw.Page(
-          pageFormat: PdfPageFormat(pageWidth, pageHeight),
-          margin: pw.EdgeInsets.zero,
-          build: (ctx) => pw.Image(image, fit: pw.BoxFit.fill),
-        ));
+        _addImagePage(doc, prepared);
       }
     } catch (_) {
       // 消化其余在途 Future 的错误,避免「未处理异步错误」掩盖真实异常
@@ -295,7 +358,7 @@ Future<File> _packWorker(PdfBuildOptions o) async {
   // 并复制大块图片字节。移动端改为 worker 内直接转码、2 页预读；桌面端
   // 继续以 4 页窗口并行转码。
   final window = mobileOptimized ? 2 : 4;
-  final inflight = <Future<Uint8List>>[];
+  final inflight = <Future<_PreparedPdfPage>>[];
   var next = 0;
   var totalInputBytes = 0;
   void fill() {
@@ -311,10 +374,21 @@ Future<File> _packWorker(PdfBuildOptions o) async {
               '请分成多个画廊或降低图片尺寸');
         }
         final raw = await File(path).readAsBytes();
-        if (isJpeg(raw)) return raw;
-        if (mobileOptimized) return _convertToJpeg(raw, o.quality);
-        // 桌面端转码经顶层桥函数并行执行。
-        return _runTranscode(raw, o.quality);
+        final provider = pw.MemoryImage(raw);
+        final pageFormat = imagePageFormat(raw);
+        if (isJpeg(raw) &&
+            !shouldNormalizePdfImage(
+              byteLength: raw.length,
+              width: provider.width!,
+              height: provider.height!,
+            )) {
+          return (bytes: raw, pageFormat: pageFormat);
+        }
+        final bytes = mobileOptimized
+            ? await _convertToJpeg(raw, o.quality)
+            // 桌面端转码经顶层桥函数并行执行。
+            : await _runTranscode(raw, o.quality);
+        return (bytes: bytes, pageFormat: pageFormat);
       }());
     }
   }
@@ -322,16 +396,9 @@ Future<File> _packWorker(PdfBuildOptions o) async {
   fill();
   try {
     while (inflight.isNotEmpty) {
-      final bytes = await inflight.removeAt(0);
+      final prepared = await inflight.removeAt(0);
       fill(); // 边消费边补位,保持窗口常满
-      final image = pw.MemoryImage(bytes); // JPEG → DCTDecode 直嵌(无损)
-      final pageWidth = image.width! * 72.0 / 96.0;
-      final pageHeight = image.height! * 72.0 / 96.0;
-      doc.addPage(pw.Page(
-        pageFormat: PdfPageFormat(pageWidth, pageHeight),
-        margin: pw.EdgeInsets.zero,
-        build: (ctx) => pw.Image(image, fit: pw.BoxFit.fill),
-      ));
+      _addImagePage(doc, prepared);
     }
   } catch (_) {
     // 消化其余在途 Future 与 CBZ 的错误,避免「未处理异步错误」掩盖真实异常

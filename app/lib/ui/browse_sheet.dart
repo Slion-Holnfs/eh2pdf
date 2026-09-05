@@ -24,6 +24,15 @@ List<GalleryEntry> appendUniqueGalleryEntries(
   return result;
 }
 
+/// 无限滚动的统一触发条件。保留少量预取距离，避免用户必须精确触底；
+/// [loading] 时禁止重复请求同一个游标。
+bool shouldRequestNextBrowsePage({
+  required double extentAfter,
+  required bool hasMore,
+  required bool loading,
+  double threshold = 320,
+}) => hasMore && !loading && extentAfter <= threshold;
+
 class BrowseSheet extends StatefulWidget {
   const BrowseSheet({super.key});
 
@@ -34,6 +43,7 @@ class BrowseSheet extends StatefulWidget {
 class _BrowseSheetState extends State<BrowseSheet> {
   String _kind = 'favorites';
   int _nextPage = 0;
+  String? _nextCursor;
   String? _account;
   final _termController = TextEditingController();
   final _selected = <int>{};
@@ -82,6 +92,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
     final state = AppState.instance;
     final requestedPage = _awaitingPage;
     var fetchCurrentView = false;
+    var checkNextPage = false;
     if (requestedPage != null && !state.browseLoading) {
       _awaitingPage = null;
       final stillCurrent =
@@ -107,7 +118,9 @@ class _BrowseSheetState extends State<BrowseSheet> {
             ..addAll(merged);
         }
         _nextPage = requestedPage + 1;
-        _hasMore = incoming.isNotEmpty;
+        _nextCursor = state.browseNextCursor;
+        _hasMore = _nextCursor != null;
+        checkNextPage = true;
       } else if (stillCurrent &&
           state.browseResultKind == _awaitingKind &&
           state.browseResultTerm == _awaitingTerm &&
@@ -120,15 +133,26 @@ class _BrowseSheetState extends State<BrowseSheet> {
     setState(() {});
     if (fetchCurrentView) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _fetch());
+    } else if (checkNextPage) {
+      // 首屏不足以形成可滚动区域时 ScrollController 不会产生滚动事件，
+      // 主动补页直到填满视口或站点不再返回 next 游标。
+      WidgetsBinding.instance.addPostFrameCallback((_) => _fetchNearEnd());
     }
   }
 
   void _onScroll() {
-    if (!_scrollController.hasClients ||
-        _scrollController.position.extentAfter > 320) {
-      return;
+    _fetchNearEnd();
+  }
+
+  void _fetchNearEnd() {
+    if (!mounted || !_scrollController.hasClients) return;
+    if (shouldRequestNextBrowsePage(
+      extentAfter: _scrollController.position.extentAfter,
+      hasMore: _hasMore,
+      loading: _awaitingPage != null || AppState.instance.browseLoading,
+    )) {
+      _fetch();
     }
-    _fetch();
   }
 
   /// 载入 EhTagTranslation 汉化库(标签翻译 + 联想);缺失时后台下载。
@@ -180,6 +204,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
       _entries.clear();
       _selected.clear();
       _nextPage = 0;
+      _nextCursor = null;
       _hasMore = true;
       _loadError = null;
       state.clearBrowseResults();
@@ -187,21 +212,33 @@ class _BrowseSheetState extends State<BrowseSheet> {
     if (state.browseLoading || _awaitingPage != null || !_hasMore) return;
     final term = _termController.text.trim();
     _loadError = null;
+    final requestedPage = _nextPage;
+    final requestedCursor = _nextCursor;
+    _awaitingKind = _kind;
+    _awaitingPage = requestedPage;
     if (_kind == 'search') {
       if (term.isEmpty) {
+        _awaitingPage = null;
         _hasMore = false;
         state.clearBrowseResults();
         if (mounted) setState(() {});
         return;
       }
       _awaitingTerm = term;
-      state.browseSearch(term, page: _nextPage, accountName: _account);
+      state.browseSearch(
+        term,
+        page: requestedPage,
+        cursor: requestedCursor,
+        accountName: _account,
+      );
     } else {
       _awaitingTerm = '';
-      state.browseFavorites(page: _nextPage, accountName: _account);
+      state.browseFavorites(
+        page: requestedPage,
+        cursor: requestedCursor,
+        accountName: _account,
+      );
     }
-    _awaitingKind = _kind;
-    _awaitingPage = _nextPage;
   }
 
   // ------------------------------------------------------------ tag 联想
@@ -549,29 +586,41 @@ class _BrowseSheetState extends State<BrowseSheet> {
                             : '没有结果',
                       ),
                     )
-                  : ListView.builder(
-                      controller: _scrollController,
-                      itemCount:
-                          _entries.length +
-                          (state.browseLoading ||
-                                  !_hasMore ||
-                                  _loadError != null
-                              ? 1
-                              : 0),
-                      itemBuilder: (_, i) {
-                        if (i < _entries.length) return _entryTile(_entries[i]);
-                        if (_loadError != null) {
-                          return _loadErrorView(context, compact: true);
+                  : NotificationListener<ScrollNotification>(
+                      onNotification: (notification) {
+                        if (notification is ScrollUpdateNotification ||
+                            notification is OverscrollNotification) {
+                          _fetchNearEnd();
                         }
-                        return Padding(
-                          padding: const EdgeInsets.all(18),
-                          child: Center(
-                            child: state.browseLoading
-                                ? const CircularProgressIndicator()
-                                : const Text('已加载全部'),
-                          ),
-                        );
+                        return false;
                       },
+                      child: ListView.builder(
+                        controller: _scrollController,
+                        itemCount:
+                            _entries.length +
+                            (_hasMore ||
+                                    state.browseLoading ||
+                                    _loadError != null
+                                ? 1
+                                : 0),
+                        itemBuilder: (_, i) {
+                          if (i < _entries.length) {
+                            return _entryTile(_entries[i]);
+                          }
+                          if (_loadError != null) {
+                            return _loadErrorView(context, compact: true);
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.all(18),
+                            child: Center(
+                              child:
+                                  state.browseLoading || _awaitingPage != null
+                                  ? const CircularProgressIndicator()
+                                  : const Text('继续下滑加载'),
+                            ),
+                          );
+                        },
+                      ),
                     ),
             ),
             Padding(

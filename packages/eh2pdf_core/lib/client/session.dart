@@ -38,11 +38,22 @@ class EhSession {
 
   Uri imagePageUri(String pagePath) => Uri.parse(pagePath);
 
-  /// 收藏夹列表页(需登录账号)。
-  Uri favoritesPageUri(EhSite site, {int page = 0}) =>
-      Uri.parse('https://${site.host}/favorites.php?page=$page');
+  /// 收藏夹列表页(需登录账号)。站点使用 `next=<gid>` 游标，而不是
+  /// `page=N`；首页不传游标。
+  Uri favoritesPageUri(EhSite site, {String? cursor}) => Uri.https(
+        site.host,
+        '/favorites.php',
+        cursor == null ? null : {'next': cursor},
+      );
 
-  /// 搜索结果页(全分类;page 从 0 起)。
-  Uri searchPageUri(EhSite site, String term, {int page = 0}) => Uri.parse(
-      'https://${site.host}/?f_search=${Uri.encodeQueryComponent(term)}&f_cats=0&page=$page');
+  /// 搜索结果页(全分类)。后续页使用响应中的 `next=<gid>` 游标。
+  Uri searchPageUri(EhSite site, String term, {String? cursor}) => Uri.https(
+        site.host,
+        '/',
+        {
+          'f_search': term,
+          'f_cats': '0',
+          if (cursor != null) 'next': cursor,
+        },
+      );
 }

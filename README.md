@@ -11,12 +11,13 @@ EH To PDF 是一套把 E-Hentai / ExHentai 图廊下载并封装为 PDF 的跨�
 - 输入单个或多行画廊 URL，创建可暂停、继续、重试、取消和删除的持久化任务。
 - 支持 E-Hentai / ExHentai 画廊链接及 `/s/` 图片页链接。
 - 支持直下、自动和归档三种模式，以及原图或 1280px 重采样图片。
-- 支持 Archive at Home（AAH）密钥池和官方归档，带断点续传与失败回退。
-- 生成混合横竖页 PDF；JPEG 直接嵌入，其他图片并行转码；可同时导出 CBZ。
-- 可生成与画廊第一张图同尺寸的元信息封面，并使用 EhTagTranslation 汉化标签。
+- 支持 Archive at Home（AAH）密钥池和官方归档；单个归档可配置 1–16 路 Range 并发，分段可跨暂停和重启续传，完成后校验 ZIP 完整性。
+- PDF 默认按画廊中出现次数最多的图片尺寸等比例规范化，保持横竖方向和宽高比；也可关闭规范化、保留每张图的原始尺寸。
+- 非 JPEG、灰度图和兼容性风险图片转换为标准 RGB JPEG，避免阅读器显示红色错误页；可同时导出 CBZ。
+- 可生成与画廊主流尺寸一致的元信息封面，并使用 EhTagTranslation 汉化标签。
 - 支持多账号、Cookie 导入、账号校验、收藏夹/搜索导入、日语原题和搜索历史。
 - Material 3 自适应界面，支持日间/夜间/跟随系统、动态取色和自定义主题色。
-- 提供任务日志、日志等级、缓存清理、退出时清理、系统通知、桌面托盘和 Android 前台任务。
+- 下载时显示实时速度，PDF 阶段显示已处理图片数和百分比；另提供分级日志、缓存清理、系统通知、桌面托盘和 Android 前台任务。
 
 ## 下载模式
 
@@ -30,7 +31,7 @@ EH To PDF 是一套把 E-Hentai / ExHentai 图廊下载并封装为 PDF 的跨�
 | 归档 / 来源 AAH | AAH | 不回退，便于得到准确的密钥错误 |
 | 归档 / 来源官方 | 官方归档 | 不回退，可能消耗 GP |
 
-暂停或取消属于控制信号，不应触发回退。恢复 AAH 任务时优先复用已保存的下载链接和任务专属 `.part`；链接失效后仅重新请求一次 AAH，再由所属模式决定是否继续回退。
+暂停或取消属于控制信号，不应触发回退。恢复 AAH 任务时优先复用已保存的下载链接、连续 `.part` 和并发分段文件；链接失效后仅重新请求一次 AAH，再由所属模式决定是否继续回退。服务器不支持 Range 或归档太小时自动使用单连接续传。
 
 ## 快速开始
 
@@ -159,7 +160,7 @@ flutter test
 按改动风险选择额外验证：
 
 - 下载或回退：重点运行 `manager_auto_test.dart`、`direct_resume_test.dart`、`official_archive_test.dart` 和 `aah_test.dart`。
-- PDF 或归档顺序：重点运行 `unpack_test.dart`、`pdf_test.dart`、`pdf_cover_test.dart` 和 `pdf_pack_test.dart`。
+- PDF、归档续传或页序：重点运行 `parallel_archive_test.dart`、`unpack_test.dart`、`pdf_test.dart`、`pdf_normalization_test.dart`、`pdf_cover_test.dart` 和 `pdf_pack_test.dart`。
 - 设置或主题：运行 App 全量测试，并人工验证“未保存的主题只影响主题页预览”。
 - 平台集成：至少在目标平台完成 release 构建；Android 还应验证前台服务、截屏和后台恢复。
 

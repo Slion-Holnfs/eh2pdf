@@ -135,6 +135,7 @@ class DirectDownloader {
     String cacheRoot, {
     String? imageSize,
     void Function(int done, int total)? onProgress,
+    void Function(int received)? onBytes,
   }) async {
     final size = imageSize ?? this.imageSize;
     final pages = await collectImagePages(u, meta);
@@ -155,6 +156,7 @@ class DirectDownloader {
         .clamp(0, pages.length);
     final total = pages.length;
     var fatal = false;
+    var received = 0;
     // 立即汇报断点进度(UI 进度条在恢复时从既有进度继续)
     onProgress?.call(done, total);
 
@@ -172,6 +174,10 @@ class DirectDownloader {
             manifest,
             imageSize: size,
             onPageDone: () => manifest.save(cacheRoot),
+            onChunk: (bytes) {
+              received += bytes;
+              onBytes?.call(received);
+            },
           );
         } catch (e) {
           // 一个 worker 遭遇不可恢复错误 → 停止其余 worker 领取新页
@@ -223,6 +229,7 @@ class DirectDownloader {
     GalleryManifest manifest, {
     required String imageSize,
     required void Function() onPageDone,
+    void Function(int bytes)? onChunk,
   }) async {
     // 1. 清单命中:文件存在且 sha1 一致 → 复用,不发请求(增量更新)。
     // 尺寸不一致(如从原图改为重采样)时不命中,按当前尺寸重新下载。
@@ -261,7 +268,7 @@ class DirectDownloader {
         if (!_cookieAllowedFor(candUri.host)) {
           hdrs.remove('Cookie');
         }
-        await _downloadWithResume(candUri, part, hdrs);
+        await _downloadWithResume(candUri, part, hdrs, onChunk: onChunk);
         final bytes = await File(part).readAsBytes();
         if (!isImageMagic(bytes)) {
           // 非图片内容 → 按 JHenTai 规则识别错误页
@@ -359,7 +366,8 @@ class DirectDownloader {
   /// 的 .part 因此既没有真正续传，也会在瞬态错误时丢失。这里改为流式写入，
   /// 仅在服务器确认 206 时追加；服务器忽略 Range 返回 200 时安全重写。
   Future<void> _downloadWithResume(
-      Uri initial, String part, Map<String, String> baseHeaders) async {
+      Uri initial, String part, Map<String, String> baseHeaders,
+      {void Function(int bytes)? onChunk}) async {
     var current = initial;
     var offset = File(part).existsSync() ? File(part).lengthSync() : 0;
     var restarted = false;
@@ -442,6 +450,7 @@ class DirectDownloader {
             throw const DownloadInterrupt();
           }
           written += chunk.length;
+          onChunk?.call(chunk.length);
           if (written > _maxImageBytes) {
             throw StateError('图片超过安全大小上限');
           }

@@ -1,0 +1,134 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+File _bugArchive() {
+  var current = Directory.current;
+  while (true) {
+    final candidate = File(p.join(current.path, 'bug.zip'));
+    if (candidate.existsSync()) return candidate;
+    final parent = current.parent;
+    if (parent.path == current.path) break;
+    current = parent;
+  }
+  throw StateError('未找到 bug.zip 回归样本');
+}
+
+class _RangeArchiveAdapter implements HttpClientAdapter {
+  _RangeArchiveAdapter(this.bytes);
+
+  final Uint8List bytes;
+  final List<String> ranges = [];
+  int active = 0;
+  int maxActive = 0;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (options.method == 'HEAD') {
+      return ResponseBody(Stream<Uint8List>.empty(), 200, headers: {
+        'accept-ranges': ['bytes'],
+        'content-length': ['${bytes.length}'],
+      });
+    }
+    final range = options.headers['Range'] as String?;
+    if (range == null) return ResponseBody.fromString('range required', 400);
+    ranges.add(range);
+    final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(range)!;
+    final start = int.parse(match.group(1)!);
+    final end = int.parse(match.group(2)!);
+    final slice = bytes.sublist(start, end + 1);
+    late final Stream<Uint8List> stream;
+    stream = (() async* {
+      active++;
+      if (active > maxActive) maxActive = active;
+      try {
+        for (var offset = 0; offset < slice.length; offset += 32) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+          final next = (offset + 32).clamp(0, slice.length);
+          yield Uint8List.fromList(slice.sublist(offset, next));
+        }
+      } finally {
+        active--;
+      }
+    })();
+    return ResponseBody(stream, 206, headers: {
+      'content-length': ['${slice.length}'],
+      'content-range': ['bytes $start-$end/${bytes.length}'],
+    });
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+void main() {
+  test('并发 Range 下载可从分段文件恢复并校验完整 ZIP', () async {
+    final sample = _bugArchive();
+    final bytes = await sample.readAsBytes();
+    final adapter = _RangeArchiveAdapter(bytes);
+    final dio = Dio()..httpClientAdapter = adapter;
+    final dir = await Directory.systemTemp.createTemp('parallel_archive_');
+    addTearDown(() async {
+      dio.close(force: true);
+      await dir.delete(recursive: true);
+    });
+    final part = File('${dir.path}/archive.part');
+    final firstToken = CancelToken();
+
+    await expectLater(
+      downloadParallelArchive(
+        dio: dio,
+        initial: Uri.parse('https://archive.example/file.zip'),
+        part: part,
+        concurrency: 4,
+        maxBytes: 1 << 20,
+        headersFor: (_) => const {},
+        isAllowed: (_) => true,
+        cancelToken: firstToken,
+        segmentBytes: 128,
+        onBytes: (received, _) {
+          if (received >= 128) firstToken.cancel();
+        },
+      ),
+      throwsA(isA<DownloadInterrupt>()),
+    );
+    final firstRanges = adapter.ranges.length;
+    expect(firstRanges, greaterThan(1));
+
+    final restored = await downloadParallelArchive(
+      dio: dio,
+      initial: Uri.parse('https://archive.example/file.zip'),
+      part: part,
+      concurrency: 4,
+      maxBytes: 1 << 20,
+      headersFor: (_) => const {},
+      isAllowed: (_) => true,
+      segmentBytes: 128,
+    );
+
+    expect(restored, bytes);
+    expect(adapter.maxActive, greaterThan(1));
+    final resumedRanges = adapter.ranges.skip(firstRanges);
+    expect(
+      resumedRanges.any((range) {
+        final start =
+            int.parse(RegExp(r'bytes=(\d+)').firstMatch(range)!.group(1)!);
+        return start % 128 != 0;
+      }),
+      isTrue,
+      reason: '恢复请求应从已写入的分段偏移继续',
+    );
+    expect(
+      dir.listSync().whereType<File>().map((file) => file.path),
+      isNot(contains(predicate<String>((path) => path.contains('.segment.')))),
+    );
+  });
+}

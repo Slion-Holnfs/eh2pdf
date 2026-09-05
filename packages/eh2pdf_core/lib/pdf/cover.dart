@@ -1,4 +1,4 @@
-/// 封面页：标题、链接、元信息与汉化标签。页面尺寸由调用方对齐首图。
+/// 封面页：标题、链接、元信息与汉化标签。页面尺寸由调用方决定。
 library;
 
 import 'package:pdf/pdf.dart';
@@ -26,7 +26,7 @@ String _formatDate(int? epochSeconds) {
   return '${dt.year}-${two(dt.month)}-${two(dt.day)}';
 }
 
-/// 以 A4 短边为排版基准，随首图页面尺寸等比缩放封面字号与间距。
+/// 以 A4 短边为排版基准，随目标页面尺寸等比缩放封面字号与间距。
 /// 下限避免极小/异常图片不可读，上限避免病态尺寸生成过大的字体对象。
 double coverTypographyScale(PdfPageFormat pageFormat) {
   final shortEdge = pageFormat.width < pageFormat.height

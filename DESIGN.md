@@ -74,8 +74,8 @@ AppState ──JSON 命令──▶ Coordinator isolate ──▶ 解析元数�
 5. AAH 暂停后保留任务专属链接状态与 `.part`，继续时先 Range 续传；链接失败才重新解析一次。
 6. 删除任务默认只删除队列记录；只有用户明确选择时才删除缓存和输出。
 7. 归档页序来自文件名中的页码，不来自 ZIP 条目顺序；落盘统一命名为 `001.ext`、`002.ext`……。
-8. PDF 正文页严格沿用 `imagePaths` 顺序；每页比例跟随对应图片，封面尺寸跟随第一张图。
-9. 普通 JPEG 直接嵌入 PDF；超过兼容阈值的大图会等比缩小并重编码，避免查看器显示红页。
+8. PDF 正文页严格沿用 `imagePaths` 顺序；开启规范化时以原始尺寸众数为基准且不旋转、不裁切、不改变宽高比，封面使用同一基准；关闭时不统计或缩放任何页面。
+9. 普通且无需缩放的 JPEG 直接嵌入 PDF；需转码的灰度、索引和非 JPEG 图片统一输出 8-bit RGB JPEG，避免查看器显示红页。
 10. Android PDF/CBZ 封装并发固定为 1；设置中的封装并发只完整作用于桌面端。
 11. 未保存的主题选择只能改变主题页内部预览；全局主题只在保存后刷新。
 12. 搜索页只显示搜索结果，收藏夹页只显示收藏；搜索结果优先显示 `title_jpn`，历史最多 10 条。
@@ -242,12 +242,21 @@ Coordinator 将流水线分成互不占槽的两段：
 - 分片按 `cache/<gid>/.official-<dltype>.part` 保存并支持续传。
 - 成功解包后才清理分片；失败或中断时保留。
 
-### 6.5 归档解包与页序
+### 6.5 归档并发与续传
+
+- `archiveConcurrency` 控制单个归档的 Range worker 数，配置读取时限制在 1–16，默认 4。
+- 大归档使用固定 8MiB 分段；每段独立写入 `.segment.<index>`，线程数变化不改变分段边界，因此暂停或重启后仍可复用。
+- 已存在的连续 `.part` 会按固定边界迁移为分段；未完成分段从现有长度继续请求，不重下已写字节。
+- HEAD 与每次重定向都执行地址校验；服务器不声明 `Accept-Ranges: bytes`、不返回合法 `206 Content-Range` 或归档不足两个分段时，由来源客户端退回原单连接续传。
+- 所有 worker 结束后按索引合并，并校验总长度及 ZIP 中每个文件的 CRC；校验失败不得进入解包或 PDF 阶段。
+
+### 6.6 归档解包与页序
 
 解包在独立 isolate 中完成，大字节通过 `TransferableTypedData` 传输。规则如下：
 
 - 解压后声明大小和实际大小都受 8GiB 上限保护。
 - 只接收支持扩展名且图片魔数有效的文件，忽略 `ComicInfo.xml` 和目录项。
+- 写入前校验归档条目的 CRC；损坏图片不能静默进入缓存。
 - 从 `001.jpg`、`01_hash.jpg`、`image_1.jpg`、`<gid>-1-title.jpg` 等名称提取页码。
 - 按解析页码排序；无法解析的项目放在有页码项目之后并稳定排序。
 - 输出统一重编号，最多 4 个并行写入，不逐页 `flush`，降低移动端外置存储开销。
@@ -257,17 +266,20 @@ Coordinator 将流水线分成互不占槽的两段：
 ### 7.1 PDF
 
 - 输入路径必须已经按页面顺序排列。
-- 图片像素按 96dpi 转为 PDF 点（72dpi），所以每一页自然跟随图片横竖方向和比例；页面最长边限制为 14,000pt，超过时等比收缩以兼容 PDF 查看器。
-- 普通 JPEG 使用 `pw.MemoryImage` 直接嵌入，不重新压缩；超过 16MiB、3,200 万像素或 10,000px 长边的图片在 worker 中转换为常规 RGB JPEG 并等比缩小，PNG/WebP/GIF 等也通过 isolate 转 JPEG。
+- `normalizeImageSize=true`（默认）时，先统计所有图片的原始 `宽×高`，取首次出现的众数作为稳定基准。相同方向图片等比例适配基准方向的边界；横竖混排时，横图宽度对齐规范后竖图宽度，高度按原比例计算。全程不旋转、不裁切、不非等比拉伸。
+- `normalizeImageSize=false` 时跳过全图库尺寸扫描和缩放，页面使用各自原始尺寸、方向和比例。
+- 图片像素按 96dpi 转为 PDF 点（72dpi），PDF `MediaBox` 使用规范化后的实际图片尺寸；开启规范化时，超出 14,000pt 兼容上限的结果再等比收缩。
+- 普通且目标尺寸未变化的 JPEG 使用 `pw.MemoryImage` 直接嵌入；PNG/WebP/GIF、灰度/索引图片及需要缩放的页面在 worker 中转换为无调色板 8-bit RGB JPEG。关闭规范化时，兼容性转码仍保持原始像素尺寸。
 - 普通 `build` 使用约 `2 × pool.size` 的有界预取窗口；协调器使用 `buildInWorker` 把整个封装移出任务 isolate。
 - 默认关闭 PDF 对象流压缩，因为主体 JPEG 已压缩，开启会增加 CPU 而收益很小。
 - 累计输入默认有 2GiB 护栏，超过时明确失败，避免静默 OOM。
+- Coordinator 按完成图片数更新 `正在转换 PDF：68%（68 / 100）`；完成时必须上报 100%。
 - 输出文件名优先日语标题，过滤 Windows 非法字符，最大 80 字符，无法使用时回退 `gid`。
 
 ### 7.2 封面
 
 - 封面包含标题、链接、分类、页数、上传者、评分与标签等可用元数据。
-- 封面构建时读取第一张图的尺寸并使用完全相同的 `PdfPageFormat`，之后再加入 PDF；字号与内容间距按页面短边相对 A4 等比缩放。
+- 开启尺寸规范化时，封面使用画廊众数基准的 `PdfPageFormat`；关闭时沿用第一张原图尺寸。字号与内容间距按页面短边相对 A4 等比缩放。
 - CJK 字体不可用时允许跳过封面，不能让正文转换整体失败。
 - 标签库不可用时显示原始标签。
 
@@ -300,8 +312,8 @@ Android 启动时设置 `Config.dirOverride` 为应用支持目录，设置 `Con
 | 路径 | `downloadDir`、`cacheDir` |
 | 调度 | `maxConcurrency`、`packConcurrency` |
 | 网络 | `retry`、`timeoutSeconds`、`directConcurrency`、`delayJitter`、`globalProxy`、`userAgent` |
-| 归档 | `archiveSource`、`archiveDltype` |
-| PDF | `jpegQuality`、`cjkFont`；历史 `pdfCover` 仍可反序列化，App 以首页任务开关为准，CLI 仍将它与 `--no-cover` 组合使用 |
+| 归档 | `archiveSource`、`archiveDltype`、`archiveConcurrency`（1–16） |
+| PDF | `jpegQuality`、`normalizeImageSize`、`cjkFont`；历史 `pdfCover` 仍可反序列化，App 以首页任务开关为准，CLI 仍将它与 `--no-cover` 组合使用 |
 | 内容 | `preferJapaneseTitle`、`tagDbAutoUpdateHours`、`enablePreview` |
 | 外观 | `themeMode`、`dynamicColor`、`themeSeedColor` |
 | 诊断/维护 | `logLevel`、`clearCacheOnExit` |
@@ -474,9 +486,9 @@ App 不直接持有 `Coordinator`。`CoordinatorHost` 启动 worker isolate，�
 | 改动 | 必须覆盖 |
 |---|---|
 | 回退链 | 每个模式的成功顺序、各级失败、无 AAH 密钥、中断不回退 |
-| 断点 | 首次下载、Range、服务器忽略 Range、旧 URL 失效、暂停继续、任务隔离 |
-| 归档 | 文件名变体、乱序条目、非图片、重复/缺失页码、安全上限 |
-| PDF | JPEG 直嵌、非 JPEG、横竖混合、页序、封面同尺寸、内存护栏 |
+| 断点 | 首次下载、Range、并发分段、部分分段恢复、服务器忽略 Range、旧 URL 失效、暂停继续、任务隔离 |
+| 归档 | 文件名变体、乱序条目、非图片、CRC/总长度、重复/缺失页码、安全上限 |
+| PDF | JPEG 直嵌、灰度/非 JPEG RGB 转码、众数与并列规则、横竖混合、关闭规范化、页序、封面同尺寸、进度、内存护栏 |
 | Coordinator | 全部状态转换、重启恢复、去重、删除文件、账号租约、两段并发 |
 | 设置 | 旧 JSON 兼容、clamp、保存、放弃、未保存拦截、worker 重载 |
 | 主题 | 草稿隔离、保存后全局应用、亮暗/动态色、预设完整渲染 |

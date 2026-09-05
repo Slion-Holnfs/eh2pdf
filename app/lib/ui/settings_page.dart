@@ -39,11 +39,13 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _tagDbLoading = false;
   late String _archiveSource;
   late String _archiveDltype;
+  late int _archiveConcurrency;
   late int _maxConcurrency;
   late int _directConcurrency;
   late int _packConcurrency;
   late bool _clearCacheOnExit;
   late double _jpegQuality;
+  late bool _normalizeImageSize;
   late String _logLevel;
   late String _savedDraft;
   bool _allowPop = false;
@@ -67,11 +69,13 @@ class _SettingsPageState extends State<SettingsPage> {
     _tagDbAutoHours = s.tagDbAutoUpdateHours;
     _archiveSource = s.archiveSource;
     _archiveDltype = s.archiveDltype;
+    _archiveConcurrency = s.archiveConcurrency;
     _maxConcurrency = s.maxConcurrency;
     _directConcurrency = s.directConcurrency;
     _packConcurrency = s.packConcurrency;
     _clearCacheOnExit = s.clearCacheOnExit;
     _jpegQuality = s.jpegQuality.toDouble();
+    _normalizeImageSize = s.normalizeImageSize;
     _logLevel = s.logLevel;
     _savedDraft = _draftSnapshot();
     for (final controller in [
@@ -126,11 +130,13 @@ class _SettingsPageState extends State<SettingsPage> {
     'tagDbAutoHours': _tagDbAutoHours,
     'archiveSource': _archiveSource,
     'archiveDltype': _archiveDltype,
+    'archiveConcurrency': _archiveConcurrency,
     'maxConcurrency': _maxConcurrency,
     'directConcurrency': _directConcurrency,
     'packConcurrency': _packConcurrency,
     'clearCacheOnExit': _clearCacheOnExit,
     'jpegQuality': _jpegQuality,
+    'normalizeImageSize': _normalizeImageSize,
     'logLevel': _logLevel,
   });
 
@@ -155,6 +161,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         archiveSource: _archiveSource,
         archiveDltype: _archiveDltype,
+        archiveConcurrency: _archiveConcurrency,
         directConcurrency: _directConcurrency,
         delayJitter: AppSettings.normalizeDelayJitter(
           _jitter.text
@@ -165,6 +172,7 @@ class _SettingsPageState extends State<SettingsPage> {
         // 旧字段仅为配置兼容；生成封面页已统一由首页任务配置控制。
         pdfCover: s.pdfCover,
         jpegQuality: _jpegQuality.round(),
+        normalizeImageSize: _normalizeImageSize,
         cjkFont: _cjkFont.text.trim().isEmpty ? null : _cjkFont.text.trim(),
         userAgent: _userAgent.text.trim().isEmpty
             ? null
@@ -501,7 +509,28 @@ class _SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('归档下载线程：$_archiveConcurrency'),
+                    subtitle: Slider(
+                      min: 1,
+                      max: 16,
+                      divisions: 15,
+                      value: _archiveConcurrency.toDouble(),
+                      label: '$_archiveConcurrency',
+                      onChanged: (value) =>
+                          setState(() => _archiveConcurrency = value.round()),
+                    ),
+                  ),
                   _section('PDF'),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('统一图片尺寸'),
+                    subtitle: const Text('按画廊主流尺寸等比例规范化'),
+                    value: _normalizeImageSize,
+                    onChanged: (value) =>
+                        setState(() => _normalizeImageSize = value),
+                  ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text('JPEG 质量：${_jpegQuality.round()}'),

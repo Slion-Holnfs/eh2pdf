@@ -10,6 +10,15 @@ import 'package:path/path.dart' as p;
 
 import '../magic.dart';
 
+/// 校验 ZIP 头与中央目录结构，不在下载线程中提前解压整包。
+/// 条目 CRC 在紧接其后的解包流程中逐项校验，避免归档路径重复解压。
+void validateZipStructure(Uint8List zipBytes) {
+  final archive = ar.ZipDecoder().decodeBytes(zipBytes);
+  if (archive.files.where((entry) => entry.isFile).isEmpty) {
+    throw StateError('归档内没有文件');
+  }
+}
+
 /// 从归档文件名解析页码。
 ///
 /// 归档来源的命名并不统一，常见形式包括 `001.jpg`、`01_hash.jpg`、
@@ -88,6 +97,10 @@ Future<List<String>> _unpackArchive(
     if (total > maxTotalBytes) {
       throw StateError('归档解压后超出安全上限(${maxTotalBytes >> 30}GB)');
     }
+    final content = f.content;
+    if (f.crc32 != null && ar.getCrc32(content) != f.crc32) {
+      throw StateError('归档校验失败：${f.name} CRC-32 不一致');
+    }
     // ComicInfo.xml、目录文件等不是页面，不能计入页数或落盘成伪图片。
     final name = f.name.toLowerCase();
     if (!(name.endsWith('.jpg') ||
@@ -101,7 +114,6 @@ Future<List<String>> _unpackArchive(
         name.endsWith('.tiff'))) {
       continue;
     }
-    final content = f.content;
     if (!isImageMagic(content)) continue;
     entries.add((
       index: entries.length,

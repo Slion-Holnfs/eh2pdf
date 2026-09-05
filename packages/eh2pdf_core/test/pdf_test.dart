@@ -97,7 +97,11 @@ void main() {
     File(portrait).writeAsBytesSync(_jpeg(100, 200, 50));
     final out = '${dir.path}/out.pdf';
 
-    await PdfBuilder.build(imagePaths: [landscape, portrait], outPath: out);
+    await PdfBuilder.build(
+      imagePaths: [landscape, portrait],
+      outPath: out,
+      normalizeImageSize: false,
+    );
 
     final bytes = await File(out).readAsBytes();
     expect(bytes.length, greaterThan(0));
@@ -135,7 +139,12 @@ void main() {
 
     final pool = IsolatePool(size: 3);
     try {
-      await PdfBuilder.build(imagePaths: paths, outPath: out, pool: pool);
+      await PdfBuilder.build(
+        imagePaths: paths,
+        outPath: out,
+        pool: pool,
+        normalizeImageSize: false,
+      );
     } finally {
       pool.dispose();
     }

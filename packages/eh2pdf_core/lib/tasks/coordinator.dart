@@ -814,6 +814,7 @@ class Coordinator {
         limiter: limiter,
         pool: _aahPool(),
         networkTimeout: timeout,
+        archiveConcurrency: config.settings.archiveConcurrency,
       );
 
       // 1. 元数据。暂停/恢复的任务已持有 meta(含页数/标题),直接跳过
@@ -921,6 +922,8 @@ class Coordinator {
       t.progressText = null;
       t.message = '下载中...';
       _emit(t);
+      var latestPageText = '';
+      var latestSpeed = '';
       final result = await manager.download(
         u: t.parsed!,
         meta: meta,
@@ -936,7 +939,10 @@ class Coordinator {
           t.pageDone = done;
           t.pageTotal = total;
           t.frac = null; // 页级进度优先
-          t.progressText = '$done/$total 页';
+          latestPageText = '$done/$total 页';
+          t.progressText = latestSpeed.isEmpty
+              ? latestPageText
+              : '$latestPageText · $latestSpeed';
           _emit(t);
           // 取消/暂停在页面粒度生效(参考 JHenTai 的逐图检查):抛内部信号
           // 中断下载循环,由 catch 分支统一收尾。
@@ -953,9 +959,19 @@ class Coordinator {
           t.progressText = text;
           _emit(t);
         },
+        onSpeed: (text) {
+          latestSpeed = text;
+          if (t.stage == 'downloading' && t.frac == null) {
+            t.progressText = latestPageText.isEmpty
+                ? latestSpeed
+                : '$latestPageText · $latestSpeed';
+            _emit(t);
+          }
+        },
       );
       t.provenance = result.provenance;
       t.message = '下载完成(${result.imagePaths.length} 张)';
+      t.progressText = '下载完成';
       _emit(t);
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
@@ -1046,7 +1062,11 @@ class Coordinator {
       // 4. PDF 组装(整体在封装池 worker 中执行:转码/save/CBZ 不阻塞协调器,
       //    多画廊经 pack_concurrency 真并行)
       t.stage = 'building';
-      t.message = '组装 PDF...';
+      t.pageDone = 0;
+      t.pageTotal = imagePaths.length;
+      t.frac = 0;
+      t.progressText = '正在转换 PDF：0%（0 / ${imagePaths.length}）';
+      t.message = t.progressText;
       _emit(t);
       // 封面只由首页/任务配置控制；设置页不再保留重复开关。
       final wantCover = t.options.cover;
@@ -1079,6 +1099,7 @@ class Coordinator {
           meta: meta,
           quality: t.options.quality,
           coverEnabled: font != null,
+          normalizeImageSize: config.settings.normalizeImageSize,
           cjkFont: config.settings.cjkFont,
           fontDataDir: Config.dataDirPath,
           proxy: config.settings.globalProxy,
@@ -1086,6 +1107,15 @@ class Coordinator {
           tagNamespaces: tagDb?.namespaces ?? const {},
           tagTags: tagDb?.tags ?? const {},
         ),
+        onProgress: (done, total) {
+          final percent = total <= 0 ? 100 : ((done / total) * 100).round();
+          t.pageDone = done;
+          t.pageTotal = total;
+          t.frac = total <= 0 ? 1 : (done / total).clamp(0, 1);
+          t.progressText = '正在转换 PDF：$percent%（$done / $total）';
+          t.message = t.progressText;
+          _emit(t);
+        },
       );
       t.outputPath = outFile;
       if (cbzFile != null) t.cbzPath = cbzFile;
@@ -1129,6 +1159,7 @@ class Coordinator {
     _pauseRequested.remove(t.id);
     t.state = TaskState.paused;
     t.stage = 'paused';
+    t.progressText = '已暂停';
     t.message = '已暂停(继续后断点续传)';
     _emit(t);
     _persist(force: true);

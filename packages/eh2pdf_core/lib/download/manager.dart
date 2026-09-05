@@ -47,6 +47,7 @@ class DownloadManager {
     this.pool,
     OfficialArchiver? archiver,
     Duration networkTimeout = const Duration(minutes: 2),
+    this.archiveConcurrency = 1,
   })  : aahClient = aahClient ??
             AahClient(
               connectTimeout: networkTimeout,
@@ -65,6 +66,7 @@ class DownloadManager {
   final AahClient aahClient;
   final OfficialArchiver archiver;
   final AahKeyPool? pool;
+  final int archiveConcurrency;
 
   Future<DownloadResult> download({
     required ParsedUrl u,
@@ -76,12 +78,19 @@ class DownloadManager {
     String? imageSize,
     void Function(int done, int total)? onProgress,
     void Function(double frac, String text)? onArchiveProgress,
+    void Function(String text)? onSpeed,
     CancelToken? cancelToken,
     String? resumeId,
   }) async {
     if (mode == DownloadMode.direct) {
-      final paths = await direct.downloadAll(u, meta, cacheRoot,
-          imageSize: imageSize, onProgress: onProgress);
+      final paths = await direct.downloadAll(
+        u,
+        meta,
+        cacheRoot,
+        imageSize: imageSize,
+        onProgress: onProgress,
+        onBytes: _speedReporter(onSpeed),
+      );
       return DownloadResult(imagePaths: paths, provenance: 'direct');
     }
     if (mode == DownloadMode.auto) {
@@ -89,6 +98,7 @@ class DownloadManager {
           imageSize: imageSize,
           onProgress: onProgress,
           onArchiveProgress: onArchiveProgress,
+          onSpeed: onSpeed,
           cancelToken: cancelToken,
           resumeId: resumeId);
     }
@@ -109,6 +119,7 @@ class DownloadManager {
             imageSize: imageSize,
             onProgress: onProgress,
             onArchiveProgress: onArchiveProgress,
+            onSpeed: onSpeed,
             cancelToken: cancelToken,
             resumeId: resumeId);
     }
@@ -120,19 +131,42 @@ class DownloadManager {
     if (onArchiveProgress == null) return null;
     var last = -1024 * 1024;
     var lastTotal = -1;
+    var lastReportAt = DateTime.fromMillisecondsSinceEpoch(0);
+    final speed = _SpeedMeter();
     return (received, total) {
+      final now = DateTime.now();
       final t = total ?? -1;
       if (t != lastTotal) {
         last = -1024 * 1024; // 总大小变化(重定向/续传)→ 立即上报
         lastTotal = t;
       }
-      if (received - last < 1024 * 1024 && (t <= 0 || received < t)) return;
+      final completed = t > 0 && received >= t;
+      if (received - last < 1024 * 1024 &&
+          now.difference(lastReportAt) < const Duration(milliseconds: 500) &&
+          !completed) {
+        return;
+      }
       last = received;
+      lastReportAt = now;
       final frac = (t > 0) ? received / t : 0.0;
       onArchiveProgress(
         frac.clamp(0, 1),
-        '${humanReadableSize(received)} / ${t > 0 ? humanReadableSize(t) : '?'}',
+        '${humanReadableSize(received)} / ${t > 0 ? humanReadableSize(t) : '?'} · ${speed.update(received)}',
       );
+    };
+  }
+
+  void Function(int)? _speedReporter(void Function(String text)? onSpeed) {
+    if (onSpeed == null) return null;
+    final speed = _SpeedMeter();
+    var lastReportAt = DateTime.now();
+    return (received) {
+      final now = DateTime.now();
+      if (now.difference(lastReportAt) < const Duration(milliseconds: 500)) {
+        return;
+      }
+      lastReportAt = now;
+      onSpeed(speed.update(received));
     };
   }
 
@@ -174,13 +208,20 @@ class DownloadManager {
       cancelToken: cancelToken,
       onBytes: _bytesReporter(onArchiveProgress),
       partPath: p.join(cacheRoot, '${u.gid}', '.official-$dltype.part'),
+      concurrency: archiveConcurrency.clamp(1, 16),
     );
-    final paths = await Unpacker().unpackToCache(
-      zip,
-      u.gid,
-      cacheRoot,
-      expectCount: meta.filecount,
-    );
+    late final List<String> paths;
+    try {
+      paths = await Unpacker().unpackToCache(
+        zip,
+        u.gid,
+        cacheRoot,
+        expectCount: meta.filecount,
+      );
+    } catch (_) {
+      _cleanupFile(p.join(cacheRoot, '${u.gid}', '.official-$dltype.part'));
+      rethrow;
+    }
     // 断点文件成功后清理(失败/取消时保留供续传)
     try {
       final part =
@@ -200,6 +241,7 @@ class DownloadManager {
     String? imageSize,
     void Function(int done, int total)? onProgress,
     void Function(double frac, String text)? onArchiveProgress,
+    void Function(String text)? onSpeed,
     CancelToken? cancelToken,
     String? resumeId,
   }) async {
@@ -231,8 +273,14 @@ class DownloadManager {
     }
     // 3. 直下(最终兜底)
     try {
-      final paths = await direct.downloadAll(u, meta, cacheRoot,
-          imageSize: imageSize, onProgress: onProgress);
+      final paths = await direct.downloadAll(
+        u,
+        meta,
+        cacheRoot,
+        imageSize: imageSize,
+        onProgress: onProgress,
+        onBytes: _speedReporter(onSpeed),
+      );
       return DownloadResult(imagePaths: paths, provenance: 'direct');
     } on DownloadInterrupt {
       rethrow;
@@ -276,7 +324,10 @@ class DownloadManager {
       Uint8List zip;
       try {
         zip = await aahClient.downloadArchive(url,
-            cancelToken: cancelToken, onBytes: onBytes, partPath: partPath);
+            cancelToken: cancelToken,
+            onBytes: onBytes,
+            partPath: partPath,
+            concurrency: archiveConcurrency.clamp(1, 16));
       } on DownloadInterrupt {
         rethrow;
       } catch (_) {
@@ -292,14 +343,24 @@ class DownloadManager {
         );
         await _writeResumeUrl(statePath, u, meta, parsed.archiveUrl);
         zip = await aahClient.downloadArchive(parsed.archiveUrl,
-            cancelToken: cancelToken, onBytes: onBytes, partPath: partPath);
+            cancelToken: cancelToken,
+            onBytes: onBytes,
+            partPath: partPath,
+            concurrency: archiveConcurrency.clamp(1, 16));
       }
-      final paths = await Unpacker().unpackToCache(
-        zip,
-        u.gid,
-        cacheRoot,
-        expectCount: meta.filecount,
-      );
+      late final List<String> paths;
+      try {
+        paths = await Unpacker().unpackToCache(
+          zip,
+          u.gid,
+          cacheRoot,
+          expectCount: meta.filecount,
+        );
+      } catch (_) {
+        _cleanupFile(partPath);
+        _cleanupFile(statePath);
+        rethrow;
+      }
       _cleanupFile(partPath);
       _cleanupFile(statePath);
       pool!.reportSuccess(key);
@@ -378,6 +439,7 @@ class DownloadManager {
     String? imageSize,
     void Function(int done, int total)? onProgress,
     void Function(double frac, String text)? onArchiveProgress,
+    void Function(String text)? onSpeed,
     CancelToken? cancelToken,
     String? resumeId,
   }) async {
@@ -385,8 +447,14 @@ class DownloadManager {
 
     // 1. 直下图廊(最省资源:不消耗密钥/GP,仅用账号限速配额)
     try {
-      final paths = await direct.downloadAll(u, meta, cacheRoot,
-          imageSize: imageSize, onProgress: onProgress);
+      final paths = await direct.downloadAll(
+        u,
+        meta,
+        cacheRoot,
+        imageSize: imageSize,
+        onProgress: onProgress,
+        onBytes: _speedReporter(onSpeed),
+      );
       return DownloadResult(imagePaths: paths, provenance: 'direct');
     } on DownloadInterrupt {
       rethrow; // 取消/暂停:立即中止,不做回退降级
@@ -422,5 +490,22 @@ class DownloadManager {
     }
 
     throw StateError('自动回退链全部失败(直下 → AAH → 官方归档): ${errors.last}');
+  }
+}
+
+class _SpeedMeter {
+  var _lastAt = DateTime.now();
+  var _lastBytes = 0;
+  double _bytesPerSecond = 0;
+
+  String update(int bytes) {
+    final now = DateTime.now();
+    final elapsed = now.difference(_lastAt).inMilliseconds;
+    if (elapsed >= 300 && bytes >= _lastBytes) {
+      _bytesPerSecond = (bytes - _lastBytes) * 1000 / elapsed;
+      _lastBytes = bytes;
+      _lastAt = now;
+    }
+    return '${humanReadableSize(_bytesPerSecond.round())}/s';
   }
 }

@@ -10,6 +10,7 @@ import 'package:dio/dio.dart';
 
 import '../client/url_policy.dart';
 import 'interrupt.dart';
+import 'parallel_archive.dart';
 
 class AahException implements Exception {
   AahException(this.message);
@@ -144,6 +145,7 @@ class AahClient {
     CancelToken? cancelToken,
     void Function(int received, int? total)? onBytes,
     String? partPath,
+    int concurrency = 1,
   }) async {
     final parsed = Uri.tryParse(url);
     if (parsed == null || !_isDownloadableUri(parsed)) {
@@ -152,6 +154,23 @@ class AahClient {
     final tmp = File(partPath ??
         '${Directory.systemTemp.path}/eh2pdf_aah_${DateTime.now().microsecondsSinceEpoch}.part');
     if (partPath != null) tmp.parent.createSync(recursive: true);
+    if (concurrency > 1) {
+      try {
+        return await downloadParallelArchive(
+          dio: _dio,
+          initial: parsed,
+          part: tmp,
+          concurrency: concurrency,
+          maxBytes: maxArchiveBytes,
+          headersFor: (_) => const {},
+          isAllowed: _isDownloadableUri,
+          cancelToken: cancelToken,
+          onBytes: onBytes,
+        );
+      } on ParallelArchiveUnsupported {
+        // 不支持 HEAD/Range 的节点继续使用单流断点续传。
+      }
+    }
     // 断点续传:已存在的分片大小作为起始偏移(修复:此前恒为 0,
     // 恢复任务时未带 Range,整包重下,断点续传实测失效)
     var downloaded = tmp.existsSync() ? tmp.lengthSync() : 0;

@@ -18,6 +18,7 @@ import '../client/session.dart';
 import '../client/url_policy.dart';
 import '../models.dart';
 import 'interrupt.dart';
+import 'parallel_archive.dart';
 
 class OfficialArchiveException implements Exception {
   OfficialArchiveException(this.message);
@@ -70,6 +71,7 @@ class OfficialArchiver {
     CancelToken? cancelToken,
     void Function(int received, int? total)? onBytes,
     String? partPath,
+    int concurrency = 1,
   }) async {
     final url = 'https://${site.host}/archiver.php?gid=$gid&token=$token';
     final initial = Uri.parse(url);
@@ -94,6 +96,23 @@ class OfficialArchiver {
           dltype: dltype,
           cancelToken: cancelToken,
         );
+        if (concurrency > 1) {
+          try {
+            return await downloadParallelArchive(
+              dio: _dio,
+              initial: downloadUri,
+              part: part,
+              concurrency: concurrency,
+              maxBytes: maxArchiveBytes,
+              headersFor: (uri) => _headersFor(session, uri),
+              isAllowed: isAllowedImageUri,
+              cancelToken: cancelToken,
+              onBytes: onBytes,
+            );
+          } on ParallelArchiveUnsupported {
+            // 服务器没有可靠的 HEAD/Range 时回退现有单流续传。
+          }
+        }
         var current = await _get(
           downloadUri,
           _headersFor(session, downloadUri),

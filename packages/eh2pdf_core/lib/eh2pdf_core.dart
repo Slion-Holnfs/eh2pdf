@@ -25,6 +25,7 @@ export 'download/cbz.dart';
 export 'download/aah.dart';
 export 'download/keypool.dart';
 export 'download/official_archive.dart';
+export 'download/parallel_archive.dart';
 export 'download/manager.dart';
 export 'tags/db.dart';
 export 'tags/translate.dart';

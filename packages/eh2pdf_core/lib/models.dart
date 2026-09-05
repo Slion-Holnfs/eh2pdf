@@ -401,10 +401,12 @@ class AppSettings {
     this.timeoutSeconds = 30,
     this.archiveSource = 'auto',
     this.archiveDltype = 'org',
+    this.archiveConcurrency = 4,
     this.directConcurrency = 4,
     this.delayJitter = const [1.0, 4.0],
     this.pdfCover = true,
     this.jpegQuality = 95,
+    this.normalizeImageSize = true,
     this.cjkFont,
     this.userAgent,
     this.globalProxy,
@@ -430,6 +432,9 @@ class AppSettings {
   final int timeoutSeconds;
   final String archiveSource;
   final String archiveDltype;
+
+  /// 单个归档文件的并发 Range 下载路数。
+  final int archiveConcurrency;
   final int directConcurrency;
   final List<double> delayJitter;
 
@@ -438,6 +443,9 @@ class AppSettings {
 
   /// 非 JPEG 图片转 JPEG 的质量(1-100)。
   final int jpegQuality;
+
+  /// 以画廊众数尺寸为基准，等比例规范化 PDF 图片与封面页。
+  final bool normalizeImageSize;
 
   /// 用户指定的 CJK 字体文件路径。
   final String? cjkFont;
@@ -499,7 +507,11 @@ class AppSettings {
         'pack_concurrency': packConcurrency,
         'retry': retry,
         'timeout_seconds': timeoutSeconds,
-        'archive': {'source': archiveSource, 'dltype': archiveDltype},
+        'archive': {
+          'source': archiveSource,
+          'dltype': archiveDltype,
+          'concurrency': archiveConcurrency,
+        },
         'direct': {
           'image_concurrency': directConcurrency,
           'delay_jitter_s': delayJitter,
@@ -508,6 +520,7 @@ class AppSettings {
           'cover': pdfCover,
           'jpeg_quality': jpegQuality,
           'cjk_font': cjkFont,
+          'normalize_image_size': normalizeImageSize,
         },
         'http': {
           'user_agent': userAgent,
@@ -556,6 +569,8 @@ class AppSettings {
           ((json['timeout_seconds'] as num?)?.toInt() ?? 30).clamp(1, 600),
       archiveSource: archive['source'] as String? ?? 'auto',
       archiveDltype: archive['dltype'] as String? ?? 'org',
+      archiveConcurrency:
+          ((archive['concurrency'] as num?)?.toInt() ?? 4).clamp(1, 16),
       directConcurrency:
           ((direct['image_concurrency'] as num?)?.toInt() ?? 4).clamp(1, 16),
       delayJitter: normalizeDelayJitter(
@@ -564,6 +579,7 @@ class AppSettings {
               .map((e) => e.toDouble())),
       pdfCover: pdf['cover'] as bool? ?? true,
       jpegQuality: ((pdf['jpeg_quality'] as num?)?.toInt() ?? 95).clamp(1, 100),
+      normalizeImageSize: pdf['normalize_image_size'] as bool? ?? true,
       cjkFont: pdf['cjk_font'] as String?,
       userAgent: http['user_agent'] as String?,
       globalProxy: http['proxy'] as String?,

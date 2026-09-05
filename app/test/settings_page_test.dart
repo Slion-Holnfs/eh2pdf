@@ -31,6 +31,26 @@ void main() {
     );
   });
 
+  testWidgets('归档线程与图片尺寸规范化使用安全默认值', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('归档下载线程：4'), findsOneWidget);
+    final normalize = tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, '统一图片尺寸'),
+    );
+    expect(normalize.value, isTrue);
+    expect(
+      tester.widgetList<Slider>(find.byType(Slider)).any(
+            (slider) =>
+                slider.max == 16 &&
+                slider.divisions == 15 &&
+                slider.value == 4,
+          ),
+      isTrue,
+    );
+  });
+
   testWidgets('修改设置后退出会询问保存，取消与不保存均可用', (tester) async {
     await tester.pumpWidget(
       MaterialApp(

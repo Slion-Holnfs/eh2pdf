@@ -13,6 +13,8 @@ void main() {
       const s = AppSettings();
       expect(s.maxConcurrency, 4);
       expect(s.directConcurrency, 4);
+      expect(s.archiveConcurrency, 4);
+      expect(s.normalizeImageSize, isTrue);
       expect(s.preferJapaneseTitle, isTrue);
       expect(s.tagDbAutoUpdateHours, 24);
       expect(s.enablePreview, isTrue);
@@ -29,6 +31,8 @@ void main() {
         tagDbAutoUpdateHours: 168,
         maxConcurrency: 16,
         directConcurrency: 8,
+        archiveConcurrency: 12,
+        normalizeImageSize: false,
         enablePreview: false,
         themeMode: 'dark',
         dynamicColor: true,
@@ -40,6 +44,8 @@ void main() {
       expect((j['gallery'] as Map)['prefer_japanese_title'], isFalse);
       expect((j['tags'] as Map)['auto_update_hours'], 168);
       expect((j['preview'] as Map)['enable'], isFalse);
+      expect((j['archive'] as Map)['concurrency'], 12);
+      expect((j['pdf'] as Map)['normalize_image_size'], isFalse);
       expect((j['appearance'] as Map)['theme_mode'], 'dark');
       expect((j['appearance'] as Map)['dynamic_color'], isTrue);
       expect((j['appearance'] as Map)['seed_color'], 0xFF123456);
@@ -50,6 +56,8 @@ void main() {
       expect(r.tagDbAutoUpdateHours, 168);
       expect(r.maxConcurrency, 16);
       expect(r.directConcurrency, 8);
+      expect(r.archiveConcurrency, 12);
+      expect(r.normalizeImageSize, isFalse);
       expect(r.enablePreview, isFalse);
       expect(r.themeMode, 'dark');
       expect(r.dynamicColor, isTrue);
@@ -65,6 +73,8 @@ void main() {
       });
       expect(r.maxConcurrency, 2); // 显式旧值保留
       expect(r.preferJapaneseTitle, isTrue);
+      expect(r.archiveConcurrency, 4);
+      expect(r.normalizeImageSize, isTrue);
       expect(r.tagDbAutoUpdateHours, 24);
       expect(r.enablePreview, isTrue);
       expect(r.themeMode, 'system');

@@ -1,0 +1,336 @@
+/// 支持断点续传的归档并发 Range 下载器。
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:path/path.dart' as p;
+
+import 'interrupt.dart';
+import 'unpack.dart';
+
+class ParallelArchiveUnsupported implements Exception {
+  const ParallelArchiveUnsupported([this.reason = '服务器不支持并发 Range 下载']);
+  final String reason;
+  @override
+  String toString() => reason;
+}
+
+typedef ArchiveHeaders = Map<String, String> Function(Uri uri);
+typedef ArchiveUriValidator = bool Function(Uri uri);
+
+const int _segmentBytes = 8 * 1024 * 1024;
+
+Future<Uint8List> downloadParallelArchive({
+  required Dio dio,
+  required Uri initial,
+  required File part,
+  required int concurrency,
+  required int maxBytes,
+  required ArchiveHeaders headersFor,
+  required ArchiveUriValidator isAllowed,
+  CancelToken? cancelToken,
+  void Function(int received, int? total)? onBytes,
+  int segmentBytes = _segmentBytes,
+}) async {
+  if (concurrency <= 1) throw const ParallelArchiveUnsupported();
+  if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
+  late final ({Uri uri, int total}) probe;
+  try {
+    probe = await _probe(
+      dio: dio,
+      initial: initial,
+      headersFor: headersFor,
+      isAllowed: isAllowed,
+      cancelToken: cancelToken,
+    );
+  } on DioException catch (error) {
+    if (error.type == DioExceptionType.cancel) {
+      throw const DownloadInterrupt();
+    }
+    rethrow;
+  }
+  final total = probe.total;
+  if (total <= 0 || total > maxBytes) {
+    throw StateError('归档大小异常：$total');
+  }
+  if (segmentBytes <= 0)
+    throw ArgumentError.value(segmentBytes, 'segmentBytes');
+  final segmentCount = (total / segmentBytes).ceil();
+  if (segmentCount < 2) {
+    throw const ParallelArchiveUnsupported('归档小于并发下载阈值');
+  }
+
+  await part.parent.create(recursive: true);
+  final state = File('${part.path}.segments.json');
+  final oldTotal = await _readStateTotal(state);
+  if (oldTotal != total) {
+    await _clearSegments(part);
+    await state.writeAsString(jsonEncode({'total': total}), flush: true);
+  }
+
+  await _seedSegmentsFromContiguousPart(
+    part,
+    total,
+    segmentCount,
+    segmentBytes,
+  );
+  final segments = List<File>.generate(
+    segmentCount,
+    (index) => File('${part.path}.segment.$index'),
+  );
+  var received = 0;
+  for (var i = 0; i < segments.length; i++) {
+    final expected = _segmentLength(i, total, segmentBytes);
+    final length = await segments[i].exists() ? await segments[i].length() : 0;
+    if (length > expected) {
+      await segments[i].writeAsBytes(const [], flush: true);
+    } else {
+      received += length;
+    }
+  }
+  onBytes?.call(received, total);
+
+  var next = 0;
+  Future<void> worker() async {
+    while (true) {
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
+      final index = next++;
+      if (index >= segments.length) return;
+      final segment = segments[index];
+      final segmentStart = index * segmentBytes;
+      final segmentEnd = mathMin(total - 1, segmentStart + segmentBytes - 1);
+      final expected = segmentEnd - segmentStart + 1;
+      var local = await segment.exists() ? await segment.length() : 0;
+      if (local >= expected) continue;
+      Object? lastError;
+      for (var attempt = 0; attempt < 4; attempt++) {
+        try {
+          final start = segmentStart + local;
+          final response = await _getRange(
+            dio: dio,
+            initial: probe.uri,
+            start: start,
+            end: segmentEnd,
+            headersFor: headersFor,
+            isAllowed: isAllowed,
+            cancelToken: cancelToken,
+          );
+          final body = response.data;
+          if (body == null) throw StateError('归档分段响应为空');
+          final contentRange = response.headers.value('content-range') ?? '';
+          final match =
+              RegExp(r'^bytes\s+(\d+)-(\d+)/(\d+)$').firstMatch(contentRange);
+          if (response.statusCode != 206 ||
+              match == null ||
+              int.parse(match.group(1)!) != start ||
+              int.parse(match.group(3)!) != total) {
+            await _drain(body);
+            throw const ParallelArchiveUnsupported('服务器未返回有效 Range');
+          }
+          final sink = segment.openWrite(mode: FileMode.append);
+          try {
+            await for (final chunk in body.stream) {
+              if (cancelToken?.isCancelled ?? false) {
+                throw const DownloadInterrupt();
+              }
+              if (local + chunk.length > expected) {
+                throw StateError('归档分段内容超过声明范围');
+              }
+              sink.add(chunk);
+              local += chunk.length;
+              received += chunk.length;
+              onBytes?.call(received, total);
+            }
+          } finally {
+            await sink.close();
+          }
+          if (local != expected) {
+            throw StateError('归档分段下载不完整：$local/$expected');
+          }
+          break;
+        } on DownloadInterrupt {
+          rethrow;
+        } on ParallelArchiveUnsupported {
+          rethrow;
+        } on DioException catch (error) {
+          if (error.type == DioExceptionType.cancel) {
+            throw const DownloadInterrupt();
+          }
+          lastError = error;
+        } catch (error) {
+          lastError = error;
+        }
+        if (attempt == 3) throw StateError('归档分段下载失败：$lastError');
+        await Future<void>.delayed(Duration(seconds: 1 << attempt));
+        local = await segment.exists() ? await segment.length() : 0;
+      }
+    }
+  }
+
+  await Future.wait(
+    List.generate(concurrency.clamp(1, 16), (_) => worker()),
+    eagerError: false,
+  );
+  final sink = part.openWrite(mode: FileMode.write);
+  try {
+    for (final segment in segments) {
+      await sink.addStream(segment.openRead());
+    }
+  } finally {
+    await sink.close();
+  }
+  if (await part.length() != total) {
+    throw StateError('归档合并大小不一致：${await part.length()}/$total');
+  }
+  final bytes = await part.readAsBytes();
+  try {
+    validateZipStructure(bytes);
+  } catch (_) {
+    await _clearSegments(part);
+    await part.writeAsBytes(const [], flush: true);
+    rethrow;
+  }
+  await _clearSegments(part);
+  onBytes?.call(total, total);
+  return bytes;
+}
+
+Future<({Uri uri, int total})> _probe({
+  required Dio dio,
+  required Uri initial,
+  required ArchiveHeaders headersFor,
+  required ArchiveUriValidator isAllowed,
+  CancelToken? cancelToken,
+}) async {
+  var current = initial;
+  for (var hop = 0; hop < 8; hop++) {
+    if (!isAllowed(current)) throw StateError('归档地址不在允许范围内：$current');
+    final response = await dio.head<dynamic>(
+      current.toString(),
+      options: Options(
+        headers: headersFor(current),
+        followRedirects: false,
+        validateStatus: (status) => status != null && status < 400,
+      ),
+      cancelToken: cancelToken,
+    );
+    final status = response.statusCode ?? 0;
+    if (status >= 300) {
+      final location = response.headers.value('location');
+      if (location == null || location.isEmpty) {
+        throw const ParallelArchiveUnsupported('HEAD 重定向缺少地址');
+      }
+      current = current.resolve(location);
+      continue;
+    }
+    final accepts = response.headers.value('accept-ranges')?.toLowerCase();
+    final total = int.tryParse(response.headers.value('content-length') ?? '');
+    if (status != 200 || accepts?.contains('bytes') != true || total == null) {
+      throw const ParallelArchiveUnsupported();
+    }
+    return (uri: current, total: total);
+  }
+  throw const ParallelArchiveUnsupported('HEAD 重定向次数过多');
+}
+
+Future<Response<ResponseBody>> _getRange({
+  required Dio dio,
+  required Uri initial,
+  required int start,
+  required int end,
+  required ArchiveHeaders headersFor,
+  required ArchiveUriValidator isAllowed,
+  CancelToken? cancelToken,
+}) async {
+  var current = initial;
+  for (var hop = 0; hop < 8; hop++) {
+    if (!isAllowed(current)) throw StateError('归档地址不在允许范围内：$current');
+    final response = await dio.get<ResponseBody>(
+      current.toString(),
+      options: Options(
+        headers: {...headersFor(current), 'Range': 'bytes=$start-$end'},
+        responseType: ResponseType.stream,
+        followRedirects: false,
+        validateStatus: (status) => status != null && status < 400,
+      ),
+      cancelToken: cancelToken,
+    );
+    final status = response.statusCode ?? 0;
+    if (status < 300) return response;
+    final location = response.headers.value('location');
+    if (response.data != null) await _drain(response.data!);
+    if (location == null || location.isEmpty) {
+      throw StateError('归档重定向缺少地址');
+    }
+    current = current.resolve(location);
+  }
+  throw StateError('归档重定向次数过多');
+}
+
+Future<void> _seedSegmentsFromContiguousPart(
+  File part,
+  int total,
+  int segmentCount,
+  int segmentBytes,
+) async {
+  if (!await part.exists()) return;
+  final length = await part.length();
+  if (length <= 0 || length > total) return;
+  final input = await part.open();
+  try {
+    for (var i = 0; i < segmentCount; i++) {
+      final segment = File('${part.path}.segment.$i');
+      if (await segment.exists() && await segment.length() > 0) continue;
+      final start = i * segmentBytes;
+      if (start >= length) break;
+      final count =
+          mathMin(_segmentLength(i, total, segmentBytes), length - start);
+      await input.setPosition(start);
+      await segment.writeAsBytes(await input.read(count), flush: false);
+    }
+  } finally {
+    await input.close();
+  }
+}
+
+int _segmentLength(int index, int total, int segmentBytes) =>
+    mathMin(segmentBytes, total - index * segmentBytes);
+
+int mathMin(int a, int b) => a < b ? a : b;
+
+Future<int?> _readStateTotal(File state) async {
+  try {
+    if (!await state.exists()) return null;
+    final json = jsonDecode(await state.readAsString()) as Map<String, dynamic>;
+    return (json['total'] as num?)?.toInt();
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> _clearSegments(File part) async {
+  final dir = part.parent;
+  if (await dir.exists()) {
+    final prefix = '${p.basename(part.path)}.segment.';
+    await for (final entity in dir.list()) {
+      if (entity is File && p.basename(entity.path).startsWith(prefix)) {
+        try {
+          await entity.delete();
+        } catch (_) {}
+      }
+    }
+  }
+  final state = File('${part.path}.segments.json');
+  if (await state.exists()) {
+    try {
+      await state.delete();
+    } catch (_) {}
+  }
+}
+
+Future<void> _drain(ResponseBody body) async {
+  await for (final _ in body.stream) {}
+}

@@ -405,6 +405,7 @@ class AppSettings {
     this.enablePreview = true,
     this.themeMode = 'system',
     this.dynamicColor = false,
+    this.themeSeedColor = 0xFF667A16,
     this.logLevel = 'info',
   });
 
@@ -454,6 +455,9 @@ class AppSettings {
   /// 使用系统动态色（Android 12+ 为壁纸“莫奈”色板）。
   final bool dynamicColor;
 
+  /// 关闭动态色时用于生成 Material 3 色板的 ARGB 种子色。
+  final int themeSeedColor;
+
   /// 最低日志等级：debug / info / warning / error。
   final String logLevel;
 
@@ -502,6 +506,7 @@ class AppSettings {
         'appearance': {
           'theme_mode': themeMode,
           'dynamic_color': dynamicColor,
+          'seed_color': themeSeedColor,
         },
         'log': {'level': logLevel},
       };
@@ -518,6 +523,10 @@ class AppSettings {
     final log = json['log'] as Map<String, dynamic>? ?? const {};
     final rawThemeMode = appearance['theme_mode'] as String? ?? 'system';
     final rawLogLevel = log['level'] as String? ?? 'info';
+    final rawSeedColor = appearance['seed_color'];
+    final parsedSeedColor = rawSeedColor is num
+        ? rawSeedColor.toInt()
+        : int.tryParse('$rawSeedColor');
     return AppSettings(
       processing: json['processing'] as String? ?? 'local',
       downloadDir: json['download_dir'] as String?,
@@ -553,6 +562,11 @@ class AppSettings {
           ? rawThemeMode
           : 'system',
       dynamicColor: appearance['dynamic_color'] as bool? ?? false,
+      themeSeedColor: parsedSeedColor == null ||
+              parsedSeedColor < 0 ||
+              parsedSeedColor > 0xFFFFFFFF
+          ? 0xFF667A16
+          : 0xFF000000 | (parsedSeedColor & 0x00FFFFFF),
       logLevel:
           const {'debug', 'info', 'warning', 'error'}.contains(rawLogLevel)
               ? rawLogLevel

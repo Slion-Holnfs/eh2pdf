@@ -8,12 +8,12 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
-import '../services/app_appearance.dart';
 import '../services/app_log.dart';
 import '../workers/coordinator_host.dart';
 import 'about_page.dart';
 import 'adaptive.dart';
 import 'log_page.dart';
+import 'theme_page.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -43,8 +43,6 @@ class _SettingsPageState extends State<SettingsPage> {
   late int _packConcurrency;
   late bool _pdfCover;
   late double _jpegQuality;
-  late String _themeMode;
-  late bool _dynamicColor;
   late String _logLevel;
   late String _savedDraft;
   bool _allowPop = false;
@@ -73,8 +71,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _packConcurrency = s.packConcurrency;
     _pdfCover = s.pdfCover;
     _jpegQuality = s.jpegQuality.toDouble();
-    _themeMode = s.themeMode;
-    _dynamicColor = s.dynamicColor;
     _logLevel = s.logLevel;
     _savedDraft = _draftSnapshot();
     for (final controller in [
@@ -134,8 +130,6 @@ class _SettingsPageState extends State<SettingsPage> {
     'packConcurrency': _packConcurrency,
     'pdfCover': _pdfCover,
     'jpegQuality': _jpegQuality,
-    'themeMode': _themeMode,
-    'dynamicColor': _dynamicColor,
     'logLevel': _logLevel,
   });
 
@@ -182,8 +176,9 @@ class _SettingsPageState extends State<SettingsPage> {
         preferJapaneseTitle: _preferJapaneseTitle,
         tagDbAutoUpdateHours: _tagDbAutoHours,
         enablePreview: s.enablePreview,
-        themeMode: _themeMode,
-        dynamicColor: _dynamicColor,
+        themeMode: s.themeMode,
+        dynamicColor: s.dynamicColor,
+        themeSeedColor: s.themeSeedColor,
         logLevel: _logLevel,
       );
       await Config(
@@ -192,7 +187,6 @@ class _SettingsPageState extends State<SettingsPage> {
         settings: updated,
       ).save();
       CoordinatorHost.instance.reloadConfig();
-      AppAppearance.instance.reload();
       AppLog.instance.setMinimumLevel(_logLevel);
       if (mounted) {
         setState(() => _savedDraft = _draftSnapshot());
@@ -281,6 +275,16 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  String _themeSummary() {
+    final settings = Config.load().settings;
+    final mode = switch (settings.themeMode) {
+      'light' => '日间',
+      'dark' => '夜间',
+      _ => '跟随系统',
+    };
+    return settings.dynamicColor ? '$mode · 莫奈动态取色' : '$mode · 自定义配色';
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope<Object?>(
@@ -309,24 +313,19 @@ class _SettingsPageState extends State<SettingsPage> {
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
             children: [
               const SectionHeader('设置', subtitle: '更改后记得保存'),
-              _section('外观'),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'system', label: Text('跟随系统')),
-                  ButtonSegment(value: 'light', label: Text('日间')),
-                  ButtonSegment(value: 'dark', label: Text('夜间')),
-                ],
-                selected: {_themeMode},
-                showSelectedIcon: false,
-                onSelectionChanged: (value) =>
-                    setState(() => _themeMode = value.first),
-              ),
-              SwitchListTile(
+              _section('主题'),
+              ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('莫奈动态取色'),
-                subtitle: const Text('使用壁纸或系统强调色；不支持时自动回退'),
-                value: _dynamicColor,
-                onChanged: (value) => setState(() => _dynamicColor = value),
+                leading: const Icon(Icons.palette_outlined),
+                title: const Text('主题设置'),
+                subtitle: Text(_themeSummary()),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => const ThemePage()),
+                  );
+                  if (mounted) setState(() {});
+                },
               ),
               _section('图廊'),
               SwitchListTile(

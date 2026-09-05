@@ -18,6 +18,7 @@ void main() {
       expect(s.enablePreview, isTrue);
       expect(s.themeMode, 'system');
       expect(s.dynamicColor, isFalse);
+      expect(s.themeSeedColor, 0xFF667A16);
       expect(s.logLevel, 'info');
     });
 
@@ -30,6 +31,7 @@ void main() {
         enablePreview: false,
         themeMode: 'dark',
         dynamicColor: true,
+        themeSeedColor: 0xFF123456,
         logLevel: 'warning',
       );
       final j = jsonDecode(jsonEncode(s.toJson())) as Map<String, dynamic>;
@@ -38,6 +40,7 @@ void main() {
       expect((j['preview'] as Map)['enable'], isFalse);
       expect((j['appearance'] as Map)['theme_mode'], 'dark');
       expect((j['appearance'] as Map)['dynamic_color'], isTrue);
+      expect((j['appearance'] as Map)['seed_color'], 0xFF123456);
       expect((j['log'] as Map)['level'], 'warning');
       final r = AppSettings.fromJson(j);
       expect(r.preferJapaneseTitle, isFalse);
@@ -47,6 +50,7 @@ void main() {
       expect(r.enablePreview, isFalse);
       expect(r.themeMode, 'dark');
       expect(r.dynamicColor, isTrue);
+      expect(r.themeSeedColor, 0xFF123456);
       expect(r.logLevel, 'warning');
     });
 
@@ -61,6 +65,7 @@ void main() {
       expect(r.enablePreview, isTrue);
       expect(r.themeMode, 'system');
       expect(r.dynamicColor, isFalse);
+      expect(r.themeSeedColor, 0xFF667A16);
       expect(r.logLevel, 'info');
     });
 
@@ -71,7 +76,20 @@ void main() {
       });
       expect(r.themeMode, 'system');
       expect(r.dynamicColor, isTrue);
+      expect(r.themeSeedColor, 0xFF667A16);
       expect(r.logLevel, 'info');
+    });
+
+    test('主题色兼容 RGB 值并拒绝越界值', () {
+      final rgb = AppSettings.fromJson(const {
+        'appearance': {'seed_color': 0x123456},
+      });
+      expect(rgb.themeSeedColor, 0xFF123456);
+
+      final invalid = AppSettings.fromJson(const {
+        'appearance': {'seed_color': 0x1FFFFFFFF},
+      });
+      expect(invalid.themeSeedColor, 0xFF667A16);
     });
 
     test('升级时忽略已移除的域名前置历史配置', () {

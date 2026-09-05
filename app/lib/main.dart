@@ -56,10 +56,12 @@ class Eh2pdfApp extends StatelessWidget {
           return MaterialApp(
             title: 'EH To PDF',
             theme: AppTheme.light(
-              appearance.dynamicColor ? lightDynamic : null,
+              colorScheme: appearance.dynamicColor ? lightDynamic : null,
+              seedColor: appearance.themeSeedColor,
             ),
             darkTheme: AppTheme.dark(
-              appearance.dynamicColor ? darkDynamic : null,
+              colorScheme: appearance.dynamicColor ? darkDynamic : null,
+              seedColor: appearance.themeSeedColor,
             ),
             themeMode: appearance.themeMode,
             home: const HomePage(),

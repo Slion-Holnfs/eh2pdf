@@ -9,6 +9,7 @@ class AppAppearance extends ChangeNotifier {
 
   String _themeMode = Config.load().settings.themeMode;
   bool _dynamicColor = Config.load().settings.dynamicColor;
+  int _themeSeedColor = Config.load().settings.themeSeedColor;
 
   ThemeMode get themeMode => switch (_themeMode) {
     'light' => ThemeMode.light,
@@ -17,11 +18,13 @@ class AppAppearance extends ChangeNotifier {
   };
 
   bool get dynamicColor => _dynamicColor;
+  Color get themeSeedColor => Color(_themeSeedColor);
 
   void reload() {
     final settings = Config.load().settings;
     _themeMode = settings.themeMode;
     _dynamicColor = settings.dynamicColor;
+    _themeSeedColor = settings.themeSeedColor;
     notifyListeners();
   }
 }

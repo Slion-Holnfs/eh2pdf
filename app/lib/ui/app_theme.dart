@@ -6,19 +6,27 @@ class AppTheme {
 
   // 参考 Seal 的 Material 3 视觉语言：温暖的纸张底色配低饱和橄榄绿，
   // 让主要下载操作突出，同时保持长时间阅读时的舒适度。
-  static const _seed = Color(0xFF667A16);
+  static const defaultSeedColor = Color(0xFF667A16);
 
-  static ThemeData light([ColorScheme? colorScheme]) =>
-      _build(Brightness.light, colorScheme);
+  static ThemeData light({
+    ColorScheme? colorScheme,
+    Color seedColor = defaultSeedColor,
+  }) => _build(Brightness.light, colorScheme, seedColor);
 
-  static ThemeData dark([ColorScheme? colorScheme]) =>
-      _build(Brightness.dark, colorScheme);
+  static ThemeData dark({
+    ColorScheme? colorScheme,
+    Color seedColor = defaultSeedColor,
+  }) => _build(Brightness.dark, colorScheme, seedColor);
 
-  static ThemeData _build(Brightness brightness, ColorScheme? colorScheme) {
+  static ThemeData _build(
+    Brightness brightness,
+    ColorScheme? colorScheme,
+    Color seedColor,
+  ) {
     final scheme =
         colorScheme ??
         ColorScheme.fromSeed(
-          seedColor: _seed,
+          seedColor: seedColor,
           brightness: brightness,
           surface: brightness == Brightness.light
               ? const Color(0xFFFFF9EE)

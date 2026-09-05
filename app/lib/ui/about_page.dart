@@ -93,7 +93,11 @@ class OpenSourcePage extends StatelessWidget {
       '标签翻译数据',
       'https://github.com/EhTagTranslation/Database',
     ),
-    ('Archive at Home', '第三方归档服务', 'https://archive-at-home.org/'),
+    (
+      'Archive at Home',
+      '第三方归档服务 · archive-at-home.org',
+      'https://archive-at-home.org/',
+    ),
     ('Dio', 'HTTP 客户端', 'https://github.com/cfug/dio'),
     ('dart_pdf', 'PDF 生成', 'https://github.com/DavBfr/dart_pdf'),
   ];

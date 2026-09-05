@@ -90,12 +90,14 @@ class PreviewSheet extends StatelessWidget {
                     _chip('分类', preview['category']),
                     _chip('上传者', preview['uploader']),
                     _chip('页数', preview['filecount']?.toString()),
-                    _chip('体积',
-                        preview['size_human'] == null
-                            ? null
-                            : preview['size_estimated'] == true
-                                ? '约 ${preview['size_human']}'
-                                : preview['size_human'] as String?),
+                    _chip(
+                      '体积',
+                      preview['size_human'] == null
+                          ? null
+                          : preview['size_estimated'] == true
+                          ? '约 ${preview['size_human']}'
+                          : preview['size_human'] as String?,
+                    ),
                     _chip('评分', preview['rating']?.toString()),
                     _chip('发布', _fmtDate(preview['posted'] as int?)),
                   ],
@@ -112,7 +114,7 @@ class PreviewSheet extends StatelessWidget {
                   children: [
                     for (final t in tags.take(maxTags)) _tagChip(t),
                     if (tags.length > maxTags)
-                      Chip(label: Text('+${tags.length - maxTags}')),
+                      _block('+${tags.length - maxTags}'),
                   ],
                 ),
               ],
@@ -153,11 +155,7 @@ class PreviewSheet extends StatelessWidget {
     if (value == null) return const SizedBox.shrink();
     final v = '$value';
     if (v.isEmpty || v == 'null') return const SizedBox.shrink();
-    return Chip(
-      label: Text('$label: $v'),
-      visualDensity: VisualDensity.compact,
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    );
+    return _block('$label: $v');
   }
 
   /// 标签 chip:应用 My Tags 高亮(颜色/背景/投票标记,
@@ -167,13 +165,31 @@ class PreviewSheet extends StatelessWidget {
     final fg = _hex(t['color'] as String?);
     final vote = t['vote'] as String?;
     final prefix = vote == 'up' ? '▲' : (vote == 'down' ? '▼' : '');
-    return Chip(
-      label: Text('$prefix${t['display'] as String? ?? ''}'),
-      visualDensity: VisualDensity.compact,
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      backgroundColor: bg,
-      labelStyle: fg != null ? TextStyle(color: fg) : null,
-      side: BorderSide.none,
+    return _block(
+      '$prefix${t['display'] as String? ?? ''}',
+      background: bg,
+      foreground: fg,
+    );
+  }
+
+  Widget _block(String text, {Color? background, Color? foreground}) {
+    return Builder(
+      builder: (context) {
+        final colors = Theme.of(context).colorScheme;
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: background ?? colors.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: colors.outlineVariant),
+          ),
+          child: Text(
+            text,
+            style: Theme.of(context).textTheme.labelMedium
+                ?.copyWith(color: foreground),
+          ),
+        );
+      },
     );
   }
 

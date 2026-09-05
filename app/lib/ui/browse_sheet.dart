@@ -13,6 +13,16 @@ import 'package:flutter/material.dart';
 import '../state.dart';
 import 'cover_image.dart';
 
+List<GalleryEntry> appendUniqueGalleryEntries(
+  Iterable<GalleryEntry> existing,
+  Iterable<GalleryEntry> incoming,
+) {
+  final result = existing.toList();
+  final known = result.map((e) => e.gid).toSet();
+  result.addAll(incoming.where((e) => known.add(e.gid)));
+  return result;
+}
+
 class BrowseSheet extends StatefulWidget {
   const BrowseSheet({super.key});
 
@@ -22,10 +32,17 @@ class BrowseSheet extends StatefulWidget {
 
 class _BrowseSheetState extends State<BrowseSheet> {
   String _kind = 'favorites';
-  int _page = 0;
+  int _nextPage = 0;
   String? _account;
   final _termController = TextEditingController();
   final _selected = <int>{};
+  final _entries = <GalleryEntry>[];
+  final _scrollController = ScrollController();
+  bool _hasMore = true;
+  String? _loadError;
+  int? _awaitingPage;
+  String _awaitingKind = 'favorites';
+  String _awaitingTerm = '';
 
   // tag 联想(镜像 JHenTai search_page_logic_mixin:300ms 防抖 + searchTags)
   TagDb? _tagDb;
@@ -40,8 +57,9 @@ class _BrowseSheetState extends State<BrowseSheet> {
   void initState() {
     super.initState();
     AppState.instance.addListener(_onState);
+    _scrollController.addListener(_onScroll);
     _account = _accounts.isEmpty ? null : _accounts.first.name;
-    _fetch();
+    _fetch(reset: true);
     _loadTagDb();
   }
 
@@ -51,11 +69,62 @@ class _BrowseSheetState extends State<BrowseSheet> {
     _termController.dispose();
     _debounce?.cancel();
     _searchFocus.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
   void _onState() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final state = AppState.instance;
+    final requestedPage = _awaitingPage;
+    var fetchCurrentView = false;
+    if (requestedPage != null && !state.browseLoading) {
+      _awaitingPage = null;
+      final stillCurrent =
+          _kind == _awaitingKind &&
+          (_kind != 'search' || _termController.text.trim() == _awaitingTerm);
+      final matches =
+          state.browseError == null &&
+          stillCurrent &&
+          state.browseResultKind == _awaitingKind &&
+          state.browseResultTerm == _awaitingTerm &&
+          state.browseResultPage == requestedPage;
+      if (matches) {
+        _loadError = null;
+        final incoming = state.browseEntries;
+        if (requestedPage == 0) {
+          _entries
+            ..clear()
+            ..addAll(incoming);
+        } else {
+          final merged = appendUniqueGalleryEntries(_entries, incoming);
+          _entries
+            ..clear()
+            ..addAll(merged);
+        }
+        _nextPage = requestedPage + 1;
+        _hasMore = incoming.isNotEmpty;
+      } else if (stillCurrent &&
+          state.browseResultKind == _awaitingKind &&
+          state.browseResultTerm == _awaitingTerm &&
+          state.browseResultPage == requestedPage) {
+        _loadError = state.browseError;
+      } else if (!stillCurrent) {
+        fetchCurrentView = true;
+      }
+    }
+    setState(() {});
+    if (fetchCurrentView) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _fetch());
+    }
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients ||
+        _scrollController.position.extentAfter > 320) {
+      return;
+    }
+    _fetch();
   }
 
   /// 载入 EhTagTranslation 汉化库(标签翻译 + 联想);缺失时后台下载。
@@ -74,14 +143,34 @@ class _BrowseSheetState extends State<BrowseSheet> {
     }
   }
 
-  void _fetch() {
-    if (_kind == 'search') {
-      final term = _termController.text.trim();
-      if (term.isEmpty) return;
-      AppState.instance.browseSearch(term, page: _page, accountName: _account);
-    } else {
-      AppState.instance.browseFavorites(page: _page, accountName: _account);
+  void _fetch({bool reset = false}) {
+    final state = AppState.instance;
+    if (reset) {
+      _entries.clear();
+      _selected.clear();
+      _nextPage = 0;
+      _hasMore = true;
+      _loadError = null;
+      state.clearBrowseResults();
     }
+    if (state.browseLoading || _awaitingPage != null || !_hasMore) return;
+    final term = _termController.text.trim();
+    _loadError = null;
+    if (_kind == 'search') {
+      if (term.isEmpty) {
+        _hasMore = false;
+        state.clearBrowseResults();
+        if (mounted) setState(() {});
+        return;
+      }
+      _awaitingTerm = term;
+      state.browseSearch(term, page: _nextPage, accountName: _account);
+    } else {
+      _awaitingTerm = '';
+      state.browseFavorites(page: _nextPage, accountName: _account);
+    }
+    _awaitingKind = _kind;
+    _awaitingPage = _nextPage;
   }
 
   // ------------------------------------------------------------ tag 联想
@@ -223,7 +312,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
   void _enqueueSelected() {
     final state = AppState.instance;
     final urls = [
-      for (final e in state.browseEntries)
+      for (final e in _entries)
         if (_selected.contains(e.gid)) e.galleryUrl,
     ];
     if (urls.isEmpty) return;
@@ -258,10 +347,12 @@ class _BrowseSheetState extends State<BrowseSheet> {
                         for (final a in _accounts)
                           DropdownMenuItem(value: a.name, child: Text(a.name)),
                       ],
-                      onChanged: (v) {
-                        setState(() => _account = v);
-                        _fetch();
-                      },
+                      onChanged: state.browseLoading
+                          ? null
+                          : (v) {
+                              setState(() => _account = v);
+                              _fetch(reset: true);
+                            },
                     ),
                   IconButton(
                     icon: const Icon(Icons.close),
@@ -284,11 +375,9 @@ class _BrowseSheetState extends State<BrowseSheet> {
                     onSelectionChanged: (s) {
                       setState(() {
                         _kind = s.first;
-                        _page = 0;
-                        _selected.clear();
                         _suggestions = const [];
                       });
-                      _fetch();
+                      _fetch(reset: true);
                     },
                   );
                   final search = TextField(
@@ -296,20 +385,18 @@ class _BrowseSheetState extends State<BrowseSheet> {
                     focusNode: _searchFocus,
                     decoration: InputDecoration(
                       isDense: true,
-                      hintText: '搜索关键词(支持 tag 联想,可输入中文)',
+                      hintText: '搜索关键词或标签',
                       suffixIcon: IconButton(
                         tooltip: '搜索',
                         icon: const Icon(Icons.search_rounded),
                         onPressed: () {
-                          _page = 0;
-                          _fetch();
+                          _fetch(reset: true);
                         },
                       ),
                     ),
                     onChanged: _onSearchChanged,
                     onSubmitted: (_) {
-                      _page = 0;
-                      _fetch();
+                      _fetch(reset: true);
                     },
                   );
                   if (_kind != 'search') {
@@ -377,28 +464,46 @@ class _BrowseSheetState extends State<BrowseSheet> {
               const Padding(
                 padding: EdgeInsets.all(12),
                 child: Text(
-                  '没有启用的账号:收藏夹/搜索需要登录态。请先在「账号」页添加。',
+                  '请先添加并启用账号',
                   style: TextStyle(color: Colors.orange),
                 ),
               ),
             Expanded(
-              child: state.browseLoading
+              child: state.browseLoading && _entries.isEmpty
                   ? const Center(child: CircularProgressIndicator())
-                  : state.browseError != null
+                  : _loadError != null && _entries.isEmpty
+                  ? Center(child: _loadErrorView(context, compact: false))
+                  : _entries.isEmpty
                   ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(
-                          state.browseError!,
-                          style: const TextStyle(color: Colors.red),
-                        ),
+                      child: Text(
+                        _kind == 'search' && _termController.text.trim().isEmpty
+                            ? '输入关键词开始搜索'
+                            : '没有结果',
                       ),
                     )
-                  : state.browseEntries.isEmpty
-                  ? const Center(child: Text('(无结果)'))
                   : ListView.builder(
-                      itemCount: state.browseEntries.length,
-                      itemBuilder: (_, i) => _entryTile(state.browseEntries[i]),
+                      controller: _scrollController,
+                      itemCount:
+                          _entries.length +
+                          (state.browseLoading ||
+                                  !_hasMore ||
+                                  _loadError != null
+                              ? 1
+                              : 0),
+                      itemBuilder: (_, i) {
+                        if (i < _entries.length) return _entryTile(_entries[i]);
+                        if (_loadError != null) {
+                          return _loadErrorView(context, compact: true);
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.all(18),
+                          child: Center(
+                            child: state.browseLoading
+                                ? const CircularProgressIndicator()
+                                : const Text('已加载全部'),
+                          ),
+                        );
+                      },
                     ),
             ),
             Padding(
@@ -406,30 +511,6 @@ class _BrowseSheetState extends State<BrowseSheet> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final compact = constraints.maxWidth < 560;
-                  final pager = Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton.filledTonal(
-                        tooltip: '上一页',
-                        icon: const Icon(Icons.chevron_left),
-                        onPressed: _page == 0
-                            ? null
-                            : () {
-                                _page--;
-                                _fetch();
-                              },
-                      ),
-                      Text('第 ${_page + 1} 页'),
-                      IconButton.filledTonal(
-                        tooltip: '下一页',
-                        icon: const Icon(Icons.chevron_right),
-                        onPressed: () {
-                          _page++;
-                          _fetch();
-                        },
-                      ),
-                    ],
-                  );
                   final add = FilledButton.icon(
                     onPressed: _selected.isEmpty ? null : _enqueueSelected,
                     icon: const Icon(Icons.playlist_add),
@@ -439,10 +520,10 @@ class _BrowseSheetState extends State<BrowseSheet> {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(children: [pager, const Spacer(), add]),
+                        Align(alignment: Alignment.centerRight, child: add),
                         const SizedBox(height: 6),
                         Text(
-                          '按首页设置入队(${AppState.instance.homeSettings.label})',
+                          '使用首页配置：${AppState.instance.homeSettings.label}',
                           style: Theme.of(context).textTheme.bodySmall,
                           textAlign: TextAlign.center,
                         ),
@@ -451,11 +532,9 @@ class _BrowseSheetState extends State<BrowseSheet> {
                   }
                   return Row(
                     children: [
-                      pager,
-                      const SizedBox(width: 12),
                       Expanded(
                         child: Text(
-                          '按首页设置入队(${AppState.instance.homeSettings.label})',
+                          '使用首页配置：${AppState.instance.homeSettings.label}',
                           style: Theme.of(context).textTheme.bodySmall,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -468,6 +547,30 @@ class _BrowseSheetState extends State<BrowseSheet> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _loadErrorView(BuildContext context, {required bool compact}) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            _loadError ?? '加载失败',
+            maxLines: compact ? 2 : 5,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+          const SizedBox(height: 8),
+          TextButton.icon(
+            onPressed: _fetch,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('重试'),
+          ),
+        ],
       ),
     );
   }

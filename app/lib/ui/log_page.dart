@@ -34,7 +34,7 @@ class _LogPageState extends State<LogPage> {
     await Clipboard.setData(ClipboardData(text: text));
     if (mounted) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('日志已复制到剪切板')));
+          .showSnackBar(const SnackBar(content: Text('日志已复制')));
     }
   }
 
@@ -42,7 +42,7 @@ class _LogPageState extends State<LogPage> {
     final ok = await showEhConfirm(
       context,
       title: '清空日志',
-      content: '这会清空当前日志文件，是否继续？',
+      content: '确定清空全部日志？',
       okText: '清空',
       danger: true,
     );
@@ -86,7 +86,7 @@ class _LogPageState extends State<LogPage> {
                         children: [
                           Expanded(
                             child: Text(
-                              '保留最近 ${entries.length} 条 · ${log.filePath}',
+                              '${entries.length} 条 · ${log.filePath}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,

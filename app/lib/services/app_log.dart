@@ -49,12 +49,14 @@ class AppLog extends ChangeNotifier {
   final Map<String, String> _taskSignatures = {};
   Future<void> _writeTail = Future<void>.value();
   File? _file;
+  String _minimumLevel = 'info';
 
   List<AppLogEntry> get entries => List.unmodifiable(_entries.reversed);
   String get filePath =>
       _file?.path ?? p.join(Config.dataDirPath, 'eh2pdf.log');
 
   Future<void> init() async {
+    _minimumLevel = Config.load().settings.logLevel;
     final file = File(filePath);
     _file = file;
     await file.parent.create(recursive: true);
@@ -77,10 +79,21 @@ class AppLog extends ChangeNotifier {
   }
 
   void info(String message) => add('info', message);
+  void debug(String message) => add('debug', message);
   void warning(String message) => add('warning', message);
   void error(String message) => add('error', message);
 
+  String get minimumLevel => _minimumLevel;
+
+  void setMinimumLevel(String level) {
+    if (const {'debug', 'info', 'warning', 'error'}.contains(level)) {
+      _minimumLevel = level;
+    }
+  }
+
   void add(String level, String message) {
+    const ranks = {'debug': 0, 'info': 1, 'warning': 2, 'error': 3};
+    if ((ranks[level] ?? 1) < (ranks[_minimumLevel] ?? 1)) return;
     final entry = AppLogEntry(DateTime.now(), level, message);
     _entries.add(entry);
     if (_entries.length > _memoryLimit) _entries.removeAt(0);

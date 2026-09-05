@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path_provider/path_provider.dart';
@@ -9,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'platform/services.dart';
 import 'services/tagdb_updater.dart';
 import 'services/app_log.dart';
+import 'services/app_appearance.dart';
 import 'state.dart';
 import 'ui/home_page.dart';
 import 'ui/app_theme.dart';
@@ -46,13 +48,25 @@ class Eh2pdfApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'EH To PDF',
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
-      themeMode: ThemeMode.system,
-      home: const HomePage(),
-      debugShowCheckedModeBanner: false,
+    return DynamicColorBuilder(
+      builder: (lightDynamic, darkDynamic) => AnimatedBuilder(
+        animation: AppAppearance.instance,
+        builder: (context, _) {
+          final appearance = AppAppearance.instance;
+          return MaterialApp(
+            title: 'EH To PDF',
+            theme: AppTheme.light(
+              appearance.dynamicColor ? lightDynamic : null,
+            ),
+            darkTheme: AppTheme.dark(
+              appearance.dynamicColor ? darkDynamic : null,
+            ),
+            themeMode: appearance.themeMode,
+            home: const HomePage(),
+            debugShowCheckedModeBanner: false,
+          );
+        },
+      ),
     );
   }
 }

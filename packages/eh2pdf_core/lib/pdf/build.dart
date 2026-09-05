@@ -1,4 +1,4 @@
-/// PDF 组装:封面页(可选,第 1 页)+ 图片页。
+/// PDF 组装：封面页（可选，尺寸对齐首图）+ 图片页。
 /// 每页尺寸 = 图片显示尺寸(96dpi 换算点)→ 页面方向自动跟随图片(需求 5)。
 /// JPEG 直嵌(DCTDecode,不重压缩);非 JPEG 经 isolate 池转 JPEG。
 ///
@@ -33,6 +33,12 @@ final IsolatePool _sharedTranscodePool = IsolatePool();
 (int, int) imageDimensions(Uint8List bytes) {
   final image = pw.MemoryImage(bytes);
   return (image.width!, image.height!);
+}
+
+/// 与图片页完全相同的 PDF 页面尺寸（96 dpi 像素换算为 72 dpi 点）。
+PdfPageFormat imagePageFormat(Uint8List bytes) {
+  final (width, height) = imageDimensions(bytes);
+  return PdfPageFormat(width * 72.0 / 96.0, height * 72.0 / 96.0);
 }
 
 /// 顶层函数(供 isolate 执行):解码任意图片 → JPEG 字节。
@@ -258,6 +264,9 @@ Future<File> _packWorker(PdfBuildOptions o) async {
       userAgent: o.userAgent,
     ).resolve(configured: o.cjkFont);
     if (font != null) {
+      final firstPageFormat = o.imagePaths.isEmpty
+          ? PdfPageFormat.a4
+          : imagePageFormat(await File(o.imagePaths.first).readAsBytes());
       final tagDb = (o.tagNamespaces.isEmpty && o.tagTags.isEmpty)
           ? null
           : TagDb(
@@ -265,8 +274,12 @@ Future<File> _packWorker(PdfBuildOptions o) async {
               tags: o.tagTags,
               version: '',
             );
-      doc.addPage(
-          CoverBuilder.buildPage(meta: o.meta!, font: font, tagDb: tagDb));
+      doc.addPage(CoverBuilder.buildPage(
+        meta: o.meta!,
+        font: font,
+        tagDb: tagDb,
+        pageFormat: firstPageFormat,
+      ));
     }
   }
 

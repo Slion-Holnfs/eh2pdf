@@ -209,7 +209,13 @@ class ConvertCommand extends Command<void> {
         _log('(未找到 CJK 字体,跳过封面)');
       } else {
         coverPage = CoverBuilder.buildPage(
-            meta: meta, font: font, tagDb: tagDb);
+          meta: meta,
+          font: font,
+          tagDb: tagDb,
+          pageFormat: imagePageFormat(
+            await File(result.imagePaths.first).readAsBytes(),
+          ),
+        );
         if (tagDb == null) _log('(标签汉化库不可用,封面标签显示原文)');
       }
     }

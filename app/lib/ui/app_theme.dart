@@ -8,18 +8,22 @@ class AppTheme {
   // 让主要下载操作突出，同时保持长时间阅读时的舒适度。
   static const _seed = Color(0xFF667A16);
 
-  static ThemeData light() => _build(Brightness.light);
+  static ThemeData light([ColorScheme? colorScheme]) =>
+      _build(Brightness.light, colorScheme);
 
-  static ThemeData dark() => _build(Brightness.dark);
+  static ThemeData dark([ColorScheme? colorScheme]) =>
+      _build(Brightness.dark, colorScheme);
 
-  static ThemeData _build(Brightness brightness) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: _seed,
-      brightness: brightness,
-      surface: brightness == Brightness.light
-          ? const Color(0xFFFFF9EE)
-          : const Color(0xFF14160F),
-    );
+  static ThemeData _build(Brightness brightness, ColorScheme? colorScheme) {
+    final scheme =
+        colorScheme ??
+        ColorScheme.fromSeed(
+          seedColor: _seed,
+          brightness: brightness,
+          surface: brightness == Brightness.light
+              ? const Color(0xFFFFF9EE)
+              : const Color(0xFF14160F),
+        );
     final base = ThemeData(
       colorScheme: scheme,
       brightness: brightness,

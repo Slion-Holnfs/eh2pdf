@@ -13,10 +13,17 @@ import 'accounts_page.dart';
 import 'browse_sheet.dart';
 import 'confirm_dialog.dart';
 import 'keys_page.dart';
-import 'log_page.dart';
 import 'preview_sheet.dart';
 import 'settings_page.dart';
 import 'adaptive.dart';
+
+bool selectionHasCancellableTasks(Iterable<ConvertTask> tasks) => tasks.any(
+  (t) =>
+      t.state == TaskState.queued ||
+      t.state == TaskState.running ||
+      t.state == TaskState.awaitingConfirm ||
+      t.state == TaskState.paused,
+);
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -325,8 +332,6 @@ class _HomePageState extends State<HomePage> {
           _openPage(const AccountsPage());
         case 'keys':
           _openPage(const KeysPage());
-        case 'logs':
-          _openPage(const LogPage());
         case 'settings':
           _openPage(const SettingsPage());
       }
@@ -351,15 +356,6 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
       PopupMenuItem(
-        value: 'logs',
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.receipt_long_outlined),
-          title: Text('运行日志'),
-        ),
-      ),
-      PopupMenuItem(
         value: 'settings',
         child: ListTile(
           dense: true,
@@ -374,6 +370,15 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final state = AppState.instance;
+    final selectedTasks = state.tasks.where((t) => _selected.contains(t.id));
+    final canPause = selectedTasks.any(
+      (t) =>
+          t.state == TaskState.queued ||
+          t.state == TaskState.running ||
+          t.state == TaskState.awaitingConfirm,
+    );
+    final canResume = selectedTasks.any((t) => t.state == TaskState.paused);
+    final canCancel = selectionHasCancellableTasks(selectedTasks);
     return LayoutBuilder(
       builder: (context, constraints) {
         final desktop = constraints.maxWidth >= AppBreakpoints.wide;
@@ -439,11 +444,6 @@ class _HomePageState extends State<HomePage> {
                           label: Text('密钥'),
                         ),
                         NavigationRailDestination(
-                          icon: Icon(Icons.receipt_long_outlined),
-                          selectedIcon: Icon(Icons.receipt_long_rounded),
-                          label: Text('日志'),
-                        ),
-                        NavigationRailDestination(
                           icon: Icon(Icons.tune_outlined),
                           selectedIcon: Icon(Icons.tune_rounded),
                           label: Text('设置'),
@@ -458,8 +458,6 @@ class _HomePageState extends State<HomePage> {
                           case 3:
                             _openPage(const KeysPage());
                           case 4:
-                            _openPage(const LogPage());
-                          case 5:
                             _openPage(const SettingsPage());
                         }
                       },
@@ -520,18 +518,23 @@ class _HomePageState extends State<HomePage> {
                           IconButton(
                             tooltip: '批量暂停',
                             icon: const Icon(Icons.pause_circle_outline),
-                            onPressed: () => _batchAction('pause'),
+                            onPressed: canPause
+                                ? () => _batchAction('pause')
+                                : null,
                           ),
                           IconButton(
                             tooltip: '批量继续',
                             icon: const Icon(Icons.play_circle_outline),
-                            onPressed: () => _batchAction('resume'),
+                            onPressed: canResume
+                                ? () => _batchAction('resume')
+                                : null,
                           ),
-                          IconButton(
-                            tooltip: '批量取消',
-                            icon: const Icon(Icons.close),
-                            onPressed: () => _batchAction('cancel'),
-                          ),
+                          if (canCancel)
+                            IconButton(
+                              tooltip: '批量取消任务',
+                              icon: const Icon(Icons.close),
+                              onPressed: () => _batchAction('cancel'),
+                            ),
                           IconButton(
                             tooltip: '批量删除',
                             icon: const Icon(Icons.delete_outline),

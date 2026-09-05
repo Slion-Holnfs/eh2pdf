@@ -1,4 +1,4 @@
-/// 封面页:标题 / 链接 / 元信息 / 汉化标签(需求 8)。A4 竖版,纯文本页(可选中)。
+/// 封面页：标题、链接、元信息与汉化标签。页面尺寸由调用方对齐首图。
 library;
 
 import 'package:pdf/pdf.dart';
@@ -88,6 +88,7 @@ class CoverBuilder {
     required GalleryMeta meta,
     required pw.Font font,
     TagDb? tagDb,
+    PdfPageFormat pageFormat = PdfPageFormat.a4,
   }) {
     // 关键:CJK 回退字体(如 DroidSansFallback)通常不含拉丁字形,
     // pw.Text 遇到不支持的字符会静默丢弃 → 必须提供 fontFallback。
@@ -122,8 +123,13 @@ class CoverBuilder {
     }
 
     return pw.Page(
-      pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.all(36),
+      pageFormat: pageFormat,
+      margin: pw.EdgeInsets.all(
+        (pageFormat.width < pageFormat.height
+                ? pageFormat.width
+                : pageFormat.height) *
+            0.06,
+      ),
       build: (ctx) => pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [

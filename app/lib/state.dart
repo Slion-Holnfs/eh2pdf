@@ -18,6 +18,9 @@ class AppState extends ChangeNotifier {
   List<GalleryEntry> browseEntries = [];
   String? browseError;
   bool browseLoading = false;
+  String browseResultKind = 'favorites';
+  String browseResultTerm = '';
+  int browseResultPage = 0;
   bool ready = false;
   String? lastError;
 
@@ -106,10 +109,16 @@ class AppState extends ChangeNotifier {
         ];
         browseError = null;
         browseLoading = false;
+        browseResultKind = m['kind'] as String? ?? 'favorites';
+        browseResultTerm = m['term'] as String? ?? '';
+        browseResultPage = (m['page'] as num?)?.toInt() ?? 0;
         notifyListeners();
       case 'browse_error':
         browseError = m['message'] as String? ?? '浏览失败';
         browseLoading = false;
+        browseResultKind = m['kind'] as String? ?? 'favorites';
+        browseResultTerm = m['term'] as String? ?? '';
+        browseResultPage = (m['page'] as num?)?.toInt() ?? 0;
         notifyListeners();
       case 'removed':
         _tasks.remove(m['task_id'] as String?);
@@ -206,6 +215,7 @@ class AppState extends ChangeNotifier {
   void clearAll() => CoordinatorHost.instance.clearAll();
 
   void browseFavorites({int page = 0, String? accountName}) {
+    if (page == 0) browseEntries = [];
     browseLoading = true;
     browseError = null;
     notifyListeners();
@@ -217,6 +227,7 @@ class AppState extends ChangeNotifier {
   }
 
   void browseSearch(String term, {int page = 0, String? accountName}) {
+    if (page == 0) browseEntries = [];
     browseLoading = true;
     browseError = null;
     notifyListeners();
@@ -226,6 +237,12 @@ class AppState extends ChangeNotifier {
       page: page,
       accountName: accountName,
     );
+  }
+
+  void clearBrowseResults() {
+    browseEntries = [];
+    browseError = null;
+    notifyListeners();
   }
 
   /// 追加多个 URL 入队(批量队列)。

@@ -1475,10 +1475,19 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
                   site: site, page: page, accountName: accountName);
           replyTo.send({
             'type': 'browse_result',
+            'kind': kind,
+            'term': msg['term'] as String? ?? '',
+            'page': page,
             'entries': [for (final e in entries) e.toJson()],
           });
         } catch (e) {
-          replyTo.send({'type': 'browse_error', 'message': '$e'});
+          replyTo.send({
+            'type': 'browse_error',
+            'kind': msg['kind'] as String? ?? 'favorites',
+            'term': msg['term'] as String? ?? '',
+            'page': (msg['page'] as num?)?.toInt() ?? 0,
+            'message': '$e',
+          });
         }
       case 'shutdown':
         await coord.dispose();

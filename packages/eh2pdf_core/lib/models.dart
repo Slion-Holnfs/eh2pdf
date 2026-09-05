@@ -403,6 +403,9 @@ class AppSettings {
     this.preferJapaneseTitle = true,
     this.tagDbAutoUpdateHours = 24,
     this.enablePreview = true,
+    this.themeMode = 'system',
+    this.dynamicColor = false,
+    this.logLevel = 'info',
   });
 
   final String processing;
@@ -444,6 +447,15 @@ class AppSettings {
   /// 转前预览开关(默认 true):关闭后 requireConfirm 的任务也直接开始
   /// 下载,不再进入 awaitingConfirm。
   final bool enablePreview;
+
+  /// 界面主题：system / light / dark。
+  final String themeMode;
+
+  /// 使用系统动态色（Android 12+ 为壁纸“莫奈”色板）。
+  final bool dynamicColor;
+
+  /// 最低日志等级：debug / info / warning / error。
+  final String logLevel;
 
   /// 将用户配置的重试次数限制在可控范围内。
   int get retryAttempts => retry.clamp(1, 10);
@@ -487,6 +499,11 @@ class AppSettings {
         'gallery': {'prefer_japanese_title': preferJapaneseTitle},
         'tags': {'auto_update_hours': tagDbAutoUpdateHours},
         'preview': {'enable': enablePreview},
+        'appearance': {
+          'theme_mode': themeMode,
+          'dynamic_color': dynamicColor,
+        },
+        'log': {'level': logLevel},
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -497,6 +514,10 @@ class AppSettings {
     final gallery = json['gallery'] as Map<String, dynamic>? ?? const {};
     final tags = json['tags'] as Map<String, dynamic>? ?? const {};
     final preview = json['preview'] as Map<String, dynamic>? ?? const {};
+    final appearance = json['appearance'] as Map<String, dynamic>? ?? const {};
+    final log = json['log'] as Map<String, dynamic>? ?? const {};
+    final rawThemeMode = appearance['theme_mode'] as String? ?? 'system';
+    final rawLogLevel = log['level'] as String? ?? 'info';
     return AppSettings(
       processing: json['processing'] as String? ?? 'local',
       downloadDir: json['download_dir'] as String?,
@@ -528,6 +549,14 @@ class AppSettings {
       tagDbAutoUpdateHours:
           ((tags['auto_update_hours'] as num?)?.toInt() ?? 24).clamp(0, 8760),
       enablePreview: preview['enable'] as bool? ?? true,
+      themeMode: const {'system', 'light', 'dark'}.contains(rawThemeMode)
+          ? rawThemeMode
+          : 'system',
+      dynamicColor: appearance['dynamic_color'] as bool? ?? false,
+      logLevel:
+          const {'debug', 'info', 'warning', 'error'}.contains(rawLogLevel)
+              ? rawLogLevel
+              : 'info',
     );
   }
 }

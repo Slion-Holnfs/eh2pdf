@@ -44,7 +44,7 @@ Map<String, Object> _extractPdfEvidence(String raw) {
 }
 
 void main() {
-  test('封面第 1 页(A4)+ PNG 转码页(需求 8 + 非 JPEG 转码)', () async {
+  test('封面与第一张图片尺寸一致 + PNG 转码页', () async {
     final font = await FontResolver().resolve();
     if (font == null) {
       markTestSkipped('本机无 CJK 字体,跳过封面测试');
@@ -60,11 +60,15 @@ void main() {
       tags: ['language:chinese', 'female:tanlines'],
       filecount: 1,
     );
-    final cover = CoverBuilder.buildPage(meta: meta, font: font);
-
     final dir = await Directory.systemTemp.createTemp('pdf_cover_test');
     final png = '${dir.path}/001.png';
-    File(png).writeAsBytesSync(_png(200, 100));
+    final firstImage = _png(800, 1200);
+    File(png).writeAsBytesSync(firstImage);
+    final cover = CoverBuilder.buildPage(
+      meta: meta,
+      font: font,
+      pageFormat: imagePageFormat(firstImage),
+    );
     final out = '${dir.path}/out.pdf';
 
     await PdfBuilder.build(
@@ -83,11 +87,11 @@ void main() {
         .toList();
     expect(boxes.length, 2, reason: '封面 1 页 + 图片 1 页');
     final (cw, ch) = boxes[0];
-    expect(cw, closeTo(595.28, 1.0), reason: '封面为 A4');
-    expect(ch, closeTo(841.89, 1.0));
+    expect(cw, closeTo(600.0, 0.5), reason: '封面宽度跟随首图');
+    expect(ch, closeTo(900.0, 0.5), reason: '封面高度跟随首图');
     final (pw, ph) = boxes[1];
-    expect(pw, closeTo(150.0, 0.5), reason: '200px@96dpi = 150pt');
-    expect(ph, closeTo(75.0, 0.5));
+    expect(pw, closeTo(600.0, 0.5), reason: '800px@96dpi = 600pt');
+    expect(ph, closeTo(900.0, 0.5));
     await dir.delete(recursive: true);
   });
 

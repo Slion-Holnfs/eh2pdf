@@ -16,6 +16,9 @@ void main() {
       expect(s.preferJapaneseTitle, isTrue);
       expect(s.tagDbAutoUpdateHours, 24);
       expect(s.enablePreview, isTrue);
+      expect(s.themeMode, 'system');
+      expect(s.dynamicColor, isFalse);
+      expect(s.logLevel, 'info');
     });
 
     test('新字段 JSON round-trip', () {
@@ -25,17 +28,26 @@ void main() {
         maxConcurrency: 16,
         directConcurrency: 8,
         enablePreview: false,
+        themeMode: 'dark',
+        dynamicColor: true,
+        logLevel: 'warning',
       );
       final j = jsonDecode(jsonEncode(s.toJson())) as Map<String, dynamic>;
       expect((j['gallery'] as Map)['prefer_japanese_title'], isFalse);
       expect((j['tags'] as Map)['auto_update_hours'], 168);
       expect((j['preview'] as Map)['enable'], isFalse);
+      expect((j['appearance'] as Map)['theme_mode'], 'dark');
+      expect((j['appearance'] as Map)['dynamic_color'], isTrue);
+      expect((j['log'] as Map)['level'], 'warning');
       final r = AppSettings.fromJson(j);
       expect(r.preferJapaneseTitle, isFalse);
       expect(r.tagDbAutoUpdateHours, 168);
       expect(r.maxConcurrency, 16);
       expect(r.directConcurrency, 8);
       expect(r.enablePreview, isFalse);
+      expect(r.themeMode, 'dark');
+      expect(r.dynamicColor, isTrue);
+      expect(r.logLevel, 'warning');
     });
 
     test('旧配置缺字段 → 新默认值(向后兼容)', () {
@@ -47,6 +59,19 @@ void main() {
       expect(r.preferJapaneseTitle, isTrue);
       expect(r.tagDbAutoUpdateHours, 24);
       expect(r.enablePreview, isTrue);
+      expect(r.themeMode, 'system');
+      expect(r.dynamicColor, isFalse);
+      expect(r.logLevel, 'info');
+    });
+
+    test('非法外观与日志配置回退默认值', () {
+      final r = AppSettings.fromJson(const {
+        'appearance': {'theme_mode': 'amoled', 'dynamic_color': true},
+        'log': {'level': 'verbose'},
+      });
+      expect(r.themeMode, 'system');
+      expect(r.dynamicColor, isTrue);
+      expect(r.logLevel, 'info');
     });
 
     test('升级时忽略已移除的域名前置历史配置', () {

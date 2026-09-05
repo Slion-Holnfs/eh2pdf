@@ -1,6 +1,6 @@
 # EH To PDF
 
-EH To PDF 是一套把 E-Hentai / ExHentai 图廊下载并封装为 PDF 的跨平台工具。仓库包含 Flutter 客户端、纯 Dart 核心库和命令行客户端；当前应用版本为 `1.7.5+13`。
+EH To PDF 是一套把 E-Hentai / ExHentai 图廊下载并封装为 PDF 的跨平台工具。仓库包含 Flutter 客户端、纯 Dart 核心库和命令行客户端；当前应用版本为 `1.7.6+14`。
 
 支持 Android、Linux 和 Windows。Linux 可构建 AppImage；Windows 工程已纳入仓库，但需在 Windows 主机上构建。
 

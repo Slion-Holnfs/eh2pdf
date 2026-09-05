@@ -9,3 +9,4 @@ test_cookie.txt
 e2e/
 flutter_*.log
 /Backup/
+/Android.key

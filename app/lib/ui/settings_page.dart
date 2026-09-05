@@ -13,7 +13,6 @@ import '../services/cache_service.dart';
 import '../state.dart';
 import '../workers/coordinator_host.dart';
 import 'about_page.dart';
-import 'adaptive.dart';
 import 'log_page.dart';
 import 'theme_page.dart';
 
@@ -286,7 +285,7 @@ class _SettingsPageState extends State<SettingsPage> {
       'dark' => '夜间',
       _ => '跟随系统',
     };
-    return settings.dynamicColor ? '$mode · 莫奈动态取色' : '$mode · 自定义配色';
+    return settings.dynamicColor ? '$mode · 动态取色' : '$mode · 自定义颜色';
   }
 
   @override
@@ -314,288 +313,298 @@ class _SettingsPageState extends State<SettingsPage> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 880),
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
             children: [
-              const SectionHeader('设置', subtitle: '更改后记得保存'),
-              _section('主题'),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.palette_outlined),
-                title: const Text('主题设置'),
-                subtitle: Text(_themeSummary()),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () async {
-                  await Navigator.of(context).push(
-                    MaterialPageRoute<void>(builder: (_) => const ThemePage()),
-                  );
-                  if (mounted) setState(() {});
-                },
-              ),
-              _section('图廊'),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('标题优先日语原版'),
-                subtitle: const Text('关闭后优先显示翻译标题'),
-                value: _preferJapaneseTitle,
-                onChanged: (v) => setState(() => _preferJapaneseTitle = v),
-              ),
-              // 转前预览开关已移除:预览/确认由首页「确认后开始」单独控制
-              // (与设置侧不再重复;保留历史配置字段兼容旧 config.json)
-              _section('下载'),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 10,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _downloadDir,
-                      decoration: InputDecoration(
-                        labelText: '输出目录',
-                        hintText: '默认: ${Config().downloadDir}',
+                  _section('主题'),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.palette_outlined),
+                    title: const Text('主题'),
+                    subtitle: Text(_themeSummary()),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () async {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const ThemePage(),
+                        ),
+                      );
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                  _section('图廊'),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('优先显示日语标题'),
+                    subtitle: const Text('无日语标题时显示默认标题'),
+                    value: _preferJapaneseTitle,
+                    onChanged: (v) => setState(() => _preferJapaneseTitle = v),
+                  ),
+                  // 转前预览开关已移除:预览/确认由首页「确认后开始」单独控制
+                  // (与设置侧不再重复;保留历史配置字段兼容旧 config.json)
+                  _section('下载'),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _downloadDir,
+                          decoration: InputDecoration(
+                            labelText: '输出目录',
+                            hintText: '默认: ${Config().downloadDir}',
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: '选择目录',
-                    icon: const Icon(Icons.folder_open),
-                    onPressed: () => _pickDir(
-                      _downloadDir,
-                      defaultPath: Config().downloadDir,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _cacheDir,
-                      decoration: InputDecoration(
-                        labelText: '缓存目录',
-                        hintText: '默认: ${Config().cacheRootDir}',
+                      const SizedBox(width: 4),
+                      IconButton(
+                        tooltip: '选择目录',
+                        icon: const Icon(Icons.folder_open),
+                        onPressed: () => _pickDir(
+                          _downloadDir,
+                          defaultPath: Config().downloadDir,
+                        ),
                       ),
+                    ],
+                  ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _cacheDir,
+                          decoration: InputDecoration(
+                            labelText: '缓存目录',
+                            hintText: '默认: ${Config().cacheRootDir}',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      IconButton(
+                        tooltip: '选择目录',
+                        icon: const Icon(Icons.folder_open),
+                        onPressed: () => _pickDir(
+                          _cacheDir,
+                          defaultPath: Config().cacheRootDir,
+                        ),
+                      ),
+                    ],
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.cleaning_services_outlined),
+                    title: const Text('清除下载缓存'),
+                    subtitle: const Text('保留任务和导出文件'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _clearCache,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('退出时清除缓存'),
+                    subtitle: const Text('仅在正常退出时清理'),
+                    value: _clearCacheOnExit,
+                    onChanged: (value) =>
+                        setState(() => _clearCacheOnExit = value),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('同时下载任务：$_maxConcurrency'),
+                    subtitle: Slider(
+                      min: 1,
+                      max: 16,
+                      divisions: 15,
+                      value: _maxConcurrency.toDouble(),
+                      label: '$_maxConcurrency',
+                      onChanged: (v) =>
+                          setState(() => _maxConcurrency = v.round()),
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: '选择目录',
-                    icon: const Icon(Icons.folder_open),
-                    onPressed: () =>
-                        _pickDir(_cacheDir, defaultPath: Config().cacheRootDir),
-                  ),
-                ],
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.cleaning_services_outlined),
-                title: const Text('清除下载缓存'),
-                subtitle: const Text('保留任务记录与已导出的 PDF/CBZ'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _clearCache,
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('退出时清除缓存'),
-                subtitle: const Text('正常退出应用时自动清理下载缓存'),
-                value: _clearCacheOnExit,
-                onChanged: (value) => setState(() => _clearCacheOnExit = value),
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('全局任务并发: $_maxConcurrency'),
-                subtitle: Slider(
-                  min: 1,
-                  max: 16,
-                  divisions: 15,
-                  value: _maxConcurrency.toDouble(),
-                  label: '$_maxConcurrency',
-                  onChanged: (v) => setState(() => _maxConcurrency = v.round()),
-                ),
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('PDF/CBZ 封装并发: $_packConcurrency'),
-                subtitle: Slider(
-                  min: 1,
-                  max: 16,
-                  divisions: 15,
-                  value: _packConcurrency.toDouble(),
-                  label: '$_packConcurrency',
-                  onChanged: (v) =>
-                      setState(() => _packConcurrency = v.round()),
-                ),
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('直下图片并发: $_directConcurrency'),
-                subtitle: Slider(
-                  min: 1,
-                  max: 16,
-                  divisions: 15,
-                  value: _directConcurrency.toDouble(),
-                  label: '$_directConcurrency',
-                  onChanged: (v) =>
-                      setState(() => _directConcurrency = v.round()),
-                ),
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _retry,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: '重试次数'),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('同时封装任务：$_packConcurrency'),
+                    subtitle: Slider(
+                      min: 1,
+                      max: 16,
+                      divisions: 15,
+                      value: _packConcurrency.toDouble(),
+                      label: '$_packConcurrency',
+                      onChanged: (v) =>
+                          setState(() => _packConcurrency = v.round()),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextField(
-                      controller: _timeout,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: '超时(秒)'),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('单任务图片并发：$_directConcurrency'),
+                    subtitle: Slider(
+                      min: 1,
+                      max: 16,
+                      divisions: 15,
+                      value: _directConcurrency.toDouble(),
+                      label: '$_directConcurrency',
+                      onChanged: (v) =>
+                          setState(() => _directConcurrency = v.round()),
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _jitter,
-                decoration: const InputDecoration(
-                  labelText: '限速抖动区间(秒, 逗号分隔)',
-                  hintText: '如 1.0, 4.0',
-                ),
-              ),
-              _section('归档'),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'auto', label: Text('自动')),
-                        ButtonSegment(value: 'aah', label: Text('仅 AAH')),
-                        ButtonSegment(value: 'official', label: Text('官方')),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _retry,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: '重试次数'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: _timeout,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: '超时（秒）'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  TextField(
+                    controller: _jitter,
+                    decoration: const InputDecoration(
+                      labelText: '请求间隔范围（秒）',
+                      hintText: '1.0, 4.0',
+                    ),
+                  ),
+                  _section('归档'),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SegmentedButton<String>(
+                          segments: const [
+                            ButtonSegment(value: 'auto', label: Text('自动')),
+                            ButtonSegment(value: 'aah', label: Text('仅 AAH')),
+                            ButtonSegment(value: 'official', label: Text('官方')),
+                          ],
+                          selected: {_archiveSource},
+                          showSelectedIcon: false,
+                          onSelectionChanged: (s) =>
+                              setState(() => _archiveSource = s.first),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '自动：AAH → 官方归档 → 直下。官方归档可能消耗 GP。',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context).colorScheme.outline,
+                          ),
+                        ),
                       ],
-                      selected: {_archiveSource},
-                      showSelectedIcon: false,
-                      onSelectionChanged: (s) =>
-                          setState(() => _archiveSource = s.first),
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '自动按 AAH → 所选官方归档 → 直下回退；官方归档可能消耗 GP。',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).colorScheme.outline,
+                  ),
+                  _section('PDF'),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('JPEG 质量：${_jpegQuality.round()}'),
+                    subtitle: Slider(
+                      min: 60,
+                      max: 100,
+                      divisions: 40,
+                      value: _jpegQuality,
+                      label: '${_jpegQuality.round()}',
+                      onChanged: (v) => setState(() => _jpegQuality = v),
+                    ),
+                  ),
+                  TextField(
+                    controller: _cjkFont,
+                    decoration: const InputDecoration(labelText: '中文字体（可选）'),
+                  ),
+                  _section('标签翻译'),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      _tagDbLoading
+                          ? '更新中...'
+                          : _tagDbVersion == null
+                          ? '未安装 · 使用时自动下载'
+                          : '版本 $_tagDbVersion',
+                    ),
+                    subtitle: _tagDbUpdatedAt == null
+                        ? const Text('EhTagTranslation 标签库')
+                        : Text(
+                            '更新于 ${_tagDbUpdatedAt!.toLocal().toString().substring(0, 16)}',
+                          ),
+                    trailing: IconButton(
+                      tooltip: '手动更新',
+                      icon: const Icon(Icons.refresh),
+                      onPressed: _tagDbLoading ? null : _updateTagDb,
+                    ),
+                  ),
+                  DropdownButtonFormField<int>(
+                    initialValue: _tagDbAutoHours,
+                    items: const [
+                      DropdownMenuItem(value: 0, child: Text('从不自动更新')),
+                      DropdownMenuItem(value: 24, child: Text('每天')),
+                      DropdownMenuItem(value: 72, child: Text('每 3 天')),
+                      DropdownMenuItem(value: 168, child: Text('每周')),
+                      DropdownMenuItem(value: 336, child: Text('每两周')),
+                      DropdownMenuItem(value: 720, child: Text('每月')),
+                    ],
+                    onChanged: (v) => setState(() => _tagDbAutoHours = v ?? 0),
+                    decoration: const InputDecoration(labelText: '自动更新间隔'),
+                  ),
+                  _section('HTTP'),
+                  TextField(
+                    controller: _userAgent,
+                    decoration: const InputDecoration(labelText: 'User-Agent'),
+                  ),
+                  TextField(
+                    controller: _globalProxy,
+                    decoration: const InputDecoration(
+                      labelText: '代理（可选）',
+                      hintText: 'http://host:port 或 socks5://host:port',
+                    ),
+                  ),
+                  _section('日志'),
+                  DropdownButtonFormField<String>(
+                    initialValue: _logLevel,
+                    decoration: const InputDecoration(labelText: '日志等级'),
+                    items: const [
+                      DropdownMenuItem(value: 'debug', child: Text('调试')),
+                      DropdownMenuItem(value: 'info', child: Text('信息')),
+                      DropdownMenuItem(value: 'warning', child: Text('警告')),
+                      DropdownMenuItem(value: 'error', child: Text('错误')),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => _logLevel = value ?? 'info'),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.receipt_long_outlined),
+                    title: const Text('运行日志'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(builder: (_) => const LogPage()),
+                    ),
+                  ),
+                  _section('关于'),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.info_outline),
+                    title: const Text('关于'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const AboutPage(),
                       ),
                     ),
-                  ],
-                ),
-              ),
-              _section('PDF'),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('JPEG 质量: ${_jpegQuality.round()}'),
-                subtitle: Slider(
-                  min: 60,
-                  max: 100,
-                  divisions: 40,
-                  value: _jpegQuality,
-                  label: '${_jpegQuality.round()}',
-                  onChanged: (v) => setState(() => _jpegQuality = v),
-                ),
-              ),
-              TextField(
-                controller: _cjkFont,
-                decoration: const InputDecoration(labelText: '中文字体路径（可选）'),
-              ),
-              _section('标签汉化 (EhTagTranslation)'),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  _tagDbLoading
-                      ? '更新中...'
-                      : _tagDbVersion == null
-                      ? '未安装（使用时自动下载）'
-                      : '版本: $_tagDbVersion',
-                ),
-                subtitle: _tagDbUpdatedAt == null
-                    ? const Text('EhTagTranslation 标签翻译库')
-                    : Text(
-                        '更新时间: ${_tagDbUpdatedAt!.toLocal().toString().substring(0, 16)}',
-                      ),
-                trailing: IconButton(
-                  tooltip: '手动更新',
-                  icon: const Icon(Icons.refresh),
-                  onPressed: _tagDbLoading ? null : _updateTagDb,
-                ),
-              ),
-              DropdownButtonFormField<int>(
-                initialValue: _tagDbAutoHours,
-                items: const [
-                  DropdownMenuItem(value: 0, child: Text('从不自动更新')),
-                  DropdownMenuItem(value: 24, child: Text('每天')),
-                  DropdownMenuItem(value: 72, child: Text('每 3 天')),
-                  DropdownMenuItem(value: 168, child: Text('每周')),
-                  DropdownMenuItem(value: 336, child: Text('每两周')),
-                  DropdownMenuItem(value: 720, child: Text('每月')),
+                  ),
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                    onPressed: _save,
+                    icon: const Icon(Icons.save_outlined),
+                    label: const Text('保存'),
+                  ),
                 ],
-                onChanged: (v) => setState(() => _tagDbAutoHours = v ?? 0),
-                decoration: const InputDecoration(labelText: '自动更新间隔'),
-              ),
-              _section('HTTP'),
-              TextField(
-                controller: _userAgent,
-                decoration: const InputDecoration(labelText: 'User-Agent（可选）'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _globalProxy,
-                decoration: const InputDecoration(
-                  labelText: '全局代理（可选）',
-                  hintText: 'http://host:port 或 socks5://host:port',
-                ),
-              ),
-              _section('日志'),
-              DropdownButtonFormField<String>(
-                initialValue: _logLevel,
-                decoration: const InputDecoration(labelText: '最低记录等级'),
-                items: const [
-                  DropdownMenuItem(value: 'debug', child: Text('调试')),
-                  DropdownMenuItem(value: 'info', child: Text('信息')),
-                  DropdownMenuItem(value: 'warning', child: Text('警告')),
-                  DropdownMenuItem(value: 'error', child: Text('错误')),
-                ],
-                onChanged: (value) =>
-                    setState(() => _logLevel = value ?? 'info'),
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.receipt_long_outlined),
-                title: const Text('运行日志'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const LogPage()),
-                ),
-              ),
-              _section('关于'),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.info_outline),
-                title: const Text('关于 EH To PDF'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const AboutPage()),
-                ),
-              ),
-              const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: _save,
-                icon: const Icon(Icons.save_outlined),
-                label: const Text('保存设置'),
               ),
             ],
           ),
@@ -605,7 +614,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _section(String title) => Padding(
-    padding: const EdgeInsets.only(top: 16, bottom: 8),
+    padding: const EdgeInsets.only(top: 20, bottom: 6),
     child: Text(
       title,
       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
@@ -629,7 +638,7 @@ class _SettingsPageState extends State<SettingsPage> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('清除下载缓存？'),
-        content: const Text('已导出的 PDF/CBZ 和任务记录不会删除。'),
+        content: const Text('任务和导出文件会保留。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),

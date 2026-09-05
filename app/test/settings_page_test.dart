@@ -18,6 +18,19 @@ void main() {
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 
+  testWidgets('设置项使用统一的纵向间距', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.pumpAndSettle();
+
+    final contentColumns = tester.widgetList<Column>(find.byType(Column));
+    expect(
+      contentColumns.any(
+        (column) => column.spacing >= 10 && column.children.length >= 20,
+      ),
+      isTrue,
+    );
+  });
+
   testWidgets('修改设置后退出会询问保存，取消与不保存均可用', (tester) async {
     await tester.pumpWidget(
       MaterialApp(

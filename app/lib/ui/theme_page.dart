@@ -259,8 +259,8 @@ class _ThemePageState extends State<ThemePage> {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       secondary: const Icon(Icons.wallpaper_rounded),
-                      title: const Text('莫奈动态取色'),
-                      subtitle: const Text('使用壁纸或系统强调色；不支持时自动回退'),
+                      title: const Text('动态取色'),
+                      subtitle: const Text('使用系统颜色；不支持时自动回退'),
                       value: _dynamicColor,
                       onChanged: (value) =>
                           setState(() => _dynamicColor = value),

@@ -79,7 +79,7 @@ class _HomePageState extends State<HomePage> {
     // 无启用账号时任务必然失败,提前拦截并给出指引
     final hasAccount = Config.load().accounts.any((a) => a.enabled);
     if (!hasAccount) {
-      _snack('尚未配置可用的账号:请先在「账号管理」中导入 Cookie 并启用');
+      _snack('请先添加并启用账号');
       return;
     }
     AppState.instance.submitBatch(urls, _home.toOptions());
@@ -166,8 +166,8 @@ class _HomePageState extends State<HomePage> {
         }
         final ok = await showEhConfirm(
           context,
-          title: '清空终态任务',
-          content: '移除 $finished 个已完成/失败的任务?',
+          title: '清空已结束任务',
+          content: '移除 $finished 个已结束任务？',
           okText: '清空',
         );
         if (ok) state.clearFinished();
@@ -181,8 +181,8 @@ class _HomePageState extends State<HomePage> {
           context,
           title: '清空全部队列',
           content: active > 0
-              ? '将取消并移除全部任务(运行中的任务立即中止),确定?'
-              : '移除全部 ${state.tasks.length} 个任务?',
+              ? '取消运行中的任务并清空队列？'
+              : '移除全部 ${state.tasks.length} 个任务？',
           okText: '清空',
           danger: true,
         );
@@ -216,7 +216,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _batchAction(String op) async {
     final ids = _selected.toList();
     if (ids.isEmpty) {
-      _snack('请先勾选任务(任务卡左侧复选框)');
+      _snack('请先选择任务');
       return;
     }
     final n = ids.length;
@@ -226,7 +226,7 @@ class _HomePageState extends State<HomePage> {
       ok = await showEhConfirm(
         context,
         title: '批量取消',
-        content: '取消选中的 $n 个任务?',
+        content: '取消所选 $n 个任务？',
         okText: '取消',
         danger: true,
       );
@@ -234,7 +234,7 @@ class _HomePageState extends State<HomePage> {
       final r = await showEhDeleteConfirm(
         context,
         title: '批量删除',
-        content: '删除选中的 $n 个任务(运行中的会先取消)?',
+        content: '删除所选 $n 个任务？运行中的任务会先取消。',
       );
       if (r == null) {
         ok = false;
@@ -567,8 +567,8 @@ class _HomePageState extends State<HomePage> {
               hasScrollBody: false,
               child: AppEmptyState(
                 icon: state.ready ? Icons.inbox_outlined : Icons.sync_rounded,
-                title: state.ready ? '队列还是空的' : '正在启动服务',
-                message: state.ready ? '粘贴链接并开始转换，任务进度会显示在这里。' : '正在恢复任务与本地配置…',
+                title: state.ready ? '暂无任务' : '正在启动',
+                message: state.ready ? '粘贴链接，创建转换任务。' : '正在恢复任务…',
               ),
             )
           else
@@ -617,10 +617,8 @@ class _HomePageState extends State<HomePage> {
           child: state.tasks.isEmpty
               ? AppEmptyState(
                   icon: state.ready ? Icons.inbox_outlined : Icons.sync_rounded,
-                  title: state.ready ? '队列还是空的' : '正在启动服务',
-                  message: state.ready
-                      ? '粘贴一个或多个图廊链接，选择下载方式后加入队列。'
-                      : '正在恢复任务与本地配置…',
+                  title: state.ready ? '暂无任务' : '正在启动',
+                  message: state.ready ? '粘贴链接，创建转换任务。' : '正在恢复任务…',
                 )
               : ListView.builder(
                   padding: EdgeInsets.fromLTRB(
@@ -657,7 +655,7 @@ class _HomePageState extends State<HomePage> {
       child: SectionHeader(
         '任务队列',
         subtitle: state.tasks.isEmpty
-            ? '下载与封装进度会显示在这里'
+            ? '下载与封装进度'
             : '${state.tasks.length} 个任务 · $active 个活动 · $done 个完成',
         trailing: state.tasks.isEmpty
             ? null
@@ -796,7 +794,7 @@ class _HomePageState extends State<HomePage> {
       if (_home.cbz) 'CBZ',
       if (_home.confirm) '下载前确认',
     ].join(' · ');
-    return extras.isEmpty ? '点击配置下载方式与输出' : extras;
+    return extras.isEmpty ? '下载方式与输出' : extras;
   }
 }
 
@@ -838,7 +836,7 @@ class _DownloadOptionsSheetState extends State<_DownloadOptionsSheet> {
                         Text('下载配置', style: theme.textTheme.titleLarge),
                         const SizedBox(height: 3),
                         Text(
-                          '调整本次转换',
+                          '仅影响新任务',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
@@ -864,7 +862,7 @@ class _DownloadOptionsSheetState extends State<_DownloadOptionsSheet> {
                     key: const ValueKey('mode-auto'),
                     icon: Icons.autorenew,
                     title: '自动（推荐）',
-                    subtitle: '直下失败后自动尝试 AAH 与官方归档',
+                    subtitle: '直下失败后尝试 AAH 和官方归档',
                     selected: value.mode == 'auto',
                     onTap: () => update(value.copyWith(mode: 'auto')),
                   ),
@@ -873,7 +871,7 @@ class _DownloadOptionsSheetState extends State<_DownloadOptionsSheet> {
                     key: const ValueKey('mode-direct'),
                     icon: Icons.download_outlined,
                     title: '直下',
-                    subtitle: '逐页下载，支持断点续传与尺寸选择',
+                    subtitle: '逐页下载，可选择图片尺寸',
                     selected: value.mode == 'direct',
                     onTap: () => update(value.copyWith(mode: 'direct')),
                   ),
@@ -882,7 +880,7 @@ class _DownloadOptionsSheetState extends State<_DownloadOptionsSheet> {
                     key: const ValueKey('mode-archive'),
                     icon: Icons.archive_outlined,
                     title: '归档',
-                    subtitle: '使用 AAH 或官方归档一次性获取',
+                    subtitle: '通过 AAH 或官方归档下载',
                     selected: value.mode == 'archive',
                     onTap: () => update(value.copyWith(mode: 'archive')),
                   ),
@@ -897,21 +895,21 @@ class _DownloadOptionsSheetState extends State<_DownloadOptionsSheet> {
                   _OptionSwitch(
                     icon: Icons.book,
                     title: '生成封面页',
-                    subtitle: '在 PDF 首页加入标题与图廊信息',
+                    subtitle: '添加标题和图廊信息',
                     value: value.cover,
                     onChanged: (v) => update(value.copyWith(cover: v)),
                   ),
                   _OptionSwitch(
                     icon: Icons.archive,
                     title: '同时导出 CBZ',
-                    subtitle: '保留适合漫画阅读器的归档文件',
+                    subtitle: '另存为漫画归档',
                     value: value.cbz,
                     onChanged: (v) => update(value.copyWith(cbz: v)),
                   ),
                   _OptionSwitch(
                     icon: Icons.visibility,
                     title: '下载前确认',
-                    subtitle: '解析元数据后先显示预览',
+                    subtitle: '先预览画廊信息',
                     value: value.confirm,
                     onChanged: (v) => update(value.copyWith(confirm: v)),
                   ),
@@ -940,7 +938,7 @@ class _DownloadOptionsSheetState extends State<_DownloadOptionsSheet> {
       return _OptionPanel(
         key: const ValueKey('direct-options'),
         title: '图片尺寸',
-        subtitle: '重采样通常最长边为 1280px；小图可能与原图相同。',
+        subtitle: '重采样最长边通常为 1280px',
         child: SegmentedButton<String>(
           segments: const [
             ButtonSegment(value: 'resample', label: Text('重采样 1280px')),
@@ -979,7 +977,7 @@ class _DownloadOptionsSheetState extends State<_DownloadOptionsSheet> {
     return const _OptionPanel(
       key: ValueKey('auto-options'),
       title: '智能回退',
-      subtitle: '优先使用直下重采样；遇到配额、TLS 或站点错误时再切换归档渠道。',
+      subtitle: '直下失败后尝试 AAH 和官方归档',
       child: SizedBox.shrink(),
     );
   }

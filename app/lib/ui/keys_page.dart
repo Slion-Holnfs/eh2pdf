@@ -57,15 +57,13 @@ class _KeysPageState extends State<KeysPage> {
                 TextField(
                   controller: labelCtrl,
                   autofocus: existing == null,
-                  decoration: const InputDecoration(
-                    labelText: '名称(留空自动生成默认名称)',
-                  ),
+                  decoration: const InputDecoration(labelText: '名称（可选）'),
                 ),
                 TextField(
                   controller: keyCtrl,
                   obscureText: !showKey,
                   decoration: InputDecoration(
-                    labelText: 'API Key(必填)',
+                    labelText: 'API Key',
                     hintText: 'sk-...',
                     suffixIcon: IconButton(
                       icon: Icon(
@@ -97,7 +95,7 @@ class _KeysPageState extends State<KeysPage> {
     if (key.isEmpty) {
       // 密钥为必填(镜像账号管理:必填缺失给提示,不静默丢弃)
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('API Key 为必填(ark-... 或 sk-...)')),
+        const SnackBar(content: Text('请输入 API Key（ark-... 或 sk-...）')),
       );
       return;
     }
@@ -216,8 +214,8 @@ class _KeysPageState extends State<KeysPage> {
       body: _keys.isEmpty
           ? AppEmptyState(
               icon: Icons.key_rounded,
-              title: '还没有归档密钥',
-              message: '添加 Archive at Home API Key 后，可在归档下载时自动轮换并避开冷却中的密钥。',
+              title: '暂无归档密钥',
+              message: '添加 AAH API Key，用于归档下载。',
               action: FilledButton.icon(
                 onPressed: () => _edit(),
                 icon: const Icon(Icons.add_rounded),
@@ -375,8 +373,8 @@ class _KeysPageState extends State<KeysPage> {
   Future<void> _delete(AahKey k) async {
     final ok = await showEhConfirm(
       context,
-      title: '删除密钥 ${k.label}?',
-      content: '删除后该密钥将从池中移除。',
+      title: '删除密钥 ${k.label}？',
+      content: '该密钥将不再用于归档下载。',
       okText: '删除',
       danger: true,
     );

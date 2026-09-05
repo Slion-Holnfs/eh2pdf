@@ -24,7 +24,7 @@ void main() {
   testWidgets('账号页空态渲染', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: AccountsPage()));
     await tester.pump();
-    expect(find.textContaining('添加第一个账号'), findsOneWidget);
+    expect(find.textContaining('暂无账号'), findsOneWidget);
     expect(find.byType(FloatingActionButton), findsOneWidget);
   });
 

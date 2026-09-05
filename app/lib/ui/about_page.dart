@@ -52,7 +52,7 @@ class _AboutPageState extends State<AboutPage> {
                   ListTile(
                     leading: const Icon(Icons.code_rounded),
                     title: const Text('开源软件'),
-                    subtitle: const Text('查看使用的组件与参考项目'),
+                    subtitle: const Text('组件与参考项目'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(

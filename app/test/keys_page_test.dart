@@ -24,7 +24,7 @@ void main() {
   testWidgets('密钥页空态渲染', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: KeysPage()));
     await tester.pump();
-    expect(find.textContaining('还没有归档密钥'), findsOneWidget);
+    expect(find.textContaining('暂无归档密钥'), findsOneWidget);
     expect(find.byType(FloatingActionButton), findsOneWidget);
   });
 

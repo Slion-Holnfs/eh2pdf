@@ -104,7 +104,7 @@ class PreviewSheet extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  '标签(${tags.length}${tags.length > maxTags ? ',显示前 $maxTags' : ''})',
+                  '标签（${tags.length}${tags.length > maxTags ? '，显示前 $maxTags' : ''}）',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 4),
@@ -155,7 +155,7 @@ class PreviewSheet extends StatelessWidget {
     if (value == null) return const SizedBox.shrink();
     final v = '$value';
     if (v.isEmpty || v == 'null') return const SizedBox.shrink();
-    return _block('$label: $v');
+    return _block('$label：$v');
   }
 
   /// 标签 chip:应用 My Tags 高亮(颜色/背景/投票标记,

@@ -89,10 +89,10 @@ class _AccountsPageState extends State<AccountsPage> {
   }
 
   String _balanceLine(Account a) {
-    if (_balanceLoading.contains(a.id)) return '余额查询中…';
-    if (_balanceErrors.containsKey(a.id)) return '余额:获取失败(点右侧刷新重试)';
+    if (_balanceLoading.contains(a.id)) return '正在查询余额…';
+    if (_balanceErrors.containsKey(a.id)) return '余额获取失败';
     final b = _balances[a.id];
-    if (b == null) return '余额:未获取(点右侧刷新)';
+    if (b == null) return '余额未获取';
     final parts = [
       'GP: ${b.gp ?? '?'}',
       'Credits: ${b.credits ?? '?'}',
@@ -170,29 +170,27 @@ class _AccountsPageState extends State<AccountsPage> {
                 children: [
                   TextField(
                     controller: nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '名称(留空自动生成默认名称)',
-                    ),
+                    decoration: const InputDecoration(labelText: '名称（可选）'),
                   ),
                   TextField(
                     controller: idCtrl,
                     obscureText: !showSecrets,
                     decoration: const InputDecoration(
-                      labelText: 'ipb_member_id(必填)',
+                      labelText: 'ipb_member_id',
                     ),
                   ),
                   TextField(
                     controller: hashCtrl,
                     obscureText: !showSecrets,
                     decoration: const InputDecoration(
-                      labelText: 'ipb_pass_hash(必填)',
+                      labelText: 'ipb_pass_hash',
                     ),
                   ),
                   TextField(
                     controller: igneousCtrl,
                     obscureText: !showSecrets,
                     decoration: InputDecoration(
-                      labelText: 'igneous(可选,exhentai 权限)',
+                      labelText: 'igneous（ExHentai，可选）',
                       suffixIcon: IconButton(
                         icon: Icon(
                           showSecrets ? Icons.visibility_off : Icons.visibility,
@@ -205,7 +203,7 @@ class _AccountsPageState extends State<AccountsPage> {
                   ),
                   TextField(
                     controller: proxyCtrl,
-                    decoration: const InputDecoration(labelText: '代理(可选)'),
+                    decoration: const InputDecoration(labelText: '代理（可选）'),
                   ),
                   SwitchListTile(
                     title: const Text('启用'),
@@ -370,8 +368,8 @@ class _AccountsPageState extends State<AccountsPage> {
       body: _accounts.isEmpty
           ? AppEmptyState(
               icon: Icons.person_add_alt_1_rounded,
-              title: '添加第一个账号',
-              message: '可从剪切板或浏览器导入 Cookie，也可以手动填写登录信息。账号仅保存在本机。',
+              title: '暂无账号',
+              message: '导入 Cookie 或手动填写。账号仅保存在本机。',
               action: FilledButton.icon(
                 onPressed: () => _edit(),
                 icon: const Icon(Icons.add_rounded),
@@ -413,8 +411,8 @@ class _AccountsPageState extends State<AccountsPage> {
                       onDelete: () async {
                         final ok = await showEhConfirm(
                           context,
-                          title: '删除账号 ${a.name}?',
-                          content: '删除后该账号将从队列调度中移除。',
+                          title: '删除账号 ${a.name}？',
+                          content: '该账号将不再用于下载。',
                           okText: '删除',
                           danger: true,
                         );
@@ -466,7 +464,7 @@ class _AccountCheckDialogState extends State<_AccountCheckDialog> {
             children: [
               CircularProgressIndicator(),
               SizedBox(width: 16),
-              Expanded(child: Text('正在检查登录状态与 ExHentai 权限…')),
+              Expanded(child: Text('正在校验账号…')),
             ],
           ),
           actions: [
@@ -498,11 +496,11 @@ class _AccountCheckDialogState extends State<_AccountCheckDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '登录态: ${checked.loggedIn ? '有效' : '无效'}'
+              '登录状态：${checked.loggedIn ? '有效' : '无效'}'
               '${checked.username != null ? '(${checked.username})' : ''}',
             ),
             const SizedBox(height: 8),
-            Text('exhentai 权限: ${checked.exhentaiOk ? '可用' : '不可用'}'),
+            Text('ExHentai：${checked.exhentaiOk ? '可用' : '不可用'}'),
             for (final note in checked.notes)
               Padding(
                 padding: const EdgeInsets.only(top: 4),

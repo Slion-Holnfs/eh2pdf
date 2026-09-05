@@ -73,7 +73,7 @@ class _LogPageState extends State<LogPage> {
           ? const AppEmptyState(
               icon: Icons.receipt_long_outlined,
               title: '暂无日志',
-              message: '任务阶段、完成状态和错误信息会显示在这里。',
+              message: '任务状态和错误会显示在这里。',
             )
           : Center(
               child: ConstrainedBox(

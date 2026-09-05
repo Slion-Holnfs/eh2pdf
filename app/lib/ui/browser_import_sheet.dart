@@ -81,7 +81,7 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
             ),
             const SizedBox(height: 4),
             Text(
-              '在浏览器中登录 E-Hentai 后,可读取浏览器保存的登录 Cookie,等价于浏览器登录。',
+              '登录 E-Hentai 后，从浏览器导入 Cookie。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
@@ -98,14 +98,12 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
               )
             else if (_sources == null || _sources!.isEmpty)
               Text(
-                '未找到可用 Cookie:请先在浏览器登录 e-hentai.org/exhentai.org 后点刷新重扫。\n'
-                '· Firefox/旧版 Chromium 可直接读取;\n'
-                '· 新版 Chrome/Edge 若启用了应用绑定加密则无法读取,可改用剪切板导入。',
+                '未找到 Cookie。请登录后重试；若 Chrome 或 Edge 无法读取，请使用剪切板导入。',
                 style: Theme.of(context).textTheme.bodySmall,
               )
             else ...[
               Text(
-                '找到 ${_sources!.length} 个登录 Cookie,点击导入:',
+                '找到 ${_sources!.length} 个 Cookie',
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 4),
@@ -126,8 +124,8 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
                       title: Text(s.display),
                       subtitle: Text(
                         s.site == EhSite.exhentai
-                            ? '含 igneous,可用于 exhentai'
-                            : 'e-hentai 登录态',
+                            ? '可用于 ExHentai'
+                            : 'E-Hentai 登录状态',
                       ),
                       onTap: () => Navigator.of(context).pop(s.ehCookie),
                     );

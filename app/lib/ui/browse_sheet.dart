@@ -616,7 +616,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
                               child:
                                   state.browseLoading || _awaitingPage != null
                                   ? const CircularProgressIndicator()
-                                  : const Text('继续下滑加载'),
+                                  : const Text('继续滑动加载'),
                             ),
                           );
                         },
@@ -631,7 +631,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
                   final add = FilledButton.icon(
                     onPressed: _selected.isEmpty ? null : _enqueueSelected,
                     icon: const Icon(Icons.playlist_add),
-                    label: Text('加入所选(${_selected.length})'),
+                    label: Text('加入所选（${_selected.length}）'),
                   );
                   if (compact) {
                     return Column(

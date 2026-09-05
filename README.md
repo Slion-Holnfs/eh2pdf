@@ -1,166 +1,183 @@
-# EH To PDF(eh2pdf)
+# EH To PDF
 
-E-Hentai / ExHentai 图廊转 PDF 的多端工具(Dart/Flutter)。
-包名 `org.slion.eh2pdf`,图标取自仓库根目录 `icon.png`。
+EH To PDF 是一套把 E-Hentai / ExHentai 图廊下载并封装为 PDF 的跨平台工具。仓库包含 Flutter 客户端、纯 Dart 核心库和命令行客户端；当前应用版本为 `1.7.5+13`。
 
-## 目标
+支持 Android、Linux 和 Windows。Linux 可构建 AppImage；Windows 工程已纳入仓库，但需在 Windows 主机上构建。
 
-- Windows / Linux / Android 三端客户端(Flutter)
-- Dart CLI(命令行转换)
-- 可选 headless 服务器(Web UI,NAS/远程场景)
-- PDF 每页方向跟随图片(混合横竖页)
-- 官方归档 + Archive at Home 第三方归档(多密钥自动切换)
-- 封面页:标题 / 链接 / EhTagTranslation 汉化标签
+> 仅用于你有权访问和保存的内容。请遵守站点规则，谨慎设置并发；官方归档可能消耗 GP。账号 Cookie 和 AAH 密钥属于敏感信息，不要提交到仓库或粘贴到公开日志。
 
-## 当前状态:M2(进行中)
+## 功能概览
 
-- [x] Dart workspace 骨架
-- [x] URL 解析(E-H/EX、/s/ 图页链接,gtoken 换 token)
-- [x] gdata 元数据 + 画廊页解析兜底
-- [x] 账号校验(`accounts test`:登录态 + exhentai 权限)
-- [x] 直下图廊(.part 断点续传、限速、多路并发)
-- [x] Content Warning 插页自动跳过(nw cookie 会话管理)
-- [x] PDF 组装(混合方向、JPEG 无损直嵌、元数据)
-- [x] 端到端实测:画廊 URL 与 /s/ 图页链接均转换成功
-- [x] 归档下载:官方 archiver + AAH 密钥池(余额快照/冷却/轮询切换)
-- [x] 下载编排:auto 回退链(AAH → 直下)、zip 解包校验
-- [x] WebP→JPEG isolate 池并行转码(实测 PDF 20.8MB → 5.2MB)
-- [x] 封面页:标题/链接/元信息/汉化标签(双字体:拉丁走 Helvetica、中文走 CJK 字体,无缺字乱码)
-- [x] EhTagTranslation 汉化库 + CBZ 导出(含 ComicInfo.xml 标准元数据)
-- [x] 任务编排 coordinator:队列/状态机/账号租约/转前预览/取消/重启恢复
-- [x] 收藏夹/搜索页解析(列表导入勾选入队)
-- [x] Flutter 三端 UI:任务队列(批量 URL)/账号/密钥/设置/转前预览(M2)
-- [x] Android 前台服务(dataSync)+ 三端系统通知 + 桌面托盘(M2)
-- [x] 队列管理:暂停/继续(排队立即生效,运行中页面粒度生效,参考 JHenTai 逐图检查)、
-      单任务删除、清空终态/全部、多选批量操作(暂停/继续/取消/删除)、全部暂停/继续;
-      暂停/取消/删除均先弹确认框(镜像 JHenTai EHDialog),确认后立即执行
-- [x] Linux AppImage 封装(appimage-builder,镜像 JHenTai CI 方案)
-- [x] 账号页:cookie 三字段(ipb_member_id/ipb_pass_hash/igneous)、剪切板一键导入、
-      浏览器登录(Android 应用内 WebView,参考 JHenTai;桌面端读取 Chrome/Edge/
-      Brave/Firefox 等浏览器 Cookie 库,Chromium v10 AES 解密 + Firefox 明文)、
-      空白名称自动「账号 N」
-- [x] 输出/缓存目录系统路径选择器(file_picker,与 JHenTai 同款;未设置时显示当前默认路径)
-- [x] 修复:worker isolate 配置目录不一致导致「已配置账号仍报无可用账号」(Android)
-- [x] 图片哈希校验 + 增量复用(纯本地,不依赖 JHenTai 私有 HMAC 服务器):
-      实证 EH 图片服务为 SHA-1 内容寻址——f_shash = 原图文件 SHA-1,
-      /r/ token = 重采样图 SHA-1;下载后逐页校验字节,不符即报损坏;
-      {gid}/manifest.json 记录每页 sha1,再次转换时命中即复用缓存
-      (零请求增量更新,实测二次转换 29s 且文件零变动)
-- [x] 按 JHenTai 审计重写(详见 AUDIT_JHENTAI.md):图页解析(原图链接/哈希/
-      509 配额检测/reloadKey)、下载字节错误页分类(EHImageExceptionMatcher:
-      peak-hours GP/配额/token 失效 → pause/pauseAll/reParse)、类型化异常
-      (EHSite/EHParse/EHImageException,配额错误自动暂停其余任务)、retry 工具
-      (gdata/gtoken 3 次、图页 5 次,仅瞬态错误)、域名前置(直连 IP + Host 头,
-      IP 池与失败拉黑同 JHenTai)、代理 findProxy(http/socks5/direct,此前
-      代理字段为死代码)、论坛 profile 账号校验(.pcen/#profilename)、
-      超时接线、GP 不足自动回退重采样图
-- [x] 直下可选图片尺寸(JHenTai 语义:默认 1280x 重采样 = 图页 #img 显示图;
-      原图(original)优先 fullimg 链接,GP/高峰自动降级重采样;清单按尺寸
-      标记,切换尺寸时自动按新尺寸重下)
-- [x] 下载/PDF 封装阶段解耦:一个画廊下载完成立即腾出下载槽,下一个画廊
-      立刻开始下载,PDF 组装 + CBZ 在独立槽位并行推进(参考 JHenTai 下载与
-      归档分层)
-- [x] 移动端输出/缓存路径自定义(系统选择器,同 JHenTai file_picker):
-      默认 /storage/emulated/0/Android/data/<包名>/ 下 Download 与 cache
-- [x] 品牌:EH To PDF、包名 org.slion.eh2pdf、根目录 icon.png 生成三端图标
-- [x] 三端安装包:Linux ✓(构建+渲染冒烟)/ Android ✓ / Windows 工程已生成(需 Windows 主机构建)
-- [ ] 断点续传/重启恢复强化、优先级调度、可选 server + Web UI(M3)
+- 输入单个或多行画廊 URL，创建可暂停、继续、重试、取消和删除的持久化任务。
+- 支持 E-Hentai / ExHentai 画廊链接及 `/s/` 图片页链接。
+- 支持直下、自动和归档三种模式，以及原图或 1280px 重采样图片。
+- 支持 Archive at Home（AAH）密钥池和官方归档，带断点续传与失败回退。
+- 生成混合横竖页 PDF；JPEG 直接嵌入，其他图片并行转码；可同时导出 CBZ。
+- 可生成与画廊第一张图同尺寸的元信息封面，并使用 EhTagTranslation 汉化标签。
+- 支持多账号、Cookie 导入、账号校验、收藏夹/搜索导入、日语原题和搜索历史。
+- Material 3 自适应界面，支持日间/夜间/跟随系统、动态取色和自定义主题色。
+- 提供任务日志、日志等级、缓存清理、退出时清理、系统通知、桌面托盘和 Android 前台任务。
 
-完整规划见 [PLAN.md](PLAN.md);与参考实现 JHenTai 的逐功能审计见
-[AUDIT_JHENTAI.md](AUDIT_JHENTAI.md)(13 个功能域,已按优先级重写)。
+## 下载模式
 
-## 使用(App)
+下载模式的语义是稳定接口，修改时必须同步更新测试和 [DESIGN.md](DESIGN.md)：
+
+| 首页模式 | 实际顺序 | 说明 |
+|---|---|---|
+| 直下 | 直下 | `resample` 下载 1280px 重采样；`original` 优先原图，站点限制时可降级 |
+| 自动 | 直下 → AAH → 官方原图归档 | 先使用成本较低的通道；官方归档为最后手段，可能消耗 GP |
+| 归档 / 来源自动 | AAH → 所选官方归档 → 直下 | 官方类型由首页的原图/重采样选项决定 |
+| 归档 / 来源 AAH | AAH | 不回退，便于得到准确的密钥错误 |
+| 归档 / 来源官方 | 官方归档 | 不回退，可能消耗 GP |
+
+暂停或取消属于控制信号，不应触发回退。恢复 AAH 任务时优先复用已保存的下载链接和任务专属 `.part`；链接失效后仅重新请求一次 AAH，再由所属模式决定是否继续回退。
+
+## 快速开始
+
+### Flutter 客户端
+
+需要 Flutter、Dart，以及目标平台对应的构建工具。Android 构建还需要 JDK 17、Android SDK 和项目指定的 NDK。
 
 ```bash
-# 运行桌面端(需 Flutter SDK)
-cd app && flutter run -d linux    # 或 -d windows
-# 打包
-flutter build linux --release     # 产物: build/linux/x64/release/bundle/
-flutter build apk --release       # Android: build/app/outputs/flutter-apk/
-# AppImage 单文件打包(镜像 JHenTai CI 方案,自动下载 appimage-builder):
-../scripts/build_appimage.sh      # 产物: app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage
+dart pub get
+cd app
+flutter run -d linux        # 或 windows / 已连接的 Android 设备
 ```
 
-Android 构建前置:JDK 17 + Android SDK(含 `ndk;28.2.13676358`)+
-`build.gradle.kts` 已启用 core library desugaring(flutter_local_notifications 要求)。
-release 构建需签名配置:复制 `app/android/key.properties.example` 为
-`app/android/key.properties` 并填写 keystore 路径与口令(文件不入库)。
-keystore 请放在仓库之外独立目录(如 `~/eh2pdf-signing/`)并整体备份;
-丢失 keystore/口令将无法对已发布版本做升级签名(只能卸载重装)。
-
-App 功能:批量 URL 队列(每行一个)、归档/直下模式(默认直下图廊)、
-直下图片尺寸(重采样 1280x 默认/原图)、封面/CBZ 开关、
-转前预览(画廊封面/标题/标签[含 My Tags 关注色高亮]/体积,确认后开始;
-可在设置中整体关闭)、
-收藏夹与搜索导入(封面在标题/标签左端,标签 chip 含 My Tags 高亮;
-搜索支持 tag 联想,中文/命名空间均可输入,点选插入 `ns:"key$"` 精确匹配)、
-多账号管理(Cookie 三字段 + 剪切板导入 + 浏览器登录[Android 全屏 WebView
-路由,不再与状态栏重叠] + 登录校验/EX 探测)、
-AAH 密钥池(余额/冷却)、全局设置(输出/缓存目录系统路径选择器,未设置时
-显示当前默认路径;全局代理 http/socks5/direct;域名前置开关;标题默认日语原版
-可切换;EhTagTranslation 手动更新 + 自动更新间隔 + 版本显示;并发 1-16 默认 4;
-PDF/CBZ 封装并发 1-16 默认 4(封装在独立 isolate 池中并行,不阻塞队列);
-软件版本号显示)、
-队列管理(暂停/继续不弹确认,恢复后进度保留;删除可选是否连带删除已下载文件
-[缓存图片/PDF/CBZ];多选批量暂停/取消/删除、清空终态/全部,破坏性操作先确认后执行),
-完成后系统通知;桌面端关闭=最小化到托盘,
-Android 端有 dataSync 前台服务常驻进度通知。
-
-浏览器登录说明:Android 走应用内 WebView(论坛登录页 → 取 Cookie);
-桌面端无统一 WebView,改为「打开系统浏览器登录页 + 读取本机浏览器 Cookie 库」:
-Firefox/旧版 Chromium 可直接读取;新版 Chrome/Edge 若启用应用绑定加密
-(v11/v20)无法读取,请改用剪切板导入。
-
-### 本机构建注意(VMware 共享目录)
-
-`/home/rumia/Code` 是 vmhgfs 共享目录,**不支持符号链接**,Flutter 构建
-(插件 .plugin_symlinks)必须在原生文件系统上执行。本机方案:
+常用构建命令：
 
 ```bash
-source ~/eh2pdf-env.sh                       # PATH/ANDROID_HOME/LD_LIBRARY_PATH 等
-rsync -a --delete --exclude .git --exclude .dart_tool \
-  --exclude build --exclude e2e --exclude test_cookie.txt \
-  /home/rumia/Code/Code/Python/eh2pdf/ ~/eh2pdf-build/
-cd ~/eh2pdf-build/app && flutter build linux --release
+cd app
+flutter build linux --release --no-tree-shake-icons
+flutter build apk --release --no-tree-shake-icons
+
+# 在仓库根目录运行；自动构建 Linux release 并封装 AppImage
+./scripts/build_appimage.sh
 ```
 
-源码仓库保留在共享目录(Windows 侧可编辑),构建镜像目录可随时删除重建。
-本地 pub 缓存有两处插件补丁(缓存重建后需重打):
-1. tray_manager 0.5.3 Linux 插件在新版 libayatana-appindicator 下触发
-   `-Werror` 废弃告警 → 源码加 `#pragma GCC diagnostic ignored` 局部抑制;
-2. webview_cookie_manager 2.0.6(2021 年停更)→ `android/build.gradle`
-   补 `namespace` 并升级 compileSdk,Java 侧移除已废弃的 v1 embedding
-   `registerWith`(现代 Flutter 已移除 `PluginRegistry.Registrar`)。
+AppImage 输出到 `app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage`。APK 输出到 Flutter 默认的 `app/build/app/outputs/flutter-apk/`。
 
-## 使用(CLI)
+Android release 签名前，复制 `app/android/key.properties.example` 为 `app/android/key.properties` 并填写仓库外部的 keystore 信息。不要提交签名文件或口令；丢失发布 keystore 后无法用同一签名升级已安装应用。
+
+某些共享文件系统不支持 Flutter 插件使用的符号链接。遇到 `.plugin_symlinks` 错误时，将仓库同步到 ext4、NTFS 等原生文件系统后再构建。
+
+### 命令行客户端
 
 ```bash
-dart pub get                     # 在仓库根目录解析 workspace
-cd packages/eh2pdf_cli
-dart run :eh2pdf accounts          # 查看账号
-dart run :eh2pdf accounts test     # 校验账号(登录态 + exhentai 权限)
-dart run :eh2pdf tags update       # 下载 EhTagTranslation 汉化库
-dart run :eh2pdf keys add --label 名称 --key sk-...   # 添加 AAH 密钥
-dart run :eh2pdf keys refresh      # 查询密钥余额
-dart run :eh2pdf convert 'https://e-hentai.org/g/<gid>/<token>/' [--cbz] [--no-cover]
-# 归档模式:--mode archive --source auto|aah|official --dltype org|res
-# (official 会消耗账号 GP,auto 默认 AAH 密钥池 → 直下图廊)
-# 或从仓库根目录:dart run packages/eh2pdf_cli/bin/eh2pdf.dart convert <url>
+dart pub get
+dart run packages/eh2pdf_cli/bin/eh2pdf.dart --help
+
+dart run packages/eh2pdf_cli/bin/eh2pdf.dart accounts
+dart run packages/eh2pdf_cli/bin/eh2pdf.dart accounts test
+dart run packages/eh2pdf_cli/bin/eh2pdf.dart keys add --label AAH --key sk-...
+dart run packages/eh2pdf_cli/bin/eh2pdf.dart keys refresh
+dart run packages/eh2pdf_cli/bin/eh2pdf.dart tags update
+
+dart run packages/eh2pdf_cli/bin/eh2pdf.dart convert \
+  'https://e-hentai.org/g/<gid>/<token>/' \
+  --mode direct --size resample --cbz
 ```
 
-账号配置写在 `~/.config/eh2pdf/config.json`(Android 为应用私有目录):
+查看某个命令的完整参数，例如：
+
+```bash
+dart run packages/eh2pdf_cli/bin/eh2pdf.dart convert --help
+```
+
+## 配置与数据
+
+桌面端和 CLI 共用以下默认位置；遵循 `XDG_CONFIG_HOME` / `XDG_DATA_HOME`：
+
+| 内容 | 默认位置 |
+|---|---|
+| 账号、密钥、全局设置 | `~/.config/eh2pdf/config.json` |
+| 任务、日志、搜索历史、标签库 | `~/.local/share/eh2pdf/` |
+| 下载缓存 | `~/.local/share/eh2pdf/cache/<gid>/` |
+| CLI 默认输出 | 当前工作目录 |
+
+Android 的配置和运行数据位于应用私有支持目录；默认缓存和输出位于系统为该应用分配的外部目录，并可在设置中更改。
+
+最小配置示例：
 
 ```json
 {
-  "accounts": [{
-    "id": "1", "name": "主号",
-    "ipb_member_id": "...", "ipb_pass_hash": "...", "igneous": "...",
-    "throttle_seconds": 3.0, "enabled": true
-  }],
+  "accounts": [
+    {
+      "id": "1",
+      "name": "主账号",
+      "ipb_member_id": "...",
+      "ipb_pass_hash": "...",
+      "igneous": "...",
+      "enabled": true
+    }
+  ],
   "aah_keys": [],
   "settings": {}
 }
 ```
 
-> 请仅用于个人已授权内容,遵守站点条款并保持低并发限速。
-> 标签汉化数据来自 EhTagTranslation(CC BY-NC-SA 3.0)。
+配置保存采用临时文件替换；POSIX 平台尽力将文件权限设为 `0600`。日志只记录阶段和终态，不应写入 Cookie、密钥或完整授权请求头。
+
+## 项目结构
+
+```text
+eh2pdf/
+├── app/                         Flutter 客户端与平台集成
+├── packages/eh2pdf_core/       不依赖 Flutter 的解析、下载、任务、PDF/CBZ 核心
+├── packages/eh2pdf_cli/        复用 core 的命令行入口
+├── scripts/build_appimage.sh   Linux AppImage 构建脚本
+├── DESIGN.md                   架构、UI 规范、状态机和功能设计
+├── PLAN.md                     当前基线、后续计划和发布门禁
+└── AUDIT_JHENTAI.md            历史参考实现审计，不代表当前源码状态
+```
+
+运行时主链路：
+
+```text
+Flutter UI → CoordinatorHost → Coordinator isolate
+                              ├─ async 网络下载
+                              ├─ 归档解包 isolate
+                              └─ PDF/CBZ 封装 isolate 池 → 输出文件
+```
+
+核心库是业务规则的唯一实现；App 和 CLI 不应各自复制下载、回退或 PDF 逻辑。详细模块职责、事件协议和修改入口见 [DESIGN.md](DESIGN.md)。
+
+## 开发与验证
+
+```bash
+dart format --output=none --set-exit-if-changed packages
+dart analyze packages/eh2pdf_core
+dart analyze packages/eh2pdf_cli
+dart test packages/eh2pdf_core
+dart test packages/eh2pdf_cli
+
+cd app
+flutter analyze
+flutter test
+```
+
+按改动风险选择额外验证：
+
+- 下载或回退：重点运行 `manager_auto_test.dart`、`direct_resume_test.dart`、`official_archive_test.dart` 和 `aah_test.dart`。
+- PDF 或归档顺序：重点运行 `unpack_test.dart`、`pdf_test.dart`、`pdf_cover_test.dart` 和 `pdf_pack_test.dart`。
+- 设置或主题：运行 App 全量测试，并人工验证“未保存的主题只影响主题页预览”。
+- 平台集成：至少在目标平台完成 release 构建；Android 还应验证前台服务、截屏和后台恢复。
+
+提交前执行 `git diff --check`，不要提交构建产物、账号数据、密钥、日志、缓存或签名材料。
+
+## 给 LLM / 新贡献者的阅读顺序
+
+1. 先读 [DESIGN.md](DESIGN.md) 的“不变量”和“按需求定位文件”。
+2. 再读 [PLAN.md](PLAN.md)，确认功能是已完成、正在做还是仅候选。
+3. 从 `packages/eh2pdf_core/lib/tasks/coordinator.dart` 理解任务状态机。
+4. 从 `packages/eh2pdf_core/lib/download/manager.dart` 理解下载模式和回退。
+5. 从 `app/lib/state.dart`、`app/lib/workers/coordinator_host.dart` 理解 UI 与 worker 的边界。
+6. 修改前查找同目录测试；源码和测试优先于历史文档。
+
+文档可信度顺序为：可执行源码与测试 → [DESIGN.md](DESIGN.md) → 本 README → [PLAN.md](PLAN.md) → [AUDIT_JHENTAI.md](AUDIT_JHENTAI.md)。若文档与行为不一致，应在同一次变更中修正文档和测试。
+
+## 参考与许可
+
+项目借鉴了 [JHenTai](https://github.com/jiangtian616/JHenTai) 的 E-Hentai 工作流，以及 [Seal](https://github.com/JunkFood02/Seal) 的部分视觉和下载配置交互；归档服务来自 [Archive at Home](https://archive-at-home.org/)，标签翻译数据来自 [EhTagTranslation](https://github.com/EhTagTranslation/Database)。完整第三方组件许可可在应用“设置 → 关于 → 开源软件 / 软件许可”中查看。
+
+仓库当前没有根级 `LICENSE` 文件，因此不要推断本项目源码已经以某种开源许可证发布；在补充许可证前，第三方依赖仍分别遵循各自许可。

@@ -8,3 +8,4 @@ test_cookie.txt
 *.cookie
 e2e/
 flutter_*.log
+/Backup/

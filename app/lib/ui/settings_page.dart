@@ -1,6 +1,7 @@
 /// 全局设置:下载/归档/PDF/HTTP。
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -41,6 +42,9 @@ class _SettingsPageState extends State<SettingsPage> {
   late int _packConcurrency;
   late bool _pdfCover;
   late double _jpegQuality;
+  late String _savedDraft;
+  bool _allowPop = false;
+  bool _promptingUnsavedChanges = false;
 
   @override
   void initState() {
@@ -65,6 +69,19 @@ class _SettingsPageState extends State<SettingsPage> {
     _packConcurrency = s.packConcurrency;
     _pdfCover = s.pdfCover;
     _jpegQuality = s.jpegQuality.toDouble();
+    _savedDraft = _draftSnapshot();
+    for (final controller in [
+      _downloadDir,
+      _cacheDir,
+      _retry,
+      _timeout,
+      _jitter,
+      _cjkFont,
+      _userAgent,
+      _globalProxy,
+    ]) {
+      controller.addListener(_onDraftChanged);
+    }
     // 异步载入本地 EhTagTranslation 版本(设置页展示)
     TagDb.loadOrNull(Config.dataDirPath).then((db) {
       if (!mounted) return;
@@ -74,13 +91,15 @@ class _SettingsPageState extends State<SettingsPage> {
       });
     });
     // 软件版本(与 JHenTai setting_about_page 同款 package_info_plus)
-    PackageInfo.fromPlatform().then((info) {
-      if (!mounted) return;
-      setState(() {
-        _appVersion = info.version;
-        _appBuild = info.buildNumber;
-      });
-    });
+    PackageInfo.fromPlatform()
+        .then((info) {
+          if (!mounted) return;
+          setState(() {
+            _appVersion = info.version;
+            _appBuild = info.buildNumber;
+          });
+        })
+        .catchError((_) {});
   }
 
   @override
@@ -96,54 +115,138 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
-  Future<void> _save() async {
-    final cfg = Config.load();
-    final s = cfg.settings;
-    final updated = AppSettings(
-      processing: s.processing,
-      downloadDir: _downloadDir.text.trim().isEmpty
-          ? null
-          : _downloadDir.text.trim(),
-      cacheDir: _cacheDir.text.trim().isEmpty ? null : _cacheDir.text.trim(),
-      maxConcurrency: _maxConcurrency,
-      packConcurrency: _packConcurrency,
-      retry: (int.tryParse(_retry.text) ?? s.retry).clamp(1, 10),
-      timeoutSeconds: (int.tryParse(_timeout.text) ?? s.timeoutSeconds).clamp(
-        1,
-        600,
-      ),
-      archiveSource: _archiveSource,
-      archiveDltype: _archiveDltype,
-      directConcurrency: _directConcurrency,
-      delayJitter: AppSettings.normalizeDelayJitter(
-        _jitter.text
-            .split(',')
-            .map((e) => double.tryParse(e.trim()))
-            .whereType<double>(),
-      ),
-      pdfCover: _pdfCover,
-      jpegQuality: _jpegQuality.round(),
-      cjkFont: _cjkFont.text.trim().isEmpty ? null : _cjkFont.text.trim(),
-      userAgent: _userAgent.text.trim().isEmpty ? null : _userAgent.text.trim(),
-      globalProxy: _globalProxy.text.trim().isEmpty
-          ? null
-          : _globalProxy.text.trim(),
-      // 域名前置已从产品设置中移除；保存时关闭历史配置，避免隐藏开关
-      // 继续影响网络行为。
-      domainFronting: false,
-      preferJapaneseTitle: _preferJapaneseTitle,
-      tagDbAutoUpdateHours: _tagDbAutoHours,
-    );
-    await Config(
-      accounts: cfg.accounts,
-      aahKeys: cfg.aahKeys,
-      settings: updated,
-    ).save();
-    CoordinatorHost.instance.reloadConfig();
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('已保存(新任务生效;任务并发数需重启应用)')));
+  void _onDraftChanged() {
+    if (mounted) setState(() {});
+  }
+
+  String _draftSnapshot() => jsonEncode({
+    'downloadDir': _downloadDir.text,
+    'cacheDir': _cacheDir.text,
+    'retry': _retry.text,
+    'timeout': _timeout.text,
+    'jitter': _jitter.text,
+    'cjkFont': _cjkFont.text,
+    'userAgent': _userAgent.text,
+    'globalProxy': _globalProxy.text,
+    'preferJapaneseTitle': _preferJapaneseTitle,
+    'tagDbAutoHours': _tagDbAutoHours,
+    'archiveSource': _archiveSource,
+    'archiveDltype': _archiveDltype,
+    'maxConcurrency': _maxConcurrency,
+    'directConcurrency': _directConcurrency,
+    'packConcurrency': _packConcurrency,
+    'pdfCover': _pdfCover,
+    'jpegQuality': _jpegQuality,
+  });
+
+  bool get _hasUnsavedChanges => _draftSnapshot() != _savedDraft;
+
+  Future<bool> _save({bool showSuccess = true}) async {
+    try {
+      final cfg = Config.load();
+      final s = cfg.settings;
+      final updated = AppSettings(
+        processing: s.processing,
+        downloadDir: _downloadDir.text.trim().isEmpty
+            ? null
+            : _downloadDir.text.trim(),
+        cacheDir: _cacheDir.text.trim().isEmpty ? null : _cacheDir.text.trim(),
+        maxConcurrency: _maxConcurrency,
+        packConcurrency: _packConcurrency,
+        retry: (int.tryParse(_retry.text) ?? s.retry).clamp(1, 10),
+        timeoutSeconds: (int.tryParse(_timeout.text) ?? s.timeoutSeconds).clamp(
+          1,
+          600,
+        ),
+        archiveSource: _archiveSource,
+        archiveDltype: _archiveDltype,
+        directConcurrency: _directConcurrency,
+        delayJitter: AppSettings.normalizeDelayJitter(
+          _jitter.text
+              .split(',')
+              .map((e) => double.tryParse(e.trim()))
+              .whereType<double>(),
+        ),
+        pdfCover: _pdfCover,
+        jpegQuality: _jpegQuality.round(),
+        cjkFont: _cjkFont.text.trim().isEmpty ? null : _cjkFont.text.trim(),
+        userAgent: _userAgent.text.trim().isEmpty
+            ? null
+            : _userAgent.text.trim(),
+        globalProxy: _globalProxy.text.trim().isEmpty
+            ? null
+            : _globalProxy.text.trim(),
+        // 域名前置已从产品设置中移除；保存时关闭历史配置，避免隐藏开关
+        // 继续影响网络行为。
+        domainFronting: false,
+        preferJapaneseTitle: _preferJapaneseTitle,
+        tagDbAutoUpdateHours: _tagDbAutoHours,
+      );
+      await Config(
+        accounts: cfg.accounts,
+        aahKeys: cfg.aahKeys,
+        settings: updated,
+      ).save();
+      CoordinatorHost.instance.reloadConfig();
+      if (mounted) {
+        setState(() => _savedDraft = _draftSnapshot());
+        if (showSuccess) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('已保存(新任务生效;任务并发数需重启应用)')),
+          );
+        }
+      }
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('保存设置失败: $e')));
+      }
+      return false;
     }
+  }
+
+  Future<void> _onPopInvoked(bool didPop, Object? result) async {
+    if (didPop || _allowPop || _promptingUnsavedChanges) return;
+    _promptingUnsavedChanges = true;
+    _UnsavedChoice? choice;
+    try {
+      choice = await showDialog<_UnsavedChoice>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('保存设置？'),
+          content: const Text('设置已修改但尚未保存。离开前要保存这些更改吗？'),
+          actions: [
+            TextButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, _UnsavedChoice.cancel),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, _UnsavedChoice.discard),
+              child: const Text('不保存'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, _UnsavedChoice.save),
+              child: const Text('保存并退出'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _promptingUnsavedChanges = false;
+    }
+    if (!mounted || choice == null || choice == _UnsavedChoice.cancel) return;
+    if (choice == _UnsavedChoice.save && !await _save(showSuccess: false)) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _allowPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).pop(result);
+    });
   }
 
   /// 打开系统目录选择器(与 JHenTai 同款 file_picker,Android 走
@@ -176,6 +279,14 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    return PopScope<Object?>(
+      canPop: _allowPop || !_hasUnsavedChanges,
+      onPopInvokedWithResult: _onPopInvoked,
+      child: _settingsScaffold(context),
+    );
+  }
+
+  Widget _settingsScaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('设置'),
@@ -481,3 +592,5 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 }
+
+enum _UnsavedChoice { cancel, discard, save }

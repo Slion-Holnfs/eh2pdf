@@ -11,6 +11,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:html/parser.dart' as html_parser;
 
 import '../client/limiter.dart';
 import '../client/session.dart';
@@ -30,6 +31,8 @@ class OfficialArchiver {
     Dio? dio,
     Duration connectTimeout = const Duration(seconds: 10),
     Duration receiveTimeout = const Duration(minutes: 2),
+    this.preparePollInterval = const Duration(seconds: 1),
+    this.maxPrepareAttempts = 120,
   }) : _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: connectTimeout,
@@ -37,6 +40,8 @@ class OfficialArchiver {
             ));
 
   final Dio _dio;
+  final Duration preparePollInterval;
+  final int maxPrepareAttempts;
   static const int maxArchiveBytes = 2 << 30;
 
   Options _opts(Map<String, String> headers) => Options(
@@ -66,7 +71,6 @@ class OfficialArchiver {
     void Function(int received, int? total)? onBytes,
     String? partPath,
   }) async {
-    await limiter.acquire();
     final url = 'https://${site.host}/archiver.php?gid=$gid&token=$token';
     final initial = Uri.parse(url);
     if (!isAllowedEhSiteUri(initial)) {
@@ -75,24 +79,28 @@ class OfficialArchiver {
     final part = File(partPath ??
         '${Directory.systemTemp.path}/eh2pdf_official_${DateTime.now().microsecondsSinceEpoch}.part');
     if (partPath != null) part.parent.createSync(recursive: true);
+    // 旧版本可能把 "Locating archive server..." 准备页写进 .part。
+    // 这种文件绝不能拿来发 Range，否则新的任务也会被同一缓存持续污染。
+    await _discardInvalidPart(part);
     var offset = part.existsSync() ? part.lengthSync() : 0;
     try {
-      // 最多 3 轮:Range 被拒(416)需要清空分片从头;正常路径 1 轮结束。
+      // 416 或罕见的准备页回流最多重建 3 次；站点自身的归档准备轮询在
+      // _locateDownloadUri 内完成，不占用这三次文件续传重试。
       for (var round = 0; round < 3; round++) {
-        // 1. POST 生成归档,手动跟随 3xx 得到最终 2xx(带 Range 时整条链
-        //    都携带,最终文件 hop 直接续传)
-        var current = await _post(
-          initial,
-          FormData.fromMap({
-            'dltype': dltype,
-            'dlcheck': dltype == 'org'
-                ? 'Download Original Archive'
-                : 'Download Resample Archive',
-          }),
-          session.headers(),
+        final downloadUri = await _locateDownloadUri(
+          initial: initial,
+          session: session,
+          limiter: limiter,
+          dltype: dltype,
+          cancelToken: cancelToken,
+        );
+        var current = await _get(
+          downloadUri,
+          _headersFor(session, downloadUri),
+          offset,
           cancelToken,
         );
-        var currentUri = initial;
+        var currentUri = downloadUri;
         var hops = 0;
         while ((current.statusCode ?? 0) >= 300 &&
             (current.statusCode ?? 0) < 400 &&
@@ -101,14 +109,16 @@ class OfficialArchiver {
           await _drainOrNull(current.data);
           if (loc == null || loc.isEmpty) break;
           final next = currentUri.resolve(loc);
-          // 归档重定位到 *.hath.network(H@H 节点,实测 /archive/ 路径);
-          // 与图片服务同策略:EH 自有域名 + HTTPS,端口不限
           if (!isAllowedImageUri(next)) {
             throw OfficialArchiveException('官方归档重定向到了非预期地址: $next');
           }
           await limiter.acquire();
-          current =
-              await _get(next, _headersFor(session, next), offset, cancelToken);
+          current = await _get(
+            next,
+            _headersFor(session, next),
+            offset,
+            cancelToken,
+          );
           currentUri = next;
           hops++;
         }
@@ -183,7 +193,14 @@ class OfficialArchiver {
         if (total != null && total > 0 && written < total) {
           throw OfficialArchiveException('官方归档下载不完整($written/$total)');
         }
-        return _finalize(part, written, onBytes, total: total);
+        try {
+          return _finalize(part, written, onBytes, total: total);
+        } on _ArchivePreparing {
+          // 不保留 HTML 准备页；重新获取一次可下载地址。
+          offset = 0;
+          await part.writeAsBytes(const [], flush: true);
+          await _cancelableDelay(preparePollInterval, cancelToken);
+        }
       }
       throw OfficialArchiveException('官方归档下载失败(Range 重试次数过多)');
     } finally {
@@ -196,6 +213,146 @@ class OfficialArchiver {
     }
   }
 
+  /// 官方站点并不会总是立即 302 到文件：正常流程通常是 POST 后先
+  /// 返回准备页，待 `#continue > a` 出现后再打开下载页，并从
+  /// `#db > p > a` 取得真正的文件地址。
+  Future<Uri> _locateDownloadUri({
+    required Uri initial,
+    required EhSession session,
+    required RateLimiter limiter,
+    required String dltype,
+    CancelToken? cancelToken,
+  }) async {
+    for (var attempt = 0; attempt < maxPrepareAttempts; attempt++) {
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
+      await limiter.acquire();
+      final response = await _post(
+        initial,
+        FormData.fromMap({
+          'dltype': dltype,
+          'dlcheck': dltype == 'org'
+              ? 'Download Original Archive'
+              : 'Download Resample Archive',
+        }),
+        session.headers(),
+        cancelToken,
+      );
+      final status = response.statusCode ?? 0;
+
+      // 兼容站点/测试环境直接重定向到下载文件的路径。
+      if (status >= 300 && status < 400) {
+        final location = response.headers.value('location');
+        await _drainOrNull(response.data);
+        if (location == null || location.isEmpty) {
+          throw OfficialArchiveException('官方归档重定向缺少地址');
+        }
+        final uri = initial.resolve(location);
+        _ensureAllowedArchiveUri(uri);
+        return uri;
+      }
+      if (status != 200) {
+        final bytes = await _readOrEmpty(response.data);
+        final text = _extractErrorText(bytes);
+        throw OfficialArchiveException(
+          text.isEmpty ? '官方归档失败(HTTP $status)' : text,
+        );
+      }
+
+      final bytes = await _readOrEmpty(response.data);
+      final html = utf8.decode(bytes, allowMalformed: true);
+      final document = html_parser.parse(html);
+      final continuePath =
+          document.querySelector('#continue > a')?.attributes['href'];
+      if (continuePath == null || continuePath.isEmpty) {
+        if (!_isPreparingPage(html)) {
+          final text = _extractErrorText(bytes);
+          throw OfficialArchiveException(
+            text.isEmpty ? '官方归档准备页格式异常' : text,
+          );
+        }
+        await _cancelableDelay(preparePollInterval, cancelToken);
+        continue;
+      }
+
+      final pageUri = initial.resolve(continuePath);
+      if (!isAllowedEhSiteUri(pageUri)) {
+        throw OfficialArchiveException('官方归档下载页地址不在 EH/EX HTTPS 白名单内');
+      }
+      await limiter.acquire();
+      final page =
+          await _get(pageUri, _headersFor(session, pageUri), 0, cancelToken);
+      if (page.statusCode != 200) {
+        final pageBytes = await _readOrEmpty(page.data);
+        final text = _extractErrorText(pageBytes);
+        throw OfficialArchiveException(
+          text.isEmpty ? '官方归档下载页失败(HTTP ${page.statusCode})' : text,
+        );
+      }
+      final pageBytes = await _readOrEmpty(page.data);
+      final pageHtml = utf8.decode(pageBytes, allowMalformed: true);
+      final path = html_parser
+          .parse(pageHtml)
+          .querySelector('#db > p > a')
+          ?.attributes['href'];
+      if (path == null || path.isEmpty) {
+        if (_isPreparingPage(pageHtml)) {
+          await _cancelableDelay(preparePollInterval, cancelToken);
+          continue;
+        }
+        final text = _extractErrorText(pageBytes);
+        throw OfficialArchiveException(
+          text.isEmpty ? '官方归档下载地址解析失败' : text,
+        );
+      }
+      final rawDownload = pageUri.resolve(path);
+      final query = Map<String, String>.from(rawDownload.queryParameters)
+        ..remove('autostart')
+        ..putIfAbsent('start', () => '1');
+      final downloadUri = rawDownload.replace(queryParameters: query);
+      _ensureAllowedArchiveUri(downloadUri);
+      return downloadUri;
+    }
+    throw OfficialArchiveException('官方归档准备超时，请稍后重试');
+  }
+
+  void _ensureAllowedArchiveUri(Uri uri) {
+    if (!isAllowedImageUri(uri)) {
+      throw OfficialArchiveException('官方归档地址不在 EH/H@H HTTPS 白名单内: $uri');
+    }
+  }
+
+  bool _isPreparingPage(String html) =>
+      html.contains('Locating archive server') ||
+      html.contains('preparing file for download');
+
+  Future<void> _cancelableDelay(Duration delay, CancelToken? token) async {
+    if (token == null) {
+      await Future<void>.delayed(delay);
+      return;
+    }
+    if (token.isCancelled) throw const DownloadInterrupt();
+    await Future.any<void>([
+      Future<void>.delayed(delay),
+      token.whenCancel.then<void>((_) => throw const DownloadInterrupt()),
+    ]);
+  }
+
+  Future<void> _discardInvalidPart(File part) async {
+    if (!await part.exists()) return;
+    final length = await part.length();
+    if (length == 0) return;
+    final input = await part.open();
+    late final List<int> prefix;
+    try {
+      prefix = await input.read(2);
+    } finally {
+      await input.close();
+    }
+    if (prefix.length < 2 || prefix[0] != 0x50 || prefix[1] != 0x4B) {
+      await part.writeAsBytes(const [], flush: true);
+    }
+  }
+
   /// 读 .part 校验 ZIP 魔数并返回字节;非 ZIP 时按错误页文本上抛。
   Uint8List _finalize(
       File part, int written, void Function(int received, int? total)? onBytes,
@@ -203,6 +360,8 @@ class OfficialArchiver {
     final bytes = part.readAsBytesSync();
     onBytes?.call(bytes.length, total ?? bytes.length);
     if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+      final raw = utf8.decode(bytes, allowMalformed: true);
+      if (_isPreparingPage(raw)) throw const _ArchivePreparing();
       final text = _extractErrorText(bytes);
       throw OfficialArchiveException(text.isEmpty ? '官方归档失败(未知原因)' : text);
     }
@@ -281,4 +440,8 @@ class OfficialArchiver {
         .trim();
     return text.length > 200 ? text.substring(0, 200) : text;
   }
+}
+
+class _ArchivePreparing implements Exception {
+  const _ArchivePreparing();
 }

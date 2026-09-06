@@ -14,8 +14,11 @@ Future<Response<ResponseBody>> archiveGet(
   final requestToken = CancelToken();
   if (cancelToken?.isCancelled ?? false) requestToken.cancel();
   cancelToken?.whenCancel.then((_) => requestToken.cancel());
+  // H@H 归档节点对请求头大小写敏感：Dio 默认把 Range 写成 range，
+  // 实际节点会忽略并返回 200。必须在 HTTP/1.1 线上保留原始拼写。
   final response = await dio.get<ResponseBody>(url,
-      options: options, cancelToken: requestToken);
+      options: options.copyWith(preserveHeaderCase: true),
+      cancelToken: requestToken);
   final body = response.data;
   if (body != null) _bodyTokens[body] = requestToken;
   return response;

@@ -229,6 +229,11 @@ class OfficialArchiver {
         }
       }
       throw OfficialArchiveException('官方归档下载失败(Range 重试次数过多)');
+    } on DioException catch (error) {
+      // 响应头之后的流式取消也要归一为控制信号，不能被自动模式当作换源失败。
+      if (error.type == DioExceptionType.cancel)
+        throw const DownloadInterrupt();
+      rethrow;
     } finally {
       // 未传 partPath 的临时缓冲:用后即删(显式 partPath = 断点文件,保留)
       if (partPath == null && part.existsSync()) {

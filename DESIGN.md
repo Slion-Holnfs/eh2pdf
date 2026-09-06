@@ -247,8 +247,9 @@ Coordinator 将流水线分成互不占槽的两段：
 - `archiveConcurrency` 控制单个归档的 Range worker 数，配置读取时限制在 1–16，默认 4。
 - 大归档使用固定 8MiB 分段；每段独立写入 `.segment.<index>`，线程数变化不改变分段边界，因此暂停或重启后仍可复用。
 - 已存在的连续 `.part` 会按固定边界迁移为分段；单流降级后若连续文件比旧分段更新，先补齐旧分段再上报进度。未完成分段从实际落盘长度继续请求。
-- HEAD 与每次重定向都执行地址校验；服务器不声明 `Accept-Ranges: bytes`、不返回合法 `206 Content-Range` 或归档不足两个分段时，由来源客户端退回原单连接续传。
+- HEAD 与每次重定向都执行地址校验；HEAD 不声明大小或 Range 能力时，再用 `GET Range: bytes=0-0` 探测。GET 不返回合法 `206 Content-Range` 或归档不足两个分段时，才由来源客户端退回原单连接续传。
 - 每个 GET 使用独立、受任务令牌控制的取消令牌；放弃响应时同时取消令牌和订阅，避免 Dio 包装流仍在后台接收整包。Range 使用 `Accept-Encoding: identity` 和 `Cache-Control: no-cache`。
+- 归档 GET 强制 `preserveHeaderCase: true`，保留线上 `Range` 拼写：实测部分 H@H 节点会忽略 Dio 默认发出的 `range` 小写头并返回 200。回归测试必须包含真实 TCP 传输，不能只用绕过 IO 适配层的 mock。
 - 有断点的单流请求收到 200 时先尝试带结束位置的 Range；仍被忽略、416 大小不符或 206 起点不符时，保留缓存并暂停提示，不截断、不重新 parse、不自动切源。分段总大小改变也不覆盖旧缓存。
 - 所有 worker 结束后按索引合并，并校验总长度及 ZIP 中每个文件的 CRC；校验失败不得进入解包或 PDF 阶段。
 

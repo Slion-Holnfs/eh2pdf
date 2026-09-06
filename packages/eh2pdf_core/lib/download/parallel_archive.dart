@@ -239,7 +239,7 @@ Future<({Uri uri, int total})> _probe({
       cancelToken: cancelToken,
     );
     final status = response.statusCode ?? 0;
-    if (status >= 300) {
+    if (status >= 300 && status < 400) {
       final location = response.headers.value('location');
       if (location == null || location.isEmpty) {
         throw const ParallelArchiveUnsupported('HEAD 重定向缺少地址');
@@ -250,7 +250,30 @@ Future<({Uri uri, int total})> _probe({
     final accepts = response.headers.value('accept-ranges')?.toLowerCase();
     final total = int.tryParse(response.headers.value('content-length') ?? '');
     if (status != 200 || accepts?.contains('bytes') != true || total == null) {
-      throw const ParallelArchiveUnsupported();
+      // 部分真实归档节点的 HEAD 只返回 200 空头，但 GET Range 完全可用。
+      // 用 1 字节 GET 验证协议能力，不因 HEAD 不完整误降级为单线程。
+      final rangeResponse = await _getRange(
+        dio: dio,
+        initial: current,
+        start: 0,
+        end: 0,
+        headersFor: headersFor,
+        isAllowed: isAllowed,
+        cancelToken: cancelToken,
+      );
+      try {
+        final match = RegExp(r'^bytes\s+0-0/(\d+)$')
+            .firstMatch(rangeResponse.headers.value('content-range') ?? '');
+        if (rangeResponse.statusCode != 206 || match == null) {
+          throw const ParallelArchiveUnsupported('GET 探测未返回有效 Range');
+        }
+        return (
+          uri: rangeResponse.requestOptions.uri,
+          total: int.parse(match.group(1)!)
+        );
+      } finally {
+        await cancelArchiveBody(rangeResponse.data);
+      }
     }
     return (uri: current, total: total);
   }

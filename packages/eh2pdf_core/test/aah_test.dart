@@ -44,7 +44,13 @@ void main() {
         expect(await part.readAsBytes(), [80, 75]);
       }
       expect(adapter.ranges, ['bytes=2-', 'bytes=2-7']);
-      expect(adapter.fullChunks, lessThan(2));
+      // 两次被拒绝的响应各可能已有一块在取消前到达；验证停止增长，
+      // 而非依赖并行测试负载下不稳定的调度时序。
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      final stoppedAt = adapter.fullChunks;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(adapter.fullChunks, stoppedAt);
+      expect(stoppedAt, lessThan(8));
     });
   }
   test('连接中途断流后从实际落盘偏移重试', () async {

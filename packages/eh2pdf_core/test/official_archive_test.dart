@@ -45,6 +45,28 @@ void main() {
   OfficialArchiver makeArchiver(HttpClientAdapter ad) =>
       OfficialArchiver(dio: Dio()..httpClientAdapter = ad);
 
+  test('官方归档收到部分正文后暂停，抛出控制信号并保留实际落盘字节', () async {
+    final dir = await Directory.systemTemp.createTemp('official_body_pause_');
+    addTearDown(() => dir.delete(recursive: true));
+    final part = File('${dir.path}/a.part');
+    final cancel = CancelToken();
+    await expectLater(
+        makeArchiver(_BoundedAdapter(false, chunked: true)).download(
+          session: session,
+          limiter: limiter,
+          gid: 1,
+          token: 'aaaaaaaaaa',
+          dltype: 'org',
+          partPath: part.path,
+          cancelToken: cancel,
+          onBytes: (received, total) {
+            if (received >= 4) cancel.cancel();
+          },
+        ),
+        throwsA(isA<DownloadInterrupt>()));
+    expect(await part.readAsBytes(), [80, 75, 3, 4]);
+  });
+
   for (final supported in [true, false]) {
     test('官方续传收到 200：闭合 Range ${supported ? '成功接续' : '拒绝后保留缓存'}', () async {
       final dir =
@@ -396,8 +418,9 @@ void main() {
 }
 
 class _BoundedAdapter implements HttpClientAdapter {
-  _BoundedAdapter(this.supported);
+  _BoundedAdapter(this.supported, {this.chunked = false});
   final bool supported;
+  final bool chunked;
   final ranges = <String?>[];
   @override
   Future<ResponseBody> fetch(RequestOptions options,
@@ -409,6 +432,15 @@ class _BoundedAdapter implements HttpClientAdapter {
     }
     final range = options.headers['Range'] as String?;
     ranges.add(range);
+    if (chunked) {
+      return ResponseBody((() async* {
+        yield Uint8List.fromList([80, 75, 3, 4]);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        yield Uint8List.fromList([5, 6, 7, 8]);
+      })(), 200, headers: {
+        'content-length': ['8']
+      });
+    }
     if (supported && range == 'bytes=2-7') {
       return ResponseBody.fromBytes([3, 4, 5, 6, 7, 8], 206,
           headers: {

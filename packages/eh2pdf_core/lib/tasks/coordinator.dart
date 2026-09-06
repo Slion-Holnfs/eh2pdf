@@ -690,6 +690,10 @@ class Coordinator {
   // ---------------------------------------------------------------- 流水线
 
   void _pump() {
+    if (_building == 0 && _packPoolInst?.size != _buildConcurrency) {
+      _packPoolInst?.dispose();
+      _packPoolInst = null;
+    }
     // 下载段:配额内的排队任务立即开始下载
     while (_active < _maxConcurrency) {
       ConvertTask? next;
@@ -1130,6 +1134,24 @@ class Coordinator {
       t.stage = 'done';
       t.pageDone = t.pageTotal;
       t.message = '完成';
+      if (config.settings.clearCacheOnExit && t.parsed != null) {
+        final cache =
+            Directory(p.join(config.cacheRootDir, '${t.parsed!.gid}'));
+        final cacheInUse = _tasks.any((other) =>
+            !identical(other, t) &&
+            _isActive(other) &&
+            (other.parsed ?? parseUrl(other.url))?.gid == t.parsed!.gid);
+        // 保留其他未完成任务共享的缓存，以及自定义输出所在目录。
+        if (!cacheInUse &&
+            !p.isWithin(cache.path, outFile) &&
+            (cbzFile == null || !p.isWithin(cache.path, cbzFile))) {
+          try {
+            if (await cache.exists()) await cache.delete(recursive: true);
+          } catch (error) {
+            t.message = '完成（缓存清理失败：$error）';
+          }
+        }
+      }
       _emit(t, type: 'done');
       _persist(force: true);
     } catch (e) {

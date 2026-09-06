@@ -378,7 +378,7 @@ class DirectDownloader {
       final headers = {...baseHeaders};
       if (!_cookieAllowedFor(current.host)) headers.remove('Cookie');
       if (offset > 0) headers['Range'] = 'bytes=$offset-';
-      await client.limiter.acquire();
+      // 页面解析仍走账号限速；图片 CDN 传输由图片 worker 数限制。
       final response = await _dio.get<ResponseBody>(
         current.toString(),
         options: Options(

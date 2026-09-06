@@ -25,6 +25,16 @@ class _AahAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  test('连接中途断流后从实际落盘偏移重试', () async {
+    final dir = await Directory.systemTemp.createTemp('aah_interrupted_');
+    addTearDown(() => dir.delete(recursive: true));
+    final adapter = _InterruptedAdapter();
+    final client = AahClient(dio: Dio()..httpClientAdapter = adapter);
+    final result = await client.downloadArchive('https://archive.example/a.zip',
+        partPath: '${dir.path}/a.part');
+    expect(adapter.ranges, [null, 'bytes=4-']);
+    expect(result, [80, 75, 3, 4, 5, 6, 7, 8]);
+  });
   final aah = AahClient();
 
   test('归档 URL 拒绝非 https(SSRF 防御)', () {
@@ -89,8 +99,7 @@ void main() {
     final aah = AahClient(dio: Dio()..httpClientAdapter = _AahAdapter());
     final token = CancelToken()..cancel('test');
     await expectLater(
-      aah.downloadArchive('https://archive.example/x.zip',
-          cancelToken: token),
+      aah.downloadArchive('https://archive.example/x.zip', cancelToken: token),
       throwsA(isA<DownloadInterrupt>()),
     );
   });
@@ -122,6 +131,30 @@ void main() {
   });
 }
 
+class _InterruptedAdapter implements HttpClientAdapter {
+  final ranges = <String?>[];
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    ranges.add(options.headers['Range'] as String?);
+    if (ranges.length == 1) {
+      return ResponseBody((() async* {
+        yield Uint8List.fromList([80, 75, 3, 4]);
+        throw const SocketException('connection lost');
+      })(), 200, headers: {
+        'content-length': ['8']
+      });
+    }
+    return ResponseBody.fromBytes([5, 6, 7, 8], 206,
+        headers: {
+          'content-length': ['4'],
+          'content-range': ['bytes 4-7/8'],
+        });
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 /// 支持 Range/Content-Range 的 AAH 归档下载模拟器。
 class _RangeAahAdapter implements HttpClientAdapter {

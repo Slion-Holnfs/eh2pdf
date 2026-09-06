@@ -2,12 +2,29 @@
 library;
 
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:eh2pdf_app/state.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('保存全部下载配置，重建配置后仍与上次选择一致', () {
+    const selected = HomeSettings(
+      mode: 'archive',
+      imageSize: 'original',
+      dltype: 'res',
+      cover: false,
+      cbz: true,
+      confirm: false,
+    );
+    AppState.instance.updateHomeSettings(selected);
+    final file = File('${Config.dataDirPath}/download_options.json');
+    final restored = HomeSettings.fromJson(
+      jsonDecode(file.readAsStringSync()) as Map<String, dynamic>,
+    );
+    expect(restored.toJson(), selected.toJson());
+  });
   late Directory tmp;
 
   setUpAll(() {

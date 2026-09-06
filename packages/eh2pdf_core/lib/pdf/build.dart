@@ -27,7 +27,9 @@ import 'fonts.dart';
 
 /// 进程级共享转码线程池:调用方未显式传入 pool 时使用(worker 懒启动,
 /// 多次组装复用同一批 isolate)。
-final IsolatePool _sharedTranscodePool = IsolatePool();
+final IsolatePool _sharedTranscodePool = IsolatePool(
+  size: Platform.isAndroid ? 2 : math.min(4, Platform.numberOfProcessors),
+);
 
 /// PDF 规范允许的页面边长上限是 14,400pt；保留少量余量可兼容部分
 /// 移动端查看器。超大图片仍保持原比例，只缩小页面的物理尺寸。
@@ -204,16 +206,31 @@ Future<Uint8List> _submitTranscode(IsolatePool pool, Uint8List raw, int quality,
   return pool.run(() => _convertToJpeg(raw, q, w, h));
 }
 
-/// Isolate.run 版转码桥(封装 worker 内使用):闭包在顶层函数中创建,
-/// 只捕获 raw/quality —— 若在流水线闭包内直接 Isolate.run,上下文链会
+/// 池化转码桥(封装 worker 内使用):闭包在顶层函数中创建,
+/// 只捕获转码参数 —— 若在流水线闭包内创建闭包,上下文链会
 /// 捕获 inflight 等含 Future 的不可发送状态(实测 unsendable 崩溃)。
-Future<Uint8List> _runTranscode(Uint8List raw, int quality,
+Future<Uint8List> _runTranscode(IsolatePool pool, Uint8List raw, int quality,
         [int? width, int? height]) =>
-    Isolate.run(() => _convertToJpeg(raw, quality, width, height));
+    _submitTranscode(pool, raw, quality, width, height);
 
 Future<List<ImagePixelSize>> _scanImageSizes(List<String> paths) async {
   final sizes = <ImagePixelSize>[];
   for (final path in paths) {
+    final input = await File(path).open();
+    try {
+      final header = await input.read(24);
+      if (header.length == 24 &&
+          header[0] == 137 &&
+          header[1] == 80 &&
+          header[2] == 78 &&
+          header[3] == 71) {
+        final data = ByteData.sublistView(header);
+        sizes.add((width: data.getUint32(16), height: data.getUint32(20)));
+        continue;
+      }
+    } finally {
+      await input.close();
+    }
     final (width, height) = imageDimensions(await File(path).readAsBytes());
     sizes.add((width: width, height: height));
   }
@@ -378,8 +395,7 @@ class PdfBuilder {
   ///  - 整个封装(含 `doc.save()` 序列化与 CBZ zip)在池 worker 内执行,
   ///    调用方(coordinator)事件循环不被 CPU 阻塞;
   ///  - 多画廊经 [packPool](size= pack_concurrency)真正并行封装;
-  ///  - 非 JPEG 转码用 `Isolate.run` 并发窗口(每 worker 4 页在途),
-  ///    与 [build] 的常驻转码池吞吐相当(实测单画廊差异 <10%);
+  ///  - 非 JPEG 转码复用每个封装任务的转码池，移动端 2 页、桌面端 4 页在途;
   ///  - 封面在 worker 内重建(字体经 [PdfBuildOptions] 的路径参数解析,
   ///    参数全部可跨 isolate 发送)。
   static Future<File> buildInWorker({
@@ -484,6 +500,15 @@ class PdfBuildOptions {
 
 /// 封装 worker 主体(顶层函数,供 isolate 执行)。
 Future<File> _packWorker(PdfBuildOptions o) async {
+  final pool = IsolatePool(size: Platform.isAndroid ? 2 : 4);
+  try {
+    return await _packWorkerBody(o, pool);
+  } finally {
+    pool.dispose();
+  }
+}
+
+Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
   final mobileOptimized = Platform.isAndroid;
   final originalSizes = o.normalizeImageSize && o.imagePaths.isNotEmpty
       ? await _scanImageSizes(o.imagePaths)
@@ -539,9 +564,7 @@ Future<File> _packWorker(PdfBuildOptions o) async {
       ? null
       : _runCbz(o.imagePaths, o.cbzPath!, o.meta, o.tagNamespaces, o.tagTags);
 
-  // Android 已经运行在封装 worker 中，再逐页 Isolate.run 会反复启动 isolate
-  // 并复制大块图片字节。移动端改为 worker 内直接转码、2 页预读；桌面端
-  // 继续以 4 页窗口并行转码。
+  // 复用转码 isolate，避免逐页启动；移动端限制为 2 页，桌面端 4 页在途。
   final window = mobileOptimized ? 2 : 4;
   final inflight = <Future<_PreparedPdfPage>>[];
   var next = 0;
@@ -560,9 +583,9 @@ Future<File> _packWorker(PdfBuildOptions o) async {
               '请分成多个画廊或降低图片尺寸');
         }
         final raw = await File(path).readAsBytes();
-        final provider = pw.MemoryImage(raw);
+        final dimensions = originalSizes == null ? imageDimensions(raw) : null;
         final original = originalSizes?[index] ??
-            (width: provider.width!, height: provider.height!);
+            (width: dimensions!.$1, height: dimensions.$2);
         final target = sizePlan == null
             ? original
             : _applyRasterSafety(
@@ -574,25 +597,18 @@ Future<File> _packWorker(PdfBuildOptions o) async {
             target == original &&
             !shouldNormalizePdfImage(
               byteLength: raw.length,
-              width: provider.width!,
-              height: provider.height!,
+              width: original.width,
+              height: original.height,
             )) {
           return (bytes: raw, pageFormat: pageFormat);
         }
-        final bytes = mobileOptimized
-            ? await _convertToJpeg(
-                raw,
-                o.quality,
-                target.width,
-                target.height,
-              )
-            // 桌面端转码经顶层桥函数并行执行。
-            : await _runTranscode(
-                raw,
-                o.quality,
-                target.width,
-                target.height,
-              );
+        final bytes = await _runTranscode(
+          transcoders,
+          raw,
+          o.quality,
+          target.width,
+          target.height,
+        );
         return (bytes: bytes, pageFormat: pageFormat);
       }());
     }

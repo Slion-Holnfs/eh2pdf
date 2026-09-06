@@ -497,9 +497,16 @@ class _SpeedMeter {
   var _lastAt = DateTime.now();
   var _lastBytes = 0;
   double _bytesPerSecond = 0;
+  bool _initialized = false;
 
   String update(int bytes) {
     final now = DateTime.now();
+    if (!_initialized || bytes < _lastBytes) {
+      _initialized = true;
+      _lastAt = now;
+      _lastBytes = bytes;
+      _bytesPerSecond = 0;
+    }
     final elapsed = now.difference(_lastAt).inMilliseconds;
     if (elapsed >= 300 && bytes >= _lastBytes) {
       _bytesPerSecond = (bytes - _lastBytes) * 1000 / elapsed;

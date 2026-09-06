@@ -410,8 +410,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('退出时清除缓存'),
-                    subtitle: const Text('仅在正常退出时清理'),
+                    title: const Text('转换完成后清除缓存'),
+                    subtitle: const Text('逐项清理，保留导出文件和未完成任务'),
                     value: _clearCacheOnExit,
                     onChanged: (value) =>
                         setState(() => _clearCacheOnExit = value),
@@ -431,15 +431,22 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: Text('同时封装任务：$_packConcurrency'),
+                    title: Text(
+                      Platform.isAndroid
+                          ? '同时封装任务：1（移动端内存限制）'
+                          : '同时封装任务：$_packConcurrency',
+                    ),
                     subtitle: Slider(
                       min: 1,
                       max: 16,
                       divisions: 15,
-                      value: _packConcurrency.toDouble(),
-                      label: '$_packConcurrency',
-                      onChanged: (v) =>
-                          setState(() => _packConcurrency = v.round()),
+                      value: Platform.isAndroid
+                          ? 1
+                          : _packConcurrency.toDouble(),
+                      label: Platform.isAndroid ? '1' : '$_packConcurrency',
+                      onChanged: Platform.isAndroid
+                          ? null
+                          : (v) => setState(() => _packConcurrency = v.round()),
                     ),
                   ),
                   ListTile(

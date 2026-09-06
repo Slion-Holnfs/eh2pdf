@@ -19,7 +19,10 @@ File _bugArchive() {
 }
 
 class _RangeArchiveAdapter implements HttpClientAdapter {
-  _RangeArchiveAdapter(this.bytes);
+  _RangeArchiveAdapter(this.bytes, {this.ignoreRange = false});
+
+  final bool ignoreRange;
+  int delivered = 0;
 
   final Uint8List bytes;
   final List<String> ranges = [];
@@ -41,6 +44,15 @@ class _RangeArchiveAdapter implements HttpClientAdapter {
     final range = options.headers['Range'] as String?;
     if (range == null) return ResponseBody.fromString('range required', 400);
     ranges.add(range);
+    if (ignoreRange) {
+      return ResponseBody((() async* {
+        for (var i = 0; i < 1000; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          delivered++;
+          yield bytes;
+        }
+      })(), 200);
+    }
     final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(range)!;
     final start = int.parse(match.group(1)!);
     final end = int.parse(match.group(2)!);
@@ -70,6 +82,50 @@ class _RangeArchiveAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  test('切回单连接复用连续分段前缀，不拼接有缺口的后续段', () async {
+    final dir = await Directory.systemTemp.createTemp('archive_prefix_');
+    addTearDown(() => dir.delete(recursive: true));
+    final part = File(p.join(dir.path, 'archive.part'));
+    const segmentSize = 8 * 1024 * 1024;
+    await File('${part.path}.segments.json')
+        .writeAsString('{"total":25165824}');
+    await part.writeAsBytes([7, 7]);
+    await File('${part.path}.segment.0')
+        .writeAsBytes(Uint8List(segmentSize)..fillRange(0, segmentSize, 7));
+    await File('${part.path}.segment.1').writeAsBytes([8, 9, 10]);
+    await File('${part.path}.segment.2').writeAsBytes([11, 12]);
+    await restoreArchivePrefix(part);
+    expect(await part.length(), segmentSize + 3);
+    expect(await part.openRead(segmentSize - 1).expand((c) => c).toList(),
+        [7, 8, 9, 10]);
+    await restoreArchivePrefix(part);
+    expect(await part.length(), segmentSize + 3);
+    expect(await File('${part.path}.segment.2').readAsBytes(), [11, 12]);
+  });
+
+  test('服务器忽略 Range 时取消完整响应，不空耗下载流量', () async {
+    final adapter = _RangeArchiveAdapter(await _bugArchive().readAsBytes(),
+        ignoreRange: true);
+    final dio = Dio()..httpClientAdapter = adapter;
+    final dir = await Directory.systemTemp.createTemp('ignored_range_');
+    addTearDown(() async {
+      dio.close(force: true);
+      await dir.delete(recursive: true);
+    });
+    await expectLater(
+        downloadParallelArchive(
+          dio: dio,
+          initial: Uri.parse('https://archive.example/a.zip'),
+          part: File('${dir.path}/a.part'),
+          concurrency: 4,
+          maxBytes: 1 << 20,
+          headersFor: (_) => const {},
+          isAllowed: (_) => true,
+          segmentBytes: 128,
+        ).timeout(const Duration(seconds: 2)),
+        throwsA(isA<ParallelArchiveUnsupported>()));
+    expect(adapter.delivered, lessThan(8));
+  });
   test('并发 Range 下载可从分段文件恢复并校验完整 ZIP', () async {
     final sample = _bugArchive();
     final bytes = await sample.readAsBytes();

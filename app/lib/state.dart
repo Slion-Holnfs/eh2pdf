@@ -1,6 +1,9 @@
 /// UI 侧应用状态:订阅 coordinator 事件,维护任务列表/预览/浏览结果。
 library;
 
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/foundation.dart';
 
@@ -32,6 +35,16 @@ class AppState extends ChangeNotifier {
 
   void updateHomeSettings(HomeSettings s) {
     homeSettings = s;
+    try {
+      final file = File('${Config.dataDirPath}/download_options.json');
+      file.parent.createSync(recursive: true);
+      final temp = File('${file.path}.tmp');
+      temp.writeAsStringSync(jsonEncode(s.toJson()), flush: true);
+      if (Platform.isWindows && file.existsSync()) file.deleteSync();
+      temp.renameSync(file.path);
+    } catch (error) {
+      AppLog.instance.warning('下载配置保存失败：$error');
+    }
     notifyListeners();
   }
 
@@ -55,6 +68,14 @@ class AppState extends ChangeNotifier {
       .length;
 
   Future<void> init() async {
+    try {
+      final file = File('${Config.dataDirPath}/download_options.json');
+      if (await file.exists()) {
+        homeSettings = HomeSettings.fromJson(
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>,
+        );
+      }
+    } catch (_) {}
     CoordinatorHost.instance.events.listen(_onEvent);
     PlatformServices.onCancelAll = () async {
       for (final t in tasks) {
@@ -266,6 +287,25 @@ class AppState extends ChangeNotifier {
 /// 首页下载设置(单一来源):主页控件直接绑定;通过收藏夹/搜索导入的
 /// 任务同样以它生成 ConvertOptions(遵循首页规则)。
 class HomeSettings {
+  Map<String, dynamic> toJson() => {
+    'mode': mode,
+    'imageSize': imageSize,
+    'dltype': dltype,
+    'cover': cover,
+    'cbz': cbz,
+    'confirm': confirm,
+  };
+
+  factory HomeSettings.fromJson(Map<String, dynamic> json) => HomeSettings(
+    mode: const ['direct', 'archive', 'auto'].contains(json['mode'])
+        ? json['mode'] as String
+        : 'direct',
+    imageSize: json['imageSize'] == 'original' ? 'original' : 'resample',
+    dltype: json['dltype'] == 'res' ? 'res' : 'org',
+    cover: json['cover'] is bool ? json['cover'] as bool : true,
+    cbz: json['cbz'] == true,
+    confirm: json['confirm'] is bool ? json['confirm'] as bool : true,
+  );
   const HomeSettings({
     this.mode = 'direct',
     this.imageSize = 'resample',

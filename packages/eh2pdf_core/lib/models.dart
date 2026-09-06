@@ -479,7 +479,7 @@ class AppSettings {
   /// 最低日志等级：debug / info / warning / error。
   final String logLevel;
 
-  /// 正常退出应用时清理数字 gid 下载缓存目录。
+  /// 每项成功转换后清理对应缓存；保留旧字段名以兼容已有配置。
   final bool clearCacheOnExit;
 
   /// 将用户配置的重试次数限制在可控范围内。

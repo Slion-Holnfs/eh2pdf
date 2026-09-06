@@ -410,7 +410,7 @@ App 不直接持有 `Coordinator`。`CoordinatorHost` 启动 worker isolate，�
 - 日志入口位于设置，等级为 `debug`、`info`、`warning`、`error`；列表支持查看和清空。
 - 日志文件是 JSON Lines，主要记录阶段变化和终态，不记录每个下载 chunk。
 - 关于页展示版本；开源软件页列出 Flutter、JHenTai、Seal、EhTagTranslation、Archive at Home、Dio 和 dart_pdf。
-- 清除缓存显示清理目录数和容量；退出自动清理只在正常关闭或 Android `detached` 尽力执行，不保证进程被系统强杀时执行。
+- 手动清除缓存显示清理目录数和容量；自动清理改为每项转换成功后删除该图廊缓存，保留失败、暂停和未完成任务。输出位于该缓存目录内时跳过清理；旧配置键 `clearCacheOnExit` 保留兼容，但不再在退出时清理。
 
 ## 11. UI 视觉规范
 

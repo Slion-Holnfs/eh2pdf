@@ -113,6 +113,8 @@ class OfficialArchiver {
             // 服务器没有可靠的 HEAD/Range 时回退现有单流续传。
           }
         }
+        await restoreArchivePrefix(part);
+        offset = await part.exists() ? await part.length() : 0;
         var current = await _get(
           downloadUri,
           _headersFor(session, downloadUri),

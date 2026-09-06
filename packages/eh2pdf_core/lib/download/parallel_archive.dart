@@ -93,9 +93,16 @@ Future<Uint8List> downloadParallelArchive({
   }
   onBytes?.call(received, total);
 
+  final groupToken = CancelToken();
+  var finished = false;
+  cancelToken?.whenCancel.then((_) {
+    if (!finished) groupToken.cancel();
+  });
+  Object? failure;
   var next = 0;
   Future<void> worker() async {
     while (true) {
+      if (groupToken.isCancelled) throw const DownloadInterrupt();
       if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
       final index = next++;
       if (index >= segments.length) return;
@@ -116,7 +123,7 @@ Future<Uint8List> downloadParallelArchive({
             end: segmentEnd,
             headersFor: headersFor,
             isAllowed: isAllowed,
-            cancelToken: cancelToken,
+            cancelToken: groupToken,
           );
           final body = response.data;
           if (body == null) throw StateError('归档分段响应为空');
@@ -126,6 +133,7 @@ Future<Uint8List> downloadParallelArchive({
           if (response.statusCode != 206 ||
               match == null ||
               int.parse(match.group(1)!) != start ||
+              int.parse(match.group(2)!) != segmentEnd ||
               int.parse(match.group(3)!) != total) {
             await _drain(body);
             throw const ParallelArchiveUnsupported('服务器未返回有效 Range');
@@ -170,10 +178,19 @@ Future<Uint8List> downloadParallelArchive({
     }
   }
 
-  await Future.wait(
-    List.generate(concurrency.clamp(1, 16), (_) => worker()),
-    eagerError: false,
-  );
+  try {
+    await Future.wait(List.generate(concurrency.clamp(1, 16), (_) async {
+      try {
+        await worker();
+      } catch (error) {
+        failure ??= error;
+        groupToken.cancel();
+      }
+    }));
+    if (failure != null) throw failure!;
+  } finally {
+    finished = true;
+  }
   final sink = part.openWrite(mode: FileMode.write);
   try {
     for (final segment in segments) {
@@ -213,7 +230,7 @@ Future<({Uri uri, int total})> _probe({
       options: Options(
         headers: headersFor(current),
         followRedirects: false,
-        validateStatus: (status) => status != null && status < 400,
+        validateStatus: (status) => status != null && status < 600,
       ),
       cancelToken: cancelToken,
     );
@@ -332,5 +349,29 @@ Future<void> _clearSegments(File part) async {
 }
 
 Future<void> _drain(ResponseBody body) async {
-  await for (final _ in body.stream) {}
+  // Range 被忽略时响应可能是整个归档，绝不能读完才降级。
+  await body.stream.listen(null).cancel();
+}
+
+/// 单连接模式只接续连续前缀；离散分段仍保留供再次并发下载使用。
+Future<void> restoreArchivePrefix(File part) async {
+  final total = await _readStateTotal(File('${part.path}.segments.json'));
+  if (total == null) return;
+  var offset = await part.exists() ? await part.length() : 0;
+  final sink = part.openWrite(mode: FileMode.append);
+  try {
+    while (offset < total) {
+      final index = offset ~/ _segmentBytes;
+      final within = offset % _segmentBytes;
+      final segment = File('${part.path}.segment.$index');
+      if (!await segment.exists()) break;
+      final length = await segment.length();
+      if (length <= within) break;
+      await sink.addStream(segment.openRead(within));
+      offset += length - within;
+      if (length < _segmentBytes) break;
+    }
+  } finally {
+    await sink.close();
+  }
 }

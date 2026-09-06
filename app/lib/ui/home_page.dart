@@ -374,7 +374,9 @@ class _HomePageState extends State<HomePage> {
     final canPause = selectedTasks.any(
       (t) =>
           t.state == TaskState.queued ||
-          t.state == TaskState.running ||
+          (t.state == TaskState.running &&
+              t.stage != 'building' &&
+              t.stage != 'waiting_build') ||
           t.state == TaskState.awaitingConfirm,
     );
     final canResume = selectedTasks.any((t) => t.state == TaskState.paused);
@@ -1341,7 +1343,11 @@ class _TaskCard extends StatelessWidget {
       ),
       TaskState.running || TaskState.queued => Row(
         mainAxisSize: MainAxisSize.min,
-        children: [pause, cancel, delete],
+        children: [
+          if (task.stage != 'building' && task.stage != 'waiting_build') pause,
+          cancel,
+          delete,
+        ],
       ),
       TaskState.paused => Row(
         mainAxisSize: MainAxisSize.min,

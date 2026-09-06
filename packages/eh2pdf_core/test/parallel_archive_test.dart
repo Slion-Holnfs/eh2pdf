@@ -82,6 +82,41 @@ class _RangeArchiveAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  test('8 线程恢复优先补齐较新的连续分片，不被旧分段倒退进度', () async {
+    final bytes = await _bugArchive().readAsBytes();
+    final dir = await Directory.systemTemp.createTemp('archive_mixed_resume_');
+    addTearDown(() => dir.delete(recursive: true));
+    final part = File('${dir.path}/archive.part');
+    final prefix = (bytes.length ~/ 2 ~/ 128) * 128;
+    expect(prefix, greaterThan(128));
+    await part.writeAsBytes(bytes.sublist(0, prefix));
+    await File('${part.path}.segments.json')
+        .writeAsString('{"total":${bytes.length}}');
+    await File('${part.path}.segment.0').writeAsBytes(bytes.sublist(0, 32));
+    await File('${part.path}.segment.1').writeAsBytes(bytes.sublist(128, 144));
+    final adapter = _RangeArchiveAdapter(bytes);
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => dio.close(force: true));
+    final progress = <int>[];
+    final result = await downloadParallelArchive(
+      dio: dio,
+      initial: Uri.parse('https://archive.example/a.zip'),
+      part: part,
+      concurrency: 8,
+      maxBytes: 1 << 20,
+      headersFor: (_) => const {},
+      isAllowed: (_) => true,
+      segmentBytes: 128,
+      onBytes: (received, _) => progress.add(received),
+    );
+    expect(result, bytes);
+    expect(progress.first, prefix);
+    for (final range in adapter.ranges) {
+      final start =
+          int.parse(RegExp(r'bytes=(\d+)').firstMatch(range)!.group(1)!);
+      expect(start, greaterThanOrEqualTo(prefix), reason: '不得重下连续缓存已有的字节');
+    }
+  });
   test('切回单连接复用连续分段前缀，不拼接有缺口的后续段', () async {
     final dir = await Directory.systemTemp.createTemp('archive_prefix_');
     addTearDown(() => dir.delete(recursive: true));
@@ -126,7 +161,7 @@ void main() {
         throwsA(isA<ParallelArchiveUnsupported>()));
     expect(adapter.delivered, lessThan(8));
   });
-  test('并发 Range 下载可从分段文件恢复并校验完整 ZIP', () async {
+  test('8 线程暂停后从分段文件恢复并校验完整 ZIP', () async {
     final sample = _bugArchive();
     final bytes = await sample.readAsBytes();
     final adapter = _RangeArchiveAdapter(bytes);
@@ -144,7 +179,7 @@ void main() {
         dio: dio,
         initial: Uri.parse('https://archive.example/file.zip'),
         part: part,
-        concurrency: 4,
+        concurrency: 8,
         maxBytes: 1 << 20,
         headersFor: (_) => const {},
         isAllowed: (_) => true,
@@ -163,7 +198,7 @@ void main() {
       dio: dio,
       initial: Uri.parse('https://archive.example/file.zip'),
       part: part,
-      concurrency: 4,
+      concurrency: 8,
       maxBytes: 1 << 20,
       headersFor: (_) => const {},
       isAllowed: (_) => true,

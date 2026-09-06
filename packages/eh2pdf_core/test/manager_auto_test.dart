@@ -405,6 +405,42 @@ void main() {
     expect(officialCalls, 1, reason: '只请求用户选择的官方归档规格');
   });
 
+  test('归档自动续传被拒绝：保留分片和链接，不重新 parse 或切源重下', () async {
+    final dir = await Directory.systemTemp.createTemp('resume_refused_');
+    addTearDown(() => dir.delete(recursive: true));
+    final gallery = Directory('${dir.path}/1')..createSync();
+    final part = File('${gallery.path}/.aah-hold.part');
+    await part.writeAsBytes(zip.sublist(0, 20));
+    final state = File('${gallery.path}/.aah-hold.json');
+    await state.writeAsString(jsonEncode({
+      'gid': 1,
+      'token': 'aaaaaaaaaa',
+      'url': 'https://a.hath.network/resume.zip'
+    }));
+    final a =
+        _RouterAdapter((_) => (status: 200, body: '', bytes: zip), headersFor: {
+      'content-length': ['${zip.length}']
+    });
+    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final o = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    await expectLater(
+        manager(direct: d, aah: a, official: o).download(
+            u: parsed,
+            meta: meta,
+            cacheRoot: dir.path,
+            mode: DownloadMode.archive,
+            source: 'auto',
+            dltype: 'org',
+            resumeId: 'hold'),
+        throwsA(isA<ArchiveResumeException>()));
+    expect(await part.readAsBytes(), zip.sublist(0, 20));
+    expect(await state.exists(), isTrue);
+    expect(a.calls.map((c) => c.headers['Range']),
+        ['bytes=20-', 'bytes=20-${zip.length - 1}']);
+    expect(d.calls, isEmpty);
+    expect(o.calls, isEmpty);
+  });
+
   test('归档-自动:恢复任务复用旧 AAH 链接并发送 Range，不重复 parse', () async {
     const resumeId = 'task-42';
     final split = zip.length ~/ 2;

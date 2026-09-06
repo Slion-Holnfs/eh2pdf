@@ -45,6 +45,31 @@ void main() {
   OfficialArchiver makeArchiver(HttpClientAdapter ad) =>
       OfficialArchiver(dio: Dio()..httpClientAdapter = ad);
 
+  for (final supported in [true, false]) {
+    test('官方续传收到 200：闭合 Range ${supported ? '成功接续' : '拒绝后保留缓存'}', () async {
+      final dir =
+          await Directory.systemTemp.createTemp('official_range_policy_');
+      addTearDown(() => dir.delete(recursive: true));
+      final part = File('${dir.path}/a.part');
+      await part.writeAsBytes([80, 75]);
+      final adapter = _BoundedAdapter(supported);
+      final future = makeArchiver(adapter).download(
+          session: session,
+          limiter: limiter,
+          gid: 1,
+          token: 'aaaaaaaaaa',
+          dltype: 'org',
+          partPath: part.path);
+      if (supported) {
+        expect(await future, [80, 75, 3, 4, 5, 6, 7, 8]);
+      } else {
+        await expectLater(future, throwsA(isA<ArchiveResumeException>()));
+        expect(await part.readAsBytes(), [80, 75]);
+      }
+      expect(adapter.ranges, ['bytes=2-', 'bytes=2-7']);
+    });
+  }
+
   test('单跳 302 → zip:只跟随一次,不重复下载', () async {
     final zip = Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4]);
     final ad = _RedirectAdapter([
@@ -299,7 +324,7 @@ void main() {
       expect(ad.getCalls, 2, reason: 'POST + GET 各一次,分片已完整不重传');
     });
 
-    test('416 且内容变化(分片不完整)→ 清空从头下载', () async {
+    test('416 且大小不匹配时保留断点，不静默重下', () async {
       final part = File(
           '${Directory.systemTemp.path}/offic_${DateTime.now().microsecondsSinceEpoch}.part');
       addTearDown(() {
@@ -330,16 +355,18 @@ void main() {
         ),
         ('/archive/7/abc/dl.zip', 200, '', zip10, null, false),
       ]);
-      final bytes = await makeArchiver(ad).download(
-        session: session,
-        limiter: limiter,
-        gid: 7,
-        token: 'gggggggggg',
-        dltype: 'org',
-        partPath: part.path,
-      );
-      expect(bytes, zip10);
-      expect(ad.sentRanges, ['bytes=6-'], reason: '仅第一轮带 Range,第二轮从头');
+      await expectLater(
+          makeArchiver(ad).download(
+            session: session,
+            limiter: limiter,
+            gid: 7,
+            token: 'gggggggggg',
+            dltype: 'org',
+            partPath: part.path,
+          ),
+          throwsA(isA<ArchiveResumeException>()));
+      expect(await part.readAsBytes(), [0x50, 0x4B, 0x03, 0x04, 1, 2]);
+      expect(ad.sentRanges, ['bytes=6-'], reason: '不能发起从头下载');
     });
 
     test('字节进度回调 onBytes', () async {
@@ -366,6 +393,37 @@ void main() {
       expect(reports.last.$1, zip.length);
     });
   });
+}
+
+class _BoundedAdapter implements HttpClientAdapter {
+  _BoundedAdapter(this.supported);
+  final bool supported;
+  final ranges = <String?>[];
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    if (options.path.contains('archiver.php')) {
+      return ResponseBody.fromString('', 302, headers: {
+        'location': ['https://a.hath.network/archive/a.zip'],
+      });
+    }
+    final range = options.headers['Range'] as String?;
+    ranges.add(range);
+    if (supported && range == 'bytes=2-7') {
+      return ResponseBody.fromBytes([3, 4, 5, 6, 7, 8], 206,
+          headers: {
+            'content-range': ['bytes 2-7/8'],
+            'content-length': ['6'],
+          });
+    }
+    return ResponseBody.fromBytes([80, 75, 3, 4, 5, 6, 7, 8], 200,
+        headers: {
+          'content-length': ['8']
+        });
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _SequenceAdapter implements HttpClientAdapter {

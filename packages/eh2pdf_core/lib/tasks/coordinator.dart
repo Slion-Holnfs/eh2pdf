@@ -333,6 +333,7 @@ class Coordinator {
   /// taskId → 运行中下载任务的取消令牌:取消/暂停立即中止在途请求
   /// (参考 JHenTai gallery 级 cancelToken),.part 断点保留。
   final _tokens = <String, CancelToken>{};
+  final _packTokens = <String, CancelToken>{};
 
   /// PDF 封装段(组装 PDF + CBZ)并发上限。与下载槽位相互独立:
   /// 一个画廊下载完成即释放下载槽,下一个排队画廊立刻开始下载,
@@ -440,9 +441,17 @@ class Coordinator {
         return true;
       case TaskState.running:
         _cancelRequested.add(taskId);
+        if (_buildQueue.any((item) => item.task.id == taskId)) {
+          _buildQueue.removeWhere((item) => item.task.id == taskId);
+          _finishCancelled(t);
+          unawaited(_removeTaskAfterFinish(t));
+          _pump();
+          return true;
+        }
         t.message = '取消中...';
         _emit(t);
         _tokens[taskId]?.cancel('cancelled'); // 中止在途请求 → 立即生效
+        _packTokens[taskId]?.cancel('cancelled');
         return true;
       case TaskState.done:
       case TaskState.failed:
@@ -473,6 +482,10 @@ class Coordinator {
         _emit(t);
         return true;
       case TaskState.running:
+        if (t.stage == 'building' ||
+            _buildQueue.any((item) => item.task.id == taskId)) {
+          return false; // 封装支持取消/删除，不支持中间 PDF 状态续作。
+        }
         _pauseRequested.add(taskId);
         t.message = '暂停中...';
         _emit(t);
@@ -690,6 +703,7 @@ class Coordinator {
   // ---------------------------------------------------------------- 流水线
 
   void _pump() {
+    if (_disposed) return;
     if (_building == 0 && _packPoolInst?.size != _buildConcurrency) {
       _packPoolInst?.dispose();
       _packPoolInst = null;
@@ -723,7 +737,10 @@ class Coordinator {
         _active--;
         if (imagePaths != null && _tasks.contains(task)) {
           // 下载完成 → 进入封装队列(独立槽位),下载槽立刻腾给下一画廊
+          task.stage = 'waiting_build';
+          task.message = '等待封装';
           _buildQueue.add((task: task, imagePaths: imagePaths));
+          _emit(task);
         } else if (_removeRequested.containsKey(task.id)) {
           // 未进入封装的终态任务:移除清理在此收尾
           await _removeTaskAfterFinish(task);
@@ -773,9 +790,7 @@ class Coordinator {
         return null;
       }
       t.state = TaskState.running;
-      // 本轮进度清零(恢复任务从既有 .part 断点续传,进度重新上报)
-      t.frac = null;
-      t.progressText = null;
+      // 保留暂停时的进度，直到下载器从实际落盘缓存重新上报。
       _emit(t);
 
       final site = t.parsed!.site;
@@ -922,8 +937,6 @@ class Coordinator {
 
       // 3. 下载
       t.stage = 'downloading';
-      t.frac = null;
-      t.progressText = null;
       t.message = '下载中...';
       _emit(t);
       var latestPageText = '';
@@ -990,6 +1003,16 @@ class Coordinator {
         _setPaused(t);
       } else {
         _finishCancelled(t);
+      }
+    } on ArchiveResumeException catch (e) {
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t);
+      } else {
+        _setPaused(t);
+        t.message = '$e';
+        t.progressText = '$e';
+        _emit(t);
+        _persist(force: true);
       }
     } on DownloadInterrupt {
       // CancelToken 中止在途请求 → 按当前请求标志立即收尾(.part 保留)
@@ -1062,7 +1085,16 @@ class Coordinator {
       _persist(force: true);
       return;
     }
+    final packToken = CancelToken();
+    _packTokens[t.id] = packToken;
+    if (_cancelRequested.contains(t.id)) packToken.cancel();
+    Future<T> cancellable<T>(Future<T> future) => Future.any([
+          future,
+          packToken.whenCancel
+              .then<T>((_) => throw const IsolateTaskCancelled()),
+        ]);
     try {
+      if (packToken.isCancelled) throw const IsolateTaskCancelled();
       // 4. PDF 组装(整体在封装池 worker 中执行:转码/save/CBZ 不阻塞协调器,
       //    多画廊经 pack_concurrency 真并行)
       t.stage = 'building';
@@ -1075,8 +1107,8 @@ class Coordinator {
       // 封面只由首页/任务配置控制；设置页不再保留重复开关。
       final wantCover = t.options.cover;
       final needTags = wantCover || t.options.cbz; // CBZ 的 ComicInfo 也汉化
-      final font = wantCover ? await _font() : null;
-      final tagDb = needTags ? await _tagDb() : null;
+      final font = wantCover ? await cancellable(_font()) : null;
+      final tagDb = needTags ? await cancellable(_tagDb()) : null;
       final outDir = t.options.outputDir ?? config.downloadDir;
       await Directory(outDir).create(recursive: true);
       final outBase = galleryOutputBaseName(meta);
@@ -1096,6 +1128,7 @@ class Coordinator {
       }
       await PdfBuilder.buildInWorker(
         packPool: _packPool,
+        cancelToken: packToken,
         options: PdfBuildOptions(
           imagePaths: imagePaths,
           outPath: outFile,
@@ -1155,12 +1188,18 @@ class Coordinator {
       _emit(t, type: 'done');
       _persist(force: true);
     } catch (e) {
+      if (packToken.isCancelled || e is IsolateTaskCancelled) {
+        _finishCancelled(t);
+        return;
+      }
       t.state = TaskState.failed;
       t.stage = 'failed';
       t.error = '$e';
       t.message = '失败: $e';
       _emit(t, type: 'failed');
       _persist(force: true);
+    } finally {
+      _packTokens.remove(t.id);
     }
   }
 
@@ -1480,6 +1519,9 @@ class Coordinator {
 
   Future<void> dispose() async {
     _disposed = true;
+    for (final token in _packTokens.values) {
+      token.cancel('shutdown');
+    }
     _packPoolInst?.dispose();
     await _events.close();
   }

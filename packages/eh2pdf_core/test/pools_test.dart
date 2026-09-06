@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:isolate';
+
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 
@@ -8,6 +11,24 @@ void _burn(int ms) {
 }
 
 void main() {
+  test('取消 CPU 忙碌的单个 worker，不影响其他任务，并补充池容量', () async {
+    final pool = IsolatePool(size: 2);
+    addTearDown(pool.dispose);
+    final started = ReceivePort();
+    addTearDown(started.close);
+    final cancel = Completer<void>();
+    final slow = _submitCancellableBurn(pool, started.sendPort, cancel.future);
+    final cancelled = expectLater(slow, throwsA(isA<IsolateTaskCancelled>()));
+    final peer = pool.run(() async {
+      _burn(100);
+      return 7;
+    });
+    await started.first.timeout(const Duration(seconds: 3));
+    cancel.complete();
+    await cancelled.timeout(const Duration(seconds: 3));
+    expect(await peer, 7);
+    expect(await pool.run(() async => 9), 9);
+  });
   test('真并行:4 个 200ms 任务在 4 线程池应 ≈200ms 完成(串行则 ≥800ms)', () async {
     final pool = IsolatePool(size: 4);
     try {
@@ -74,3 +95,11 @@ void main() {
     pool.dispose(); // 幂等
   });
 }
+
+Future<int> _submitCancellableBurn(
+        IsolatePool pool, SendPort port, Future<void> cancel) =>
+    pool.run(() async {
+      port.send(true);
+      _burn(10000);
+      return 1;
+    }, cancel: cancel);

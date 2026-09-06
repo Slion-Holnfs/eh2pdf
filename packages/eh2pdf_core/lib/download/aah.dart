@@ -10,6 +10,7 @@ import 'package:dio/dio.dart';
 
 import '../client/url_policy.dart';
 import 'interrupt.dart';
+import 'archive_http.dart';
 import 'parallel_archive.dart';
 
 class AahException implements Exception {
@@ -229,22 +230,28 @@ class AahClient {
       CancelToken? cancelToken,
       void Function(int received, int? total)? onBytes) async {
     var current = initial;
+    int? rangeEnd;
     for (var hop = 0; hop < 8; hop++) {
       if (!_isDownloadableUri(current)) {
         throw AahException('归档重定向到了非预期 HTTPS 地址: $current');
       }
       final Response<ResponseBody> resp;
       try {
-        resp = await _dio.get<ResponseBody>(
+        resp = await archiveGet(
+          _dio,
           current.toString(),
           options: Options(
             responseType: ResponseType.stream,
             followRedirects: false,
             // 404/410 放行到业务分支:归档链接过期,交由上层强制重解析
             validateStatus: (s) =>
-                s != null && ((s >= 200 && s < 400) || s == 404 || s == 410),
+                s != null &&
+                ((s >= 200 && s < 400) || s == 404 || s == 410 || s == 416),
             headers: {
-              if (downloaded > 0) 'Range': 'bytes=$downloaded-',
+              'Accept-Encoding': 'identity',
+              if (downloaded > 0) 'Cache-Control': 'no-cache',
+              if (downloaded > 0)
+                'Range': 'bytes=$downloaded-${rangeEnd ?? ''}',
             },
           ),
           cancelToken: cancelToken,
@@ -256,6 +263,17 @@ class AahClient {
         rethrow;
       }
       final status = resp.statusCode ?? 0;
+      if (status == 416 && downloaded > 0) {
+        final serverTotal = int.tryParse(RegExp(r'^bytes\s+\*/(\d+)$')
+                .firstMatch(resp.headers.value('content-range') ?? '')
+                ?.group(1) ??
+            '');
+        if (resp.data != null) await _drain(resp.data!);
+        if (serverTotal == downloaded) {
+          return (downloaded: downloaded, total: downloaded, done: true);
+        }
+        throw const ArchiveResumeException('服务器拒绝已有归档断点（HTTP 416）');
+      }
       if (status >= 300 && status < 400) {
         final location = resp.headers.value('location');
         final body = resp.data;
@@ -283,18 +301,30 @@ class AahClient {
       // 200(服务器忽略 Range→从头)/206(续传)统一处理
       if (status == 200) {
         if (downloaded > 0) {
-          downloaded = 0; // 服务器忽略了 Range:从头开始
+          final length = body.contentLength;
+          await _drain(body);
+          if (rangeEnd == null && length > downloaded) {
+            // 部分节点只接受带结束位置的 Range，取消整包响应后再试一次。
+            rangeEnd = length - 1;
+            continue;
+          }
+          throw const ArchiveResumeException('服务器忽略续传 Range（HTTP 200），已阻止从头下载');
         }
         total = body.contentLength;
       } else {
         // Content-Range: bytes {start}-{end}/{total}
         final cr = resp.headers.value('content-range');
-        if (cr != null) {
-          final m = RegExp(r'/(\d+)$').firstMatch(cr);
-          if (m != null) total = int.parse(m.group(1)!);
+        final m = RegExp(r'^bytes\s+(\d+)-(\d+)/(\d+)$').firstMatch(cr ?? '');
+        if (m == null ||
+            int.parse(m.group(1)!) != downloaded ||
+            int.parse(m.group(2)!) < downloaded ||
+            int.parse(m.group(2)!) >= int.parse(m.group(3)!)) {
+          await _drain(body);
+          throw const ArchiveResumeException('续传 Content-Range 与本地断点不一致');
         }
+        total = int.parse(m.group(3)!);
       }
-      if (total != null && total > maxArchiveBytes) {
+      if (total > maxArchiveBytes) {
         await _drain(body);
         throw AahException('归档超过安全大小上限');
       }
@@ -310,7 +340,7 @@ class AahClient {
           }
           sink.writeFromSync(chunk);
           downloaded += chunk.length;
-          if (total != null && total > 0 && downloaded > total) {
+          if (total > 0 && downloaded > total) {
             throw AahException('归档下载内容超过声明大小');
           }
           onBytes?.call(downloaded, total);
@@ -319,8 +349,7 @@ class AahClient {
         sink.closeSync();
       }
       // 完成判定:声明大小有效时按大小;否则视为读到流结束即完成
-      final done =
-          (total != null && total > 0) ? downloaded >= total : downloaded > 0;
+      final done = total > 0 ? downloaded >= total : downloaded > 0;
       return (downloaded: downloaded, total: total, done: done);
     }
     throw AahException('归档重定向次数过多: $initial');
@@ -381,6 +410,6 @@ class AahClient {
   }
 
   Future<void> _drain(ResponseBody body) async {
-    await for (final _ in body.stream) {}
+    await cancelArchiveBody(body);
   }
 }

@@ -9,6 +9,7 @@ import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 
 import 'interrupt.dart';
+import 'archive_http.dart';
 import 'unpack.dart';
 
 class ParallelArchiveUnsupported implements Exception {
@@ -66,6 +67,9 @@ Future<Uint8List> downloadParallelArchive({
   await part.parent.create(recursive: true);
   final state = File('${part.path}.segments.json');
   final oldTotal = await _readStateTotal(state);
+  if (oldTotal != null && oldTotal != total) {
+    throw const ArchiveResumeException('归档大小与已有分段不一致，未覆盖缓存');
+  }
   if (oldTotal != total) {
     await _clearSegments(part);
     await state.writeAsString(jsonEncode({'total': total}), flush: true);
@@ -265,10 +269,16 @@ Future<Response<ResponseBody>> _getRange({
   var current = initial;
   for (var hop = 0; hop < 8; hop++) {
     if (!isAllowed(current)) throw StateError('归档地址不在允许范围内：$current');
-    final response = await dio.get<ResponseBody>(
+    final response = await archiveGet(
+      dio,
       current.toString(),
       options: Options(
-        headers: {...headersFor(current), 'Range': 'bytes=$start-$end'},
+        headers: {
+          ...headersFor(current),
+          'Range': 'bytes=$start-$end',
+          'Accept-Encoding': 'identity',
+          'Cache-Control': 'no-cache',
+        },
         responseType: ResponseType.stream,
         followRedirects: false,
         validateStatus: (status) => status != null && status < 400,
@@ -300,13 +310,16 @@ Future<void> _seedSegmentsFromContiguousPart(
   try {
     for (var i = 0; i < segmentCount; i++) {
       final segment = File('${part.path}.segment.$i');
-      if (await segment.exists() && await segment.length() > 0) continue;
       final start = i * segmentBytes;
       if (start >= length) break;
       final count =
           mathMin(_segmentLength(i, total, segmentBytes), length - start);
-      await input.setPosition(start);
-      await segment.writeAsBytes(await input.read(count), flush: false);
+      final existing = await segment.exists() ? await segment.length() : 0;
+      // 降级单连接后 .part 可能比旧分段更新；必须补齐，而非跳过非空段。
+      if (existing >= count) continue;
+      await input.setPosition(start + existing);
+      await segment.writeAsBytes(await input.read(count - existing),
+          mode: FileMode.append, flush: true);
     }
   } finally {
     await input.close();
@@ -350,7 +363,7 @@ Future<void> _clearSegments(File part) async {
 
 Future<void> _drain(ResponseBody body) async {
   // Range 被忽略时响应可能是整个归档，绝不能读完才降级。
-  await body.stream.listen(null).cancel();
+  await cancelArchiveBody(body);
 }
 
 /// 单连接模式只接续连续前缀；离散分段仍保留供再次并发下载使用。

@@ -14,3 +14,12 @@ class DownloadInterrupt implements Exception {
   @override
   String toString() => 'DownloadInterrupt';
 }
+
+/// 无法验证续传响应时保留缓存并中断，禁止自动换源或截断重下。
+class ArchiveResumeException extends DownloadInterrupt {
+  const ArchiveResumeException(this.message);
+  final String message;
+
+  @override
+  String toString() => '$message；已保留下载断点，请稍后重试或检查代理的 Range 支持';
+}

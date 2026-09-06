@@ -13,6 +13,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -248,9 +249,14 @@ ImagePixelSize _applyRasterSafety(ImagePixelSize size) {
 
 /// CBZ 并行打包桥(封装 worker 内使用);File 不可跨 isolate,闭包返回路径。
 /// [ns]/[tags] 为 EhTagTranslation 数据(空则 ComicInfo 标签不汉化)。
-Future<String> _runCbz(List<String> imagePaths, String outPath,
-        GalleryMeta? meta, Map<String, String> ns, Map<String, String> tags) =>
-    Isolate.run(() {
+Future<String> _runCbz(
+        IsolatePool pool,
+        List<String> imagePaths,
+        String outPath,
+        GalleryMeta? meta,
+        Map<String, String> ns,
+        Map<String, String> tags) =>
+    pool.run(() {
       final tagDb = (ns.isEmpty && tags.isEmpty)
           ? null
           : TagDb(namespaces: ns, tags: tags, version: '');
@@ -262,8 +268,9 @@ Future<String> _runCbz(List<String> imagePaths, String outPath,
           .then((_) => outPath);
     });
 
-Future<File> _submitPackWorker(IsolatePool pool, PdfBuildOptions options) =>
-    pool.run(() => _packWorker(options));
+Future<File> _submitPackWorker(
+        IsolatePool pool, PdfBuildOptions options, Future<void>? cancel) =>
+    pool.run(() => _packWorker(options), cancel: cancel);
 
 class PdfBuilder {
   const PdfBuilder._();
@@ -402,28 +409,114 @@ class PdfBuilder {
     required IsolatePool packPool,
     required PdfBuildOptions options,
     void Function(int done, int total)? onProgress,
+    CancelToken? cancelToken,
   }) async {
-    ReceivePort? progressPort;
-    StreamSubscription<dynamic>? subscription;
-    var workerOptions = options;
-    if (onProgress != null) {
-      progressPort = ReceivePort();
-      subscription = progressPort.listen((message) {
-        if (message is List && message.length == 2) {
-          onProgress(message[0] as int, message[1] as int);
+    void checkCancelled() {
+      if (cancelToken?.isCancelled ?? false) throw const IsolateTaskCancelled();
+    }
+
+    checkCancelled();
+    final progressPort = ReceivePort();
+    final resourcePort = ReceivePort();
+    final children = <int, Isolate>{};
+    final exits = <int, Completer<void>>{};
+    final exited = <int>{};
+    var closing = false;
+    final progressSub = progressPort.listen((message) {
+      if (!(cancelToken?.isCancelled ?? false) &&
+          message is List &&
+          message.length == 2) {
+        onProgress?.call(message[0] as int, message[1] as int);
+      }
+    });
+    final resourceSub = resourcePort.listen((message) {
+      if (message is! List || message.length < 2) return;
+      final id = message[1] as int;
+      if (message[0] == 'spawn') {
+        final iso = message[2] as Isolate;
+        children[id] = iso;
+        final done = exits.putIfAbsent(id, () => Completer<void>());
+        if (exited.contains(id) && !done.isCompleted) done.complete();
+        if (closing || (cancelToken?.isCancelled ?? false)) {
+          iso.kill(priority: Isolate.immediate);
         }
-      });
-      workerOptions = options.withProgressPort(progressPort.sendPort);
-    }
+      } else if (message[0] == 'exit') {
+        exited.add(id);
+        final done = exits[id];
+        if (done != null && !done.isCompleted) done.complete();
+      }
+    });
+    cancelToken?.whenCancel.then((_) {
+      for (final iso in children.values) {
+        iso.kill(priority: Isolate.immediate);
+      }
+    });
+    Directory? staging;
     try {
-      final result = await _submitPackWorker(packPool, workerOptions);
+      final parent = File(options.outPath).parent;
+      await parent.create(recursive: true);
+      staging = await parent.createTemp('.eh2pdf-pack-');
+      checkCancelled();
+      final workerOptions = options.withProgressPort(progressPort.sendPort,
+          resourcePort: resourcePort.sendPort,
+          outPath: '${staging.path}/output.pdf',
+          cbzPath:
+              options.cbzPath == null ? null : '${staging.path}/output.cbz');
+      await _submitPackWorker(
+          packPool, workerOptions, cancelToken?.whenCancel.then((_) {}));
+      checkCancelled();
+      // 发布前不触碰原文件；同步发布不留取消操作插入的窗口。
+      _publishPack(workerOptions, options, staging);
       onProgress?.call(options.imagePaths.length, options.imagePaths.length);
-      await Future<void>.delayed(Duration.zero);
-      return result;
+      return File(options.outPath);
     } finally {
-      await subscription?.cancel();
-      progressPort?.close();
+      closing = true;
+      for (final iso in children.values) {
+        iso.kill(priority: Isolate.immediate);
+      }
+      // 根 worker 已退出/返回，接收其已发出的子 worker 注册消息，再清理文件。
+      await Future<void>.delayed(Duration.zero);
+      await Future.wait(exits.values.map((done) => done.future));
+      await progressSub.cancel();
+      await resourceSub.cancel();
+      progressPort.close();
+      resourcePort.close();
+      if (staging != null && await staging.exists()) {
+        await staging.delete(recursive: true);
+      }
     }
+  }
+}
+
+void _publishPack(
+    PdfBuildOptions staged, PdfBuildOptions target, Directory temp) {
+  final files = [
+    (staged.outPath, target.outPath),
+    if (staged.cbzPath != null && target.cbzPath != null)
+      (staged.cbzPath!, target.cbzPath!)
+  ];
+  final backups = <(String, String)>[];
+  final published = <String>[];
+  try {
+    for (var i = 0; i < files.length; i++) {
+      final (source, destination) = files[i];
+      File(destination).parent.createSync(recursive: true);
+      if (File(destination).existsSync()) {
+        final backup = '${temp.path}/backup-$i';
+        File(destination).renameSync(backup);
+        backups.add((backup, destination));
+      }
+      File(source).renameSync(destination);
+      published.add(destination);
+    }
+  } catch (_) {
+    for (final path in published) {
+      File(path).deleteSync();
+    }
+    for (final (backup, destination) in backups.reversed) {
+      File(backup).renameSync(destination);
+    }
+    rethrow;
   }
 }
 
@@ -452,6 +545,7 @@ class PdfBuildOptions {
     this.tagTags = const {},
     this.maxTotalInputBytes = 2 << 30,
     this.progressPort,
+    this.resourcePort,
   });
 
   /// 按页序的图片路径。
@@ -478,11 +572,14 @@ class PdfBuildOptions {
   /// 输入总大小护栏(防御静默 OOM)。
   final int maxTotalInputBytes;
   final SendPort? progressPort;
+  final SendPort? resourcePort;
 
-  PdfBuildOptions withProgressPort(SendPort port) => PdfBuildOptions(
+  PdfBuildOptions withProgressPort(SendPort port,
+          {SendPort? resourcePort, String? outPath, String? cbzPath}) =>
+      PdfBuildOptions(
         imagePaths: imagePaths,
-        outPath: outPath,
-        cbzPath: cbzPath,
+        outPath: outPath ?? this.outPath,
+        cbzPath: cbzPath ?? this.cbzPath,
         meta: meta,
         quality: quality,
         coverEnabled: coverEnabled,
@@ -495,12 +592,14 @@ class PdfBuildOptions {
         tagTags: tagTags,
         maxTotalInputBytes: maxTotalInputBytes,
         progressPort: port,
+        resourcePort: resourcePort ?? this.resourcePort,
       );
 }
 
 /// 封装 worker 主体(顶层函数,供 isolate 执行)。
 Future<File> _packWorker(PdfBuildOptions o) async {
-  final pool = IsolatePool(size: Platform.isAndroid ? 2 : 4);
+  final pool = IsolatePool(
+      size: Platform.isAndroid ? 2 : 4, lifecyclePort: o.resourcePort);
   try {
     return await _packWorkerBody(o, pool);
   } finally {
@@ -562,7 +661,8 @@ Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
   // 桌面端仍保持并行打包。
   final cbzF = o.cbzPath == null || mobileOptimized
       ? null
-      : _runCbz(o.imagePaths, o.cbzPath!, o.meta, o.tagNamespaces, o.tagTags);
+      : _runCbz(transcoders, o.imagePaths, o.cbzPath!, o.meta, o.tagNamespaces,
+          o.tagTags);
 
   // 复用转码 isolate，避免逐页启动；移动端限制为 2 页，桌面端 4 页在途。
   final window = mobileOptimized ? 2 : 4;

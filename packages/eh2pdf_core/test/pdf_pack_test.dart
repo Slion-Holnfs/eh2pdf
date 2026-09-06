@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
@@ -22,6 +23,42 @@ List<(double, double)> _mediaBoxes(String pdfPath) {
 }
 
 void main() {
+  test('封装中取消：终止转码和 CBZ，清理临时文件，保留旧产物与图片', () async {
+    final dir = await Directory.systemTemp.createTemp('pdf_cancel_');
+    addTearDown(() => dir.delete(recursive: true));
+    final input = File('${dir.path}/page.png');
+    await input.writeAsBytes(img.encodePng(img.Image(width: 512, height: 512)));
+    final pdf = File('${dir.path}/output.pdf');
+    final cbz = File('${dir.path}/output.cbz');
+    await pdf.writeAsString('existing PDF');
+    await cbz.writeAsString('existing CBZ');
+    final pool = IsolatePool(size: 2);
+    addTearDown(pool.dispose);
+    final token = CancelToken();
+    await expectLater(
+        PdfBuilder.buildInWorker(
+          packPool: pool,
+          cancelToken: token,
+          options: PdfBuildOptions(
+              imagePaths: List.filled(100, input.path),
+              outPath: pdf.path,
+              cbzPath: cbz.path),
+          onProgress: (done, total) {
+            if (done > 0 && done < total) token.cancel();
+          },
+        ).timeout(const Duration(seconds: 15)),
+        throwsA(isA<IsolateTaskCancelled>()));
+    expect(await pdf.readAsString(), 'existing PDF');
+    expect(await cbz.readAsString(), 'existing CBZ');
+    expect(await input.exists(), isTrue);
+    expect(await dir.list().where((e) => e is Directory).toList(), isEmpty);
+    // 同一封装池仍可承接后续任务。
+    await PdfBuilder.buildInWorker(
+        packPool: pool,
+        options: PdfBuildOptions(
+            imagePaths: [input.path], outPath: '${dir.path}/next.pdf'));
+    expect(await File('${dir.path}/next.pdf').exists(), isTrue);
+  });
   test('Android PDF 封装强制单任务，桌面保留配置并发', () {
     expect(effectivePdfPackConcurrency(8, android: true), 1);
     expect(effectivePdfPackConcurrency(8, android: false), 8);

@@ -19,6 +19,12 @@ typedef _TaskEnvelope = ({int id, Future<Object?> Function() task});
 /// worker → 主应答:正常时 [result] 即任务结果;失败时为 [_WorkerError]。
 typedef _ReplyEnvelope = ({int id, int worker, Object? result, bool failed});
 
+class IsolateTaskCancelled implements Exception {
+  const IsolateTaskCancelled();
+  @override
+  String toString() => '任务已取消';
+}
+
 /// 包装跨 isolate 的异常(error 与 stack 均可经 SendPort 传输)。
 class _WorkerError {
   _WorkerError(this.error, this.stack);
@@ -31,6 +37,11 @@ void _workerMain(List<Object?> args) {
   final ready = args[0] as SendPort;
   final reply = args[1] as SendPort;
   final wid = args[2] as int;
+  // 封装 worker 被终止时，其转码子 worker 也必须退出，不能成为孤儿。
+  final owner = args[3] as Isolate;
+  final ownerExit = ReceivePort();
+  owner.addOnExitListener(ownerExit.sendPort);
+  ownerExit.listen((_) => Isolate.exit());
   final port = ReceivePort();
   // 就绪握手:交回自己的命令端口(带 worker 身份)
   ready.send([wid, port.sendPort]);
@@ -50,8 +61,11 @@ void _workerMain(List<Object?> args) {
 }
 
 class IsolatePool {
-  IsolatePool({int? size})
+  IsolatePool({int? size, this.lifecyclePort})
       : size = size ?? math.max(1, Platform.numberOfProcessors - 1);
+
+  /// 可选的子 worker 生命周期通知，供封装取消时统一回收。
+  final SendPort? lifecyclePort;
 
   /// 并行度(worker 数上限,按需懒启动)。
   final int size;
@@ -62,14 +76,15 @@ class IsolatePool {
   int _spawnFailures = 0;
   bool _disposed = false;
 
-  final _queue =
-      Queue<({Future<Object?> Function() task, Completer<Object?> done})>();
+  final _queue = Queue<
+      ({int id, Future<Object?> Function() task, Completer<Object?> done})>();
   final _ports = <int, SendPort>{}; // workerId → 命令端口(就绪握手后绑定)
   final _idle = Queue<int>(); // 空闲 workerId
   final _busy = <int>{};
   final _pending = <int, Completer<Object?>>{}; // jobId → completer
   final _owner = <int, int>{}; // jobId → 承接 workerId
-  final _isolates = <Isolate>[];
+  final _isolates = <int, Isolate>{};
+  final _cancelled = <int>{};
 
   late final ReceivePort _readyPort = () {
     final p = ReceivePort();
@@ -79,7 +94,7 @@ class IsolatePool {
       final cmd = message[1] as SendPort;
       if (_ports.containsKey(wid)) return;
       _ports[wid] = cmd;
-      _idle.add(wid);
+      if (_isolates.containsKey(wid)) _idle.add(wid);
       _pump(); // 新 worker 就绪,继续喂队列
     });
     return p;
@@ -101,10 +116,24 @@ class IsolatePool {
   }();
 
   /// 提交一个任务;立即返回 Future,实际执行受池大小约束。
-  Future<R> run<R>(Future<R> Function() task) {
+  Future<R> run<R>(Future<R> Function() task, {Future<void>? cancel}) {
     if (_disposed) throw StateError('IsolatePool 已释放');
     final done = Completer<Object?>();
-    _queue.add((task: task, done: done));
+    final id = _nextJobId++;
+    _queue.add((id: id, task: task, done: done));
+    cancel?.then((_) {
+      if (done.isCompleted) return;
+      if (_queue.any((item) => item.id == id)) {
+        _queue.removeWhere((item) => item.id == id);
+        done.completeError(const IsolateTaskCancelled());
+        return;
+      }
+      final wid = _owner[id];
+      if (wid != null) {
+        _cancelled.add(id);
+        _isolates[wid]?.kill(priority: Isolate.immediate);
+      }
+    });
     _pump();
     return done.future.then((v) => v as R);
   }
@@ -113,6 +142,9 @@ class IsolatePool {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    for (final item in _queue) {
+      item.done.completeError(StateError('IsolatePool 已释放'));
+    }
     for (final done in _pending.values) {
       if (!done.isCompleted) {
         done.completeError(StateError('IsolatePool 已释放'));
@@ -124,7 +156,7 @@ class IsolatePool {
     _idle.clear();
     _busy.clear();
     _ports.clear();
-    for (final iso in _isolates) {
+    for (final iso in _isolates.values) {
       iso.kill(priority: Isolate.immediate);
     }
     _isolates.clear();
@@ -144,7 +176,7 @@ class IsolatePool {
         continue;
       }
       final item = _queue.removeFirst();
-      final id = _nextJobId++;
+      final id = item.id;
       _pending[id] = item.done;
       _owner[id] = wid;
       try {
@@ -176,8 +208,8 @@ class IsolatePool {
     _workers++;
     _spawnFailures++;
     final wid = _nextWorkerId++;
-    Isolate.spawn<List<Object?>>(
-            _workerMain, [_readyPort.sendPort, _replyPort.sendPort, wid],
+    Isolate.spawn<List<Object?>>(_workerMain,
+            [_readyPort.sendPort, _replyPort.sendPort, wid, Isolate.current],
             errorsAreFatal: false)
         .then((iso) {
       if (_disposed) {
@@ -185,9 +217,16 @@ class IsolatePool {
         return;
       }
       _spawnFailures = 0;
-      _isolates.add(iso);
+      _isolates[wid] = iso;
       // worker 异常退出时按身份清理(仅挂掉那个 worker 的在跑任务会失败)
       iso.addOnExitListener(_exitPort.sendPort, response: wid);
+      if (lifecyclePort != null) {
+        iso.addOnExitListener(lifecyclePort!, response: ['exit', wid]);
+        lifecyclePort!.send(['spawn', wid, iso]);
+      }
+      // 确保回收信息先于任务执行发出，避免取消时漏掉子 worker。
+      if (_ports.containsKey(wid)) _idle.add(wid);
+      _pump();
     }).catchError((Object e) {
       _workers--;
       _pump(); // 触发「连续失败」兜底或重试
@@ -196,6 +235,7 @@ class IsolatePool {
 
   void _onReply(Object? message) {
     final r = message as _ReplyEnvelope;
+    if (_cancelled.contains(r.id) || !_pending.containsKey(r.id)) return;
     final done = _pending.remove(r.id);
     _owner.remove(r.id);
     _busy.remove(r.worker);
@@ -212,6 +252,7 @@ class IsolatePool {
   }
 
   void _onWorkerExit(int wid) {
+    _isolates.remove(wid);
     _ports.remove(wid);
     _busy.remove(wid);
     _idle.remove(wid);
@@ -223,7 +264,9 @@ class IsolatePool {
       final done = _pending.remove(id);
       _owner.remove(id);
       if (done != null && !done.isCompleted) {
-        done.completeError(StateError('isolate worker 异常退出'));
+        done.completeError(_cancelled.remove(id)
+            ? const IsolateTaskCancelled()
+            : StateError('isolate worker 异常退出'));
       }
     }
     _pump();

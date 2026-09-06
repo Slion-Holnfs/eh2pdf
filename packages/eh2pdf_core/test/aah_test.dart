@@ -25,6 +25,28 @@ class _AahAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  for (final boundedOnly in [true, false]) {
+    test('续传收到 200：${boundedOnly ? '改用闭合 Range 接续' : '保留断点且立即停止整包流量'}',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('aah_range_policy_');
+      addTearDown(() => dir.delete(recursive: true));
+      final part = File('${dir.path}/a.part');
+      await part.writeAsBytes([80, 75]);
+      final adapter = _ResumePolicyAdapter(boundedOnly: boundedOnly);
+      final client = AahClient(dio: Dio()..httpClientAdapter = adapter);
+      final future = client
+          .downloadArchive('https://archive.example/a.zip', partPath: part.path)
+          .timeout(const Duration(seconds: 2));
+      if (boundedOnly) {
+        expect(await future, [80, 75, 3, 4, 5, 6, 7, 8]);
+      } else {
+        await expectLater(future, throwsA(isA<ArchiveResumeException>()));
+        expect(await part.readAsBytes(), [80, 75]);
+      }
+      expect(adapter.ranges, ['bytes=2-', 'bytes=2-7']);
+      expect(adapter.fullChunks, lessThan(2));
+    });
+  }
   test('连接中途断流后从实际落盘偏移重试', () async {
     final dir = await Directory.systemTemp.createTemp('aah_interrupted_');
     addTearDown(() => dir.delete(recursive: true));
@@ -129,6 +151,38 @@ void main() {
     expect(reports.last.$1, greaterThan(0));
     expect(reports.last.$2, reports.last.$1);
   });
+}
+
+class _ResumePolicyAdapter implements HttpClientAdapter {
+  _ResumePolicyAdapter({required this.boundedOnly});
+  final bool boundedOnly;
+  final ranges = <String?>[];
+  var fullChunks = 0;
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    final range = options.headers['Range'] as String?;
+    ranges.add(range);
+    if (boundedOnly && range == 'bytes=2-7') {
+      return ResponseBody.fromBytes([3, 4, 5, 6, 7, 8], 206,
+          headers: {
+            'content-range': ['bytes 2-7/8'],
+            'content-length': ['6'],
+          });
+    }
+    return ResponseBody((() async* {
+      for (var i = 0; i < 1000; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        fullChunks++;
+        yield Uint8List.fromList([80, 75, 3, 4, 5, 6, 7, 8]);
+      }
+    })(), 200, headers: {
+      'content-length': ['8']
+    });
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _InterruptedAdapter implements HttpClientAdapter {

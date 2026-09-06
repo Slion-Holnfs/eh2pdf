@@ -18,6 +18,7 @@ import '../client/session.dart';
 import '../client/url_policy.dart';
 import '../models.dart';
 import 'interrupt.dart';
+import 'archive_http.dart';
 import 'parallel_archive.dart';
 
 class OfficialArchiveException implements Exception {
@@ -161,21 +162,18 @@ class OfficialArchiver {
           final m = RegExp(r'/(\d+)$').firstMatch(cr ?? '');
           final serverTotal = m == null ? null : int.parse(m.group(1)!);
           await _drainOrNull(current.data);
-          if (serverTotal != null && offset >= serverTotal) {
+          if (serverTotal != null && offset == serverTotal) {
             // 分片已完整(恰好等于总大小):直接收尾
             return _finalize(part, offset, onBytes);
           }
-          // 文件内容变化 → 清空分片,从零重来
-          offset = 0;
-          await part.writeAsBytes(const [], flush: true);
-          continue;
+          throw const ArchiveResumeException('服务器拒绝已有归档断点（HTTP 416）');
         }
         // 4. 正常 200/206:写入 .part(206 追加;200 全量重写)
         final body = current.data;
         if (body == null) throw OfficialArchiveException('官方归档响应为空');
         if (offset > 0 && status == 200) {
-          // 服务器忽略 Range → 从头写
-          offset = 0;
+          await _drainOrNull(body);
+          throw const ArchiveResumeException('服务器忽略续传 Range（HTTP 200），已阻止从头下载');
         } else if (offset > 0 && status != 206) {
           await _drainOrNull(body);
           throw OfficialArchiveException('官方归档续传响应未返回 206');
@@ -184,8 +182,15 @@ class OfficialArchiver {
         int? total;
         if (status == 206) {
           final cr = current.headers.value('content-range');
-          final m = RegExp(r'/(\d+)$').firstMatch(cr ?? '');
-          if (m != null) total = int.parse(m.group(1)!);
+          final m = RegExp(r'^bytes\s+(\d+)-(\d+)/(\d+)$').firstMatch(cr ?? '');
+          if (m == null ||
+              int.parse(m.group(1)!) != offset ||
+              int.parse(m.group(2)!) < offset ||
+              int.parse(m.group(2)!) >= int.parse(m.group(3)!)) {
+            await _drainOrNull(body);
+            throw const ArchiveResumeException('续传 Content-Range 与本地断点不一致');
+          }
+          total = int.parse(m.group(3)!);
         } else {
           total = declared >= 0 ? declared : null;
         }
@@ -404,17 +409,31 @@ class OfficialArchiver {
     }
   }
 
-  Future<Response<ResponseBody>> _get(Uri uri, Map<String, String> headers,
-      int rangeOffset, CancelToken? token) async {
+  Future<Response<ResponseBody>> _get(
+      Uri uri, Map<String, String> headers, int rangeOffset, CancelToken? token,
+      {int? rangeEnd}) async {
     try {
-      return await _dio.get<ResponseBody>(
+      final response = await archiveGet(
+        _dio,
         uri.toString(),
         options: _opts({
           ...headers,
-          if (rangeOffset > 0) 'Range': 'bytes=$rangeOffset-',
+          'Accept-Encoding': 'identity',
+          if (rangeOffset > 0) 'Cache-Control': 'no-cache',
+          if (rangeOffset > 0) 'Range': 'bytes=$rangeOffset-${rangeEnd ?? ''}',
         }),
         cancelToken: token,
       );
+      final length = response.data?.contentLength ?? -1;
+      if (rangeOffset > 0 &&
+          rangeEnd == null &&
+          response.statusCode == 200 &&
+          length > rangeOffset) {
+        await _drainOrNull(response.data);
+        return await _get(uri, headers, rangeOffset, token,
+            rangeEnd: length - 1);
+      }
+      return response;
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) throw const DownloadInterrupt();
       rethrow;
@@ -446,8 +465,7 @@ class OfficialArchiver {
   }
 
   Future<void> _drainOrNull(ResponseBody? body) async {
-    if (body == null) return;
-    await for (final _ in body.stream) {}
+    await cancelArchiveBody(body);
   }
 
   String _extractErrorText(dynamic bytes) {

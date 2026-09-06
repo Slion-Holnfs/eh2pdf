@@ -1,6 +1,6 @@
 # EH To PDF 开发计划
 
-> 基线：`1.7.6+14`（2026-09-06）
+> 基线：`1.7.7+15`（2026-09-06）
 > 本文只描述当前状态与未来工作，不重复架构细节。实现规则见 [DESIGN.md](DESIGN.md)，使用说明见 [README.md](README.md)。
 
 ## 1. 产品方向
@@ -40,7 +40,7 @@ EH To PDF 的核心目标是：在 Android、Linux 和 Windows 上，以可恢�
 - Core：207 项测试通过。
 - Flutter App：28 项测试通过。
 - `flutter analyze`：无问题。
-- Android 签名 APK 与 Linux AppImage：`1.7.6+14` 已完成构建验证。
+- Android 签名 APK 与 Linux AppImage：`1.7.7+15` 已完成构建验证。
 
 以上数字是版本基线快照，不是永久事实；新增测试后应更新数字或改写为不依赖数量的描述。
 

@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:pdf/widgets.dart' as pw;
 
 import '../client/eh.dart';
+import 'emoji.dart';
 
 class FontResolver {
   FontResolver({
@@ -44,6 +45,56 @@ class FontResolver {
   /// 全局代理/UA(与 EhClient 同栈,否则配置了代理的联网下载失败)。
   final String? proxy;
   final String? userAgent;
+
+  /// CBDT/CBLC 位图字体由 pdf 包作为内嵌彩色图片绘制。
+  /// 不使用 Apple/Windows 的其他彩色字体格式（pdf 不支持）。
+  static const emojiCandidates = [
+    '/system/fonts/NotoColorEmoji.ttf',
+    '/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf',
+    '/usr/share/fonts/noto/NotoColorEmoji.ttf',
+    '/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf',
+  ];
+
+  static const emojiDownloadUrl =
+      'https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.047/fonts/NotoColorEmoji.ttf';
+
+  Future<CoverEmojiFont?> resolveEmoji() async {
+    for (final path in emojiCandidates) {
+      final font = await _tryLoadEmoji(path);
+      if (font != null) return font;
+    }
+    if (dataDir == null) return null;
+    final target = p.join(dataDir!, 'fonts', 'NotoColorEmoji.ttf');
+    final cached = await _tryLoadEmoji(target);
+    if (cached != null) return cached;
+    try {
+      final dio = EhClient.buildDio(proxy: proxy, userAgent: userAgent);
+      try {
+        final response = await dio.get<List<int>>(
+          emojiDownloadUrl,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        final bytes = Uint8List.fromList(response.data!);
+        final font = CoverEmojiFont(ByteData.sublistView(bytes));
+        await Directory(p.dirname(target)).create(recursive: true);
+        await File(target).writeAsBytes(bytes, flush: true);
+        return font;
+      } finally {
+        dio.close(force: true);
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<CoverEmojiFont?> _tryLoadEmoji(String path) async {
+    try {
+      return CoverEmojiFont(
+          ByteData.sublistView(await File(path).readAsBytes()));
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// 解析一个可用的 CJK 字体;全部失败返回 null(调用方应降级为无封面)。
   Future<pw.Font?> resolve({String? configured}) async {

@@ -200,17 +200,19 @@ class ConvertCommand extends Command<void> {
       }
     }
     if (wantCover) {
-      final font = await FontResolver(
+      final resolver = FontResolver(
         dataDir: Config.dataDirPath,
         proxy: config.settings.globalProxy,
         userAgent: config.settings.userAgent,
-      ).resolve(configured: config.settings.cjkFont);
+      );
+      final font = await resolver.resolve(configured: config.settings.cjkFont);
       if (font == null) {
         _log('(未找到 CJK 字体,跳过封面)');
       } else {
         coverPage = CoverBuilder.buildPage(
           meta: meta,
           font: font,
+          emojiFont: await resolver.resolveEmoji(),
           tagDb: tagDb,
           pageFormat: imagePageFormat(
             await File(result.imagePaths.first).readAsBytes(),
@@ -241,8 +243,10 @@ class ConvertCommand extends Command<void> {
     if (argResults!['cbz'] as bool) {
       cbzFile = p.join(outDir, '$outBase.cbz');
       await CbzExporter.export(
-          imagePaths: result.imagePaths, outPath: cbzFile,
-          meta: meta, tagDb: tagDb);
+          imagePaths: result.imagePaths,
+          outPath: cbzFile,
+          meta: meta,
+          tagDb: tagDb);
       _log('CBZ: $cbzFile');
     }
 

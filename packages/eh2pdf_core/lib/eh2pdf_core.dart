@@ -30,6 +30,7 @@ export 'download/manager.dart';
 export 'tags/db.dart';
 export 'tags/translate.dart';
 export 'pdf/fonts.dart';
+export 'pdf/emoji.dart';
 export 'pdf/cover.dart';
 export 'pdf/build.dart';
 export 'tasks/pools.dart';

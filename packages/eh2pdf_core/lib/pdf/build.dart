@@ -625,11 +625,12 @@ Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
 
   // 封面(worker 内重建;字体解析失败则无封面,与 build 语义一致)
   if (o.coverEnabled && o.meta != null) {
-    final font = await FontResolver(
+    final resolver = FontResolver(
       dataDir: o.fontDataDir,
       proxy: o.proxy,
       userAgent: o.userAgent,
-    ).resolve(configured: o.cjkFont);
+    );
+    final font = await resolver.resolve(configured: o.cjkFont);
     if (font != null) {
       final coverPageFormat = o.imagePaths.isEmpty
           ? PdfPageFormat.a4
@@ -649,6 +650,7 @@ Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
       doc.addPage(CoverBuilder.buildPage(
         meta: o.meta!,
         font: font,
+        emojiFont: await resolver.resolveEmoji(),
         tagDb: tagDb,
         pageFormat: coverPageFormat,
       ));

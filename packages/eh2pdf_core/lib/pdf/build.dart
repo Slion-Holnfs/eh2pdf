@@ -8,6 +8,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -15,22 +16,22 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../download/cbz.dart';
 import '../magic.dart';
 import '../models.dart';
+import '../staged_files.dart';
 import '../tags/db.dart';
 import '../tasks/pools.dart';
 import 'cover.dart';
+import 'file_writer.dart';
 import 'fonts.dart';
 
-/// 进程级共享转码线程池:调用方未显式传入 pool 时使用(worker 懒启动,
-/// 多次组装复用同一批 isolate)。
-final IsolatePool _sharedTranscodePool = IsolatePool(
-  size: Platform.isAndroid ? 2 : math.min(4, Platform.numberOfProcessors),
-);
+int get _transcodeConcurrency =>
+    math.min(Platform.isAndroid ? 2 : 4, Platform.numberOfProcessors);
 
 /// PDF 规范允许的页面边长上限是 14,400pt；保留少量余量可兼容部分
 /// 移动端查看器。超大图片仍保持原比例，只缩小页面的物理尺寸。
@@ -85,21 +86,23 @@ PdfPageFormat imagePageFormatForDimensions(int width, int height) {
   return PdfPageFormat(rawWidth * scale, rawHeight * scale);
 }
 
+// 同一 isolate 内一次只执行一个转码，复用 Huffman/量化查找表。
+final _jpegEncoder = img.JpegEncoder();
+
 /// 顶层函数(供 isolate 执行):解码任意图片 → JPEG 字节。
-Future<Uint8List> _convertToJpeg(
-  Uint8List bytes,
-  int quality, [
-  int? targetWidth,
-  int? targetHeight,
-]) async {
+Future<TransferableTypedData> _convertToJpeg(
+  String path,
+  int quality,
+  ImagePixelSize target,
+) async {
+  final bytes = await File(path).readAsBytes();
   final decoded = img.decodeImage(bytes);
   if (decoded == null) throw StateError('图片解码失败');
-  var normalized = img.bakeOrientation(decoded);
-  final safetyScale = _pdfRasterScale(normalized.width, normalized.height);
-  final width =
-      targetWidth ?? math.max(1, (normalized.width * safetyScale).round());
-  final height =
-      targetHeight ?? math.max(1, (normalized.height * safetyScale).round());
+  final orientation = decoded.exif.imageIfd.orientation;
+  var normalized = orientation == null || orientation == 1
+      ? decoded
+      : img.bakeOrientation(decoded);
+  final (:width, :height) = target;
   if (normalized.width != width || normalized.height != height) {
     normalized = img.copyResize(
       normalized,
@@ -110,12 +113,18 @@ Future<Uint8List> _convertToJpeg(
   }
   // 灰度/索引 PNG（bug.zip 样本）直接交给部分 PDF 查看器时会显示红页。
   // 固定转为无调色板的 8-bit RGB，且不改变方向或宽高比。
-  normalized = normalized.convert(
-    format: img.Format.uint8,
-    numChannels: 3,
-    noAnimation: true,
-  );
-  return Uint8List.fromList(img.encodeJpg(normalized, quality: quality));
+  if (normalized.format != img.Format.uint8 ||
+      normalized.numChannels != 3 ||
+      normalized.hasPalette ||
+      normalized.numFrames > 1) {
+    normalized = normalized.convert(
+      format: img.Format.uint8,
+      numChannels: 3,
+      noAnimation: true,
+    );
+  }
+  _jpegEncoder.setQuality(quality);
+  return TransferableTypedData.fromList([_jpegEncoder.encode(normalized)]);
 }
 
 typedef _PreparedPdfPage = ({Uint8List bytes, PdfPageFormat pageFormat});
@@ -184,56 +193,68 @@ ImagePixelSize normalizedGalleryImageSize(
   );
 }
 
-void _addImagePage(pw.Document doc, _PreparedPdfPage prepared) {
-  final image = pw.MemoryImage(prepared.bytes);
-  doc.addPage(pw.Page(
-    pageFormat: prepared.pageFormat,
-    margin: pw.EdgeInsets.zero,
-    build: (ctx) => pw.Image(image, fit: pw.BoxFit.fill),
-  ));
+// 单独作用域确保任务闭包只捕获可发送值。
+Future<Uint8List> _submitTranscode(
+    IsolatePool pool, String path, int quality, ImagePixelSize target) async {
+  final result = await pool.run(() => _convertToJpeg(path, quality, target));
+  return result.materialize().asUint8List();
 }
 
-/// 提交转码任务的顶层桥函数。
-///
-/// 任务闭包必须在这里创建:若在 build() 作用域内直接创建闭包提交给池,
-/// 其上下文父链会拖住持有 ReceivePort 的池实例,跨 isolate 发送会被拒
-/// (Illegal argument: object is unsendable)。此函数的上下文只含
-/// raw / quality 等可发送值。
-Future<Uint8List> _submitTranscode(IsolatePool pool, Uint8List raw, int quality,
-    [int? width, int? height]) {
-  final q = quality;
-  final w = width;
-  final h = height;
-  return pool.run(() => _convertToJpeg(raw, q, w, h));
-}
+typedef _ImageHeader = ({ImagePixelSize size, bool jpeg});
 
-/// 池化转码桥(封装 worker 内使用):闭包在顶层函数中创建,
-/// 只捕获转码参数 —— 若在流水线闭包内创建闭包,上下文链会
-/// 捕获 inflight 等含 Future 的不可发送状态(实测 unsendable 崩溃)。
-Future<Uint8List> _runTranscode(IsolatePool pool, Uint8List raw, int quality,
-        [int? width, int? height]) =>
-    _submitTranscode(pool, raw, quality, width, height);
-
-Future<List<ImagePixelSize>> _scanImageSizes(List<String> paths) async {
-  final sizes = <ImagePixelSize>[];
-  for (final path in paths) {
-    final input = await File(path).open();
-    try {
-      final header = await input.read(24);
-      if (header.length == 24 &&
-          header[0] == 137 &&
-          header[1] == 80 &&
-          header[2] == 78 &&
-          header[3] == 71) {
-        final data = ByteData.sublistView(header);
-        sizes.add((width: data.getUint32(16), height: data.getUint32(20)));
-        continue;
-      }
-    } finally {
-      await input.close();
+Future<_ImageHeader> _readHeader(String path) async {
+  final input = await File(path).open();
+  try {
+    final header = await input.read(8192);
+    if (header.length >= 24 &&
+        header[0] == 137 &&
+        header[1] == 80 &&
+        header[2] == 78 &&
+        header[3] == 71) {
+      final data = ByteData.sublistView(header);
+      return (
+        size: (width: data.getUint32(16), height: data.getUint32(20)),
+        jpeg: false
+      );
     }
-    final (width, height) = imageDimensions(await File(path).readAsBytes());
-    sizes.add((width: width, height: height));
+    // JPEG 校验器在看到帧头和扫描头后即可识别。长 EXIF/ICC 头走完整读取。
+    if (isJpeg(header) && img.JpegDecoder().isValidFile(header)) {
+      final info = PdfJpegInfo(header);
+      return (
+        size: info.orientation.index < 4
+            ? (width: info.width!, height: info.height)
+            : (width: info.height, height: info.width!),
+        jpeg: true
+      );
+    }
+    final length = await input.length();
+    if (length <= header.length) {
+      final (width, height) = imageDimensions(header);
+      return (size: (width: width, height: height), jpeg: isJpeg(header));
+    }
+    await input.setPosition(0);
+    final (width, height) = imageDimensions(await input.read(length));
+    return (size: (width: width, height: height), jpeg: isJpeg(header));
+  } finally {
+    await input.close();
+  }
+}
+
+Future<List<_ImageHeader>?> _scanImageSizes(
+    List<String> paths, bool normalize, int maxTotalInputBytes) async {
+  // 在解码图片头、启动 CBZ 或分配转码内存之前检查整库大小。
+  var bytes = 0;
+  for (final path in paths) {
+    bytes += await File(path).length();
+    if (bytes > maxTotalInputBytes) {
+      throw StateError('图像输入总量已超出限制（$maxTotalInputBytes 字节），请减少图片数量或拆分任务后重试。');
+    }
+  }
+  if (!normalize || paths.isEmpty) return null;
+  final sizes = <_ImageHeader>[];
+  for (var i = 0; i < paths.length; i += 8) {
+    sizes.addAll(await Future.wait(
+        paths.getRange(i, math.min(i + 8, paths.length)).map(_readHeader)));
   }
   return sizes;
 }
@@ -278,7 +299,7 @@ class PdfBuilder {
   /// 组装 PDF。
   ///
   /// [imagePaths] 按页序;[coverPage] 作为第 1 页;[meta] 写入 PDF 元数据;
-  /// [pool] 提供多线程转码(缺省用进程级共享池);[compress] 为 false 时输出
+  /// [pool] 提供多线程转码(缺省使用本次构建独占的有界池);[compress] 为 false 时输出
   /// 未压缩对象流(便于测试断言)。
   ///
   /// 默认 [compress]=false:文档主体是 DCTDecode 直嵌的 JPEG(不可再压缩),
@@ -296,110 +317,26 @@ class PdfBuilder {
     void Function(int done, int total)? onProgress,
     int maxTotalInputBytes = 2 << 30, // 2GB:整库输入护栏
   }) async {
-    final doc = pw.Document(
-      title: meta?.title,
-      author: meta?.uploader,
-      subject: meta == null || meta.tags.isEmpty ? null : meta.tags.join(', '),
-      creator: 'eh2pdf',
-      compress: compress,
-    );
-
-    if (coverPage != null) doc.addPage(coverPage);
-
-    final transcoder = pool ?? _sharedTranscodePool;
-    final originalSizes = normalizeImageSize && imagePaths.isNotEmpty
-        ? await _scanImageSizes(imagePaths)
-        : null;
-    final sizePlan =
-        originalSizes == null ? null : gallerySizePlan(originalSizes);
-
-    // 单页预备:读文件 + 非 JPEG 转码(isolate 池内真并行)。
-    // 转码闭包经顶层桥函数创建(见 _submitTranscode 注释)。
-    Future<_PreparedPdfPage> prepare(int index) async {
-      final path = imagePaths[index];
-      final raw = await File(path).readAsBytes();
-      final provider = pw.MemoryImage(raw);
-      final original = originalSizes?[index] ??
-          (width: provider.width!, height: provider.height!);
-      final target = sizePlan == null
-          ? original
-          : _applyRasterSafety(
-              normalizedGalleryImageSize(original, sizePlan),
-            );
-      final pageFormat =
-          imagePageFormatForDimensions(target.width, target.height);
-      final bytes = isJpeg(raw) &&
-              target == original &&
-              !shouldNormalizePdfImage(
-                byteLength: raw.length,
-                width: provider.width!,
-                height: provider.height!,
-              )
-          ? raw
-          : await _submitTranscode(
-              transcoder,
-              raw,
-              quality,
-              target.width,
-              target.height,
-            );
-      return (bytes: bytes, pageFormat: pageFormat);
-    }
-
-    // 有界窗口流水线:窗口大小 ≈ 2×池容量,保证 worker 不断粮的同时
-    // 限制在途任务数(每个任务的解码位图可达 ~10MB 级,不宜无界提交)。
-    final window = math.max(transcoder.size * 2, 4);
-    final inflight = <Future<_PreparedPdfPage>>[];
-    var next = 0;
-    var totalInputBytes = 0;
-    void fill() {
-      while (next < imagePaths.length && inflight.length < window) {
-        final index = next++;
-        final path = imagePaths[index];
-        // 内存护栏:pdf 包在 save() 前持有整文档全部图片字节 + 拷贝,
-        // 超大图库会导致静默 OOM;超过护栏给出明确错误而非崩溃
-        // 先同步累计文件元数据再启动异步预取，避免窗口内后续 Future
-        // 提前失败形成未处理异步异常。
-        totalInputBytes += File(path).lengthSync();
-        if (totalInputBytes > maxTotalInputBytes) {
-          throw StateError(
-              '图片总大小 ${(totalInputBytes / (1 << 30)).toStringAsFixed(1)}GB '
-              '超出 PDF 组装内存护栏 ${(maxTotalInputBytes / (1 << 30)).toStringAsFixed(1)}GB,'
-              '请分成多个画廊或降低图片尺寸');
-        }
-        inflight.add(prepare(index));
-      }
-    }
-
+    final sizes = await _scanImageSizes(
+        imagePaths, normalizeImageSize, maxTotalInputBytes);
+    final transcoder = pool ?? IsolatePool(size: _transcodeConcurrency);
     try {
-      fill();
-      var completed = 0;
-      while (inflight.isNotEmpty) {
-        final prepared = await inflight.removeAt(0);
-        fill(); // 边消费边补位,保持窗口常满
-        _addImagePage(doc, prepared);
-        completed++;
-        onProgress?.call(completed, imagePaths.length);
-      }
-    } catch (_) {
-      // 消化其余在途 Future 的错误,避免「未处理异步错误」掩盖真实异常
-      for (final f in inflight) {
-        unawaited(f.then((_) {}, onError: (_) {}));
-      }
-      rethrow;
+      return await _writePdf(imagePaths, outPath, sizes, transcoder, quality,
+          coverPage: coverPage,
+          meta: meta,
+          compress: compress,
+          window: math.min(transcoder.size * 2, 8),
+          onProgress: onProgress);
+    } finally {
+      if (pool == null) transcoder.dispose();
     }
-
-    final out = File(outPath);
-    await out.parent.create(recursive: true);
-    await out.writeAsBytes(await doc.save(), flush: true);
-    return out;
   }
 
   /// 在 [packPool] 的 isolate 中完成整库封装(读文件/转码/封面/PDF save/CBZ),
   /// 返回输出文件。
   ///
   /// 与 [build] 的差异:
-  ///  - 整个封装(含 `doc.save()` 序列化与 CBZ zip)在池 worker 内执行,
+  ///  - 整个封装(含逐页写入与 CBZ zip)在池 worker 内执行,
   ///    调用方(coordinator)事件循环不被 CPU 阻塞;
   ///  - 多画廊经 [packPool](size= pack_concurrency)真正并行封装;
   ///  - 非 JPEG 转码复用每个封装任务的转码池，移动端 2 页、桌面端 4 页在途;
@@ -452,21 +389,37 @@ class PdfBuilder {
       }
     });
     Directory? staging;
+    Directory? cbzStaging;
     try {
       final parent = File(options.outPath).parent;
       await parent.create(recursive: true);
       staging = await parent.createTemp('.eh2pdf-pack-');
+      if (options.cbzPath != null) {
+        if (p.equals(
+            p.absolute(options.outPath), p.absolute(options.cbzPath!))) {
+          throw ArgumentError('PDF 与 CBZ 不能使用相同的输出路径，请为两种格式分别指定不同的保存位置。');
+        }
+        final cbzParent = File(options.cbzPath!).parent;
+        if (!p.equals(cbzParent.absolute.path, parent.absolute.path)) {
+          await cbzParent.create(recursive: true);
+          cbzStaging = await cbzParent.createTemp('.eh2pdf-pack-');
+        }
+      }
       checkCancelled();
       final workerOptions = options.withProgressPort(progressPort.sendPort,
           resourcePort: resourcePort.sendPort,
           outPath: '${staging.path}/output.pdf',
-          cbzPath:
-              options.cbzPath == null ? null : '${staging.path}/output.cbz');
+          cbzPath: options.cbzPath == null
+              ? null
+              : '${(cbzStaging ?? staging).path}/output.cbz');
       await _submitPackWorker(
           packPool, workerOptions, cancelToken?.whenCancel.then((_) {}));
       checkCancelled();
       // 发布前不触碰原文件；同步发布不留取消操作插入的窗口。
-      _publishPack(workerOptions, options, staging);
+      publishStagedFiles([
+        (workerOptions.outPath, options.outPath),
+        if (options.cbzPath != null) (workerOptions.cbzPath!, options.cbzPath!),
+      ]);
       onProgress?.call(options.imagePaths.length, options.imagePaths.length);
       return File(options.outPath);
     } finally {
@@ -481,42 +434,10 @@ class PdfBuilder {
       await resourceSub.cancel();
       progressPort.close();
       resourcePort.close();
-      if (staging != null && await staging.exists()) {
-        await staging.delete(recursive: true);
+      for (final dir in [cbzStaging, staging].nonNulls) {
+        if (await dir.exists()) await dir.delete(recursive: true);
       }
     }
-  }
-}
-
-void _publishPack(
-    PdfBuildOptions staged, PdfBuildOptions target, Directory temp) {
-  final files = [
-    (staged.outPath, target.outPath),
-    if (staged.cbzPath != null && target.cbzPath != null)
-      (staged.cbzPath!, target.cbzPath!)
-  ];
-  final backups = <(String, String)>[];
-  final published = <String>[];
-  try {
-    for (var i = 0; i < files.length; i++) {
-      final (source, destination) = files[i];
-      File(destination).parent.createSync(recursive: true);
-      if (File(destination).existsSync()) {
-        final backup = '${temp.path}/backup-$i';
-        File(destination).renameSync(backup);
-        backups.add((backup, destination));
-      }
-      File(source).renameSync(destination);
-      published.add(destination);
-    }
-  } catch (_) {
-    for (final path in published) {
-      File(path).deleteSync();
-    }
-    for (final (backup, destination) in backups.reversed) {
-      File(backup).renameSync(destination);
-    }
-    rethrow;
   }
 }
 
@@ -598,8 +519,8 @@ class PdfBuildOptions {
 
 /// 封装 worker 主体(顶层函数,供 isolate 执行)。
 Future<File> _packWorker(PdfBuildOptions o) async {
-  final pool = IsolatePool(
-      size: Platform.isAndroid ? 2 : 4, lifecyclePort: o.resourcePort);
+  final pool =
+      IsolatePool(size: _transcodeConcurrency, lifecyclePort: o.resourcePort);
   try {
     return await _packWorkerBody(o, pool);
   } finally {
@@ -609,20 +530,9 @@ Future<File> _packWorker(PdfBuildOptions o) async {
 
 Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
   final mobileOptimized = Platform.isAndroid;
-  final originalSizes = o.normalizeImageSize && o.imagePaths.isNotEmpty
-      ? await _scanImageSizes(o.imagePaths)
-      : null;
-  final sizePlan =
-      originalSizes == null ? null : gallerySizePlan(originalSizes);
-  final doc = pw.Document(
-    title: o.meta?.title,
-    author: o.meta?.uploader,
-    subject:
-        o.meta == null || o.meta!.tags.isEmpty ? null : o.meta!.tags.join(', '),
-    creator: 'eh2pdf',
-    compress: false,
-  );
-
+  final originalSizes = await _scanImageSizes(
+      o.imagePaths, o.normalizeImageSize, o.maxTotalInputBytes);
+  pw.Page? cover;
   // 封面(worker 内重建;字体解析失败则无封面,与 build 语义一致)
   if (o.coverEnabled && o.meta != null) {
     final resolver = FontResolver(
@@ -634,12 +544,9 @@ Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
     if (font != null) {
       final coverPageFormat = o.imagePaths.isEmpty
           ? PdfPageFormat.a4
-          : sizePlan == null
+          : originalSizes == null
               ? imagePageFormat(await File(o.imagePaths.first).readAsBytes())
-              : imagePageFormatForDimensions(
-                  sizePlan.base.width,
-                  sizePlan.base.height,
-                );
+              : _coverFormat(originalSizes.map((header) => header.size));
       final tagDb = (o.tagNamespaces.isEmpty && o.tagTags.isEmpty)
           ? null
           : TagDb(
@@ -647,115 +554,114 @@ Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
               tags: o.tagTags,
               version: '',
             );
-      doc.addPage(CoverBuilder.buildPage(
+      cover = CoverBuilder.buildPage(
         meta: o.meta!,
         font: font,
         emojiFont: await resolver.resolveEmoji(),
         tagDb: tagDb,
         pageFormat: coverPageFormat,
-      ));
+      );
     }
   }
 
-  // CBZ 与 PDF 并行(CBZ 在临时 isolate 中执行;File 不可跨 isolate,
-  // 闭包返回路径字符串)
-  // Android 闪存与内存带宽有限，PDF 和 CBZ 同时读取整库反而会显著变慢；
-  // 桌面端仍保持并行打包。
-  final cbzF = o.cbzPath == null || mobileOptimized
+  Future<File> pdf() =>
+      _writePdf(o.imagePaths, o.outPath, originalSizes, transcoders, o.quality,
+          meta: o.meta,
+          coverPage: cover,
+          window: _transcodeConcurrency, onProgress: (done, total) {
+        if (done < total) o.progressPort?.send([done, total]);
+      });
+  if (o.cbzPath == null) return pdf();
+  Future<String> cbz() => _runCbz(transcoders, o.imagePaths, o.cbzPath!, o.meta,
+      o.tagNamespaces, o.tagTags);
+  if (mobileOptimized) {
+    final out = await pdf();
+    await cbz();
+    return out;
+  }
+  // 立即订阅两个结果，错误返回前等待同批文件操作全部收尾。
+  await Future.wait<Object>([pdf(), cbz()]);
+  return File(o.outPath);
+}
+
+PdfPageFormat _coverFormat(Iterable<ImagePixelSize> sizes) {
+  final base = _applyRasterSafety(gallerySizePlan(sizes).base);
+  return imagePageFormatForDimensions(base.width, base.height);
+}
+
+Future<File> _writePdf(List<String> paths, String outPath,
+    List<_ImageHeader>? headers, IsolatePool pool, int quality,
+    {required int window,
+    pw.Page? coverPage,
+    GalleryMeta? meta,
+    bool compress = false,
+    void Function(int, int)? onProgress}) async {
+  final plan = headers == null
       ? null
-      : _runCbz(transcoders, o.imagePaths, o.cbzPath!, o.meta, o.tagNamespaces,
-          o.tagTags);
+      : gallerySizePlan(headers.map((header) => header.size));
+  final doc = pw.Document(
+      title: meta?.title,
+      author: meta?.uploader,
+      subject: meta == null || meta.tags.isEmpty ? null : meta.tags.join(', '),
+      creator: 'eh2pdf',
+      compress: compress);
+  if (coverPage != null) doc.addPage(coverPage);
 
-  // 复用转码 isolate，避免逐页启动；移动端限制为 2 页，桌面端 4 页在途。
-  final window = mobileOptimized ? 2 : 4;
-  final inflight = <Future<_PreparedPdfPage>>[];
-  var next = 0;
-  var totalInputBytes = 0;
-  void fill() {
-    while (next < o.imagePaths.length && inflight.length < window) {
-      final index = next++;
-      final path = o.imagePaths[index];
-      inflight.add(() async {
-        final f = await File(path).length();
-        totalInputBytes += f;
-        if (totalInputBytes > o.maxTotalInputBytes) {
-          throw StateError(
-              '图片总大小 ${(totalInputBytes / (1 << 30)).toStringAsFixed(1)}GB '
-              '超出 PDF 组装内存护栏 ${(o.maxTotalInputBytes / (1 << 30)).toStringAsFixed(1)}GB,'
-              '请分成多个画廊或降低图片尺寸');
-        }
-        final raw = await File(path).readAsBytes();
-        final dimensions = originalSizes == null ? imageDimensions(raw) : null;
-        final original = originalSizes?[index] ??
-            (width: dimensions!.$1, height: dimensions.$2);
-        final target = sizePlan == null
-            ? original
-            : _applyRasterSafety(
-                normalizedGalleryImageSize(original, sizePlan),
-              );
-        final pageFormat =
-            imagePageFormatForDimensions(target.width, target.height);
-        if (isJpeg(raw) &&
-            target == original &&
-            !shouldNormalizePdfImage(
-              byteLength: raw.length,
-              width: original.width,
-              height: original.height,
-            )) {
-          return (bytes: raw, pageFormat: pageFormat);
-        }
-        final bytes = await _runTranscode(
-          transcoders,
-          raw,
-          o.quality,
-          target.width,
-          target.height,
-        );
-        return (bytes: bytes, pageFormat: pageFormat);
-      }());
-    }
-  }
-
-  fill();
-  var completed = 0;
-  try {
-    while (inflight.isNotEmpty) {
-      final prepared = await inflight.removeAt(0);
-      fill(); // 边消费边补位,保持窗口常满
-      _addImagePage(doc, prepared);
-      completed++;
-      if (completed < o.imagePaths.length) {
-        o.progressPort?.send([completed, o.imagePaths.length]);
+  Future<_PreparedPdfPage> prepare(int index) async {
+    final path = paths[index];
+    final header = headers == null ? await _readHeader(path) : headers[index];
+    final original = header.size;
+    final target = _applyRasterSafety(
+        plan == null ? original : normalizedGalleryImageSize(original, plan));
+    final pageSize = plan == null ? original : target;
+    final format =
+        imagePageFormatForDimensions(pageSize.width, pageSize.height);
+    if (header.jpeg && original == target) {
+      final raw = await File(path).readAsBytes();
+      if (!shouldNormalizePdfImage(
+          byteLength: raw.length,
+          width: original.width,
+          height: original.height)) {
+        return (bytes: raw, pageFormat: format);
       }
     }
-  } catch (_) {
-    // 消化其余在途 Future 与 CBZ 的错误,避免「未处理异步错误」掩盖真实异常
-    for (final f in inflight) {
-      unawaited(f.then((_) {}, onError: (_) {}));
-    }
-    if (cbzF != null) unawaited(cbzF.then((_) {}, onError: (_) {}));
-    rethrow;
+    return (
+      bytes: await _submitTranscode(pool, path, quality, target),
+      pageFormat: format
+    );
   }
 
-  final out = File(o.outPath);
+  final out = File(outPath);
   await out.parent.create(recursive: true);
-  await out.writeAsBytes(await doc.save(), flush: true);
-  if (mobileOptimized && o.cbzPath != null) {
-    final tagDb = (o.tagNamespaces.isEmpty && o.tagTags.isEmpty)
-        ? null
-        : TagDb(
-            namespaces: o.tagNamespaces,
-            tags: o.tagTags,
-            version: '',
-          );
-    await CbzExporter.export(
-      imagePaths: o.imagePaths,
-      outPath: o.cbzPath!,
-      meta: o.meta,
-      tagDb: tagDb,
-    );
-  } else if (cbzF != null) {
-    await cbzF;
+  final staging = await out.parent.createTemp('.eh2pdf-pdf-');
+  final pending = Queue<Future<_PreparedPdfPage>>();
+  try {
+    final temp = File('${staging.path}/output.pdf');
+    final file = await temp.open(mode: FileMode.write);
+    try {
+      final writer = GalleryPdfWriter(doc, file);
+      var next = 0;
+      for (var done = 0; done < paths.length; done++) {
+        while (next < paths.length && pending.length < window) {
+          final page = prepare(next++);
+          page.ignore(); // 后页可先失败；按页序 await 时仍会收到原始错误。
+          pending.add(page);
+        }
+        final page = await pending.removeFirst();
+        writer.addImage(page.bytes, page.pageFormat);
+        onProgress?.call(done + 1, paths.length);
+      }
+      writer.finish(coverPage);
+      await file.flush();
+    } finally {
+      await file.close();
+    }
+    return await temp.rename(out.path);
+  } finally {
+    await Future.wait([
+      for (final page in pending)
+        page.then<void>((_) {}, onError: (Object _) {})
+    ]);
+    await staging.delete(recursive: true);
   }
-  return out;
 }

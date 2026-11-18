@@ -28,6 +28,35 @@ List<(double, double)> _mediaBoxes(String pdfPath) {
 }
 
 void main() {
+  test('流式 PDF 的交叉引用逐项指向对象，原始版面与嵌入像素可独立限幅', () async {
+    final dir = await Directory.systemTemp.createTemp('pdf_xref_');
+    addTearDown(() => dir.delete(recursive: true));
+    final jpg = File('${dir.path}/large.jpg')
+      ..writeAsBytesSync(_jpeg(11000, 22, 121));
+    for (final compress in [false, true]) {
+      final out = await PdfBuilder.build(
+          imagePaths: [jpg.path],
+          outPath: '${dir.path}/book.pdf',
+          compress: compress,
+          normalizeImageSize: false);
+      final pdf = latin1.decode(await out.readAsBytes());
+      expect(_mediaBoxes(out.path), [(8250.0, 16.5)]);
+      expect(pdf, matches(RegExp(r'/Width\s*10000\b')));
+      final offset = int.parse(
+          RegExp(r'startxref\s+(\d+)\s+%%EOF').firstMatch(pdf)!.group(1)!);
+      final lines = pdf.substring(offset).split('\n');
+      expect(lines.first, 'xref');
+      final count = int.parse(lines[1].split(' ')[1]);
+      for (var id = 1; id < count; id++) {
+        final row = lines[2 + id];
+        if (row.contains(' n ')) {
+          expect(pdf.startsWith('$id 0 obj', int.parse(row.substring(0, 10))),
+              isTrue);
+        }
+      }
+    }
+  });
+
   test('imageDimensions:JPEG 头解析(横/竖)', () {
     expect(imageDimensions(_jpeg(200, 100, 10)), (200, 100));
     expect(imageDimensions(_jpeg(100, 200, 10)), (100, 200));

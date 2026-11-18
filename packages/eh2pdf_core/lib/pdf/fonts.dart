@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
+import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../client/eh.dart';
@@ -76,8 +77,7 @@ class FontResolver {
         );
         final bytes = Uint8List.fromList(response.data!);
         final font = CoverEmojiFont(ByteData.sublistView(bytes));
-        await Directory(p.dirname(target)).create(recursive: true);
-        await File(target).writeAsBytes(bytes, flush: true);
+        await _cacheFont(target, bytes);
         return font;
       } finally {
         dio.close(force: true);
@@ -113,15 +113,16 @@ class FontResolver {
       if (font != null) return font;
       try {
         final dio = EhClient.buildDio(proxy: proxy, userAgent: userAgent);
-        final resp = await dio.get(
-          downloadUrl,
-          options: Options(responseType: ResponseType.bytes),
-        );
-        final bytes = resp.data as Uint8List;
-        await Directory(p.dirname(target)).create(recursive: true);
-        await File(target).writeAsBytes(bytes, flush: true);
-        font = await _tryLoad(target);
-        if (font != null) return font;
+        try {
+          final resp = await dio.get<Uint8List>(downloadUrl,
+              options: Options(responseType: ResponseType.bytes));
+          final bytes = resp.data!;
+          font = _parseFont(bytes);
+          await _cacheFont(target, bytes);
+          return font;
+        } finally {
+          dio.close(force: true);
+        }
       } catch (_) {
         // 联网失败:留给调用方降级
       }
@@ -129,12 +130,38 @@ class FontResolver {
     return null;
   }
 
+  Future<void> _cacheFont(String path, Uint8List bytes) async {
+    final parent = File(path).parent;
+    await parent.create(recursive: true);
+    final staging = await parent.createTemp('.eh2pdf-font-');
+    try {
+      final file = File(p.join(staging.path, 'font'));
+      await file.writeAsBytes(bytes, flush: true);
+      await file.rename(path);
+    } finally {
+      await staging.delete(recursive: true);
+    }
+  }
+
+  pw.Font _parseFont(Uint8List bytes) {
+    // Font.ttf 延迟解析；提前筛掉不支持的 TTC、CFF 和损坏的候选文件，
+    // 避免正文全部处理完才在绘制封面时失败。
+    final data = ByteData.sublistView(bytes);
+    final parser = TtfParser(data);
+    if (!parser.tableOffsets.containsKey('glyf') ||
+        !parser.tableOffsets.containsKey('loca') ||
+        parser.unitsPerEm <= 0) {
+      throw const FormatException('需要 TrueType 轮廓字体');
+    }
+    return pw.Font.ttf(data);
+  }
+
   Future<pw.Font?> _tryLoad(String path) async {
     try {
       final file = File(path);
       if (!file.existsSync()) return null;
       final bytes = await file.readAsBytes();
-      return pw.Font.ttf(ByteData.sublistView(bytes));
+      return _parseFont(bytes);
     } catch (_) {
       return null;
     }

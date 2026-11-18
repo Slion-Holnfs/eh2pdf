@@ -55,14 +55,25 @@ void _workerMain(List<Object?> args) {
       result = _WorkerError(e, st);
       failed = true;
     }
-    reply.send(
-        (id: job.id, worker: wid, result: result, failed: failed) as Object);
+    try {
+      reply.send((id: job.id, worker: wid, result: result, failed: failed));
+    } on ArgumentError catch (_, st) {
+      // 结果或异常本身可能含有 ReceivePort 等不可发送对象。
+      reply.send((
+        id: job.id,
+        worker: wid,
+        failed: true,
+        result: _WorkerError(StateError('isolate 任务结果无法跨线程传递'), st)
+      ));
+    }
   });
 }
 
 class IsolatePool {
   IsolatePool({int? size, this.lifecyclePort})
-      : size = size ?? math.max(1, Platform.numberOfProcessors - 1);
+      : size = size ?? math.max(1, Platform.numberOfProcessors - 1) {
+    if (this.size < 1) throw ArgumentError.value(this.size, 'size');
+  }
 
   /// 可选的子 worker 生命周期通知，供封装取消时统一回收。
   final SendPort? lifecyclePort;
@@ -192,7 +203,8 @@ class IsolatePool {
       }
     }
     // 排队仍有积压且未达并行度上限 → 继续懒启动 worker
-    while (_queue.isNotEmpty && _workers < size && _spawnFailures < 3) {
+    final demand = math.min(size, _busy.length + _queue.length);
+    while (_workers < demand && _spawnFailures < 3) {
       _spawnWorker();
     }
     // 启动全部失败(环境异常):避免无限重试,直接放错给排队任务
@@ -206,7 +218,6 @@ class IsolatePool {
 
   void _spawnWorker() {
     _workers++;
-    _spawnFailures++;
     final wid = _nextWorkerId++;
     Isolate.spawn<List<Object?>>(_workerMain,
             [_readyPort.sendPort, _replyPort.sendPort, wid, Isolate.current],
@@ -228,6 +239,7 @@ class IsolatePool {
       if (_ports.containsKey(wid)) _idle.add(wid);
       _pump();
     }).catchError((Object e) {
+      _spawnFailures++;
       _workers--;
       _pump(); // 触发「连续失败」兜底或重试
     });

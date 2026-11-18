@@ -11,6 +11,33 @@ void _burn(int ms) {
 }
 
 void main() {
+  test('空闲池只为排队任务启动 worker，拒绝无效容量', () async {
+    expect(() => IsolatePool(size: 0), throwsArgumentError);
+    final events = ReceivePort();
+    addTearDown(events.close);
+    var spawned = 0;
+    events.listen((event) {
+      if (event is List && event.first == 'spawn') spawned++;
+    });
+    final pool = IsolatePool(size: 16, lifecyclePort: events.sendPort);
+    addTearDown(pool.dispose);
+    expect(await pool.run(() async => 42), 42);
+    await pumpEventQueue();
+    expect(spawned, 1);
+  });
+
+  test('不可发送的结果会返回错误并释放执行槽', () async {
+    final pool = IsolatePool(size: 1);
+    addTearDown(pool.dispose);
+    await expectLater(
+        pool.run(() async {
+          final port = ReceivePort()..close();
+          return port;
+        }).timeout(const Duration(seconds: 3)),
+        throwsStateError);
+    expect(await pool.run(() async => 7), 7);
+  });
+
   test('取消 CPU 忙碌的单个 worker，不影响其他任务，并补充池容量', () async {
     final pool = IsolatePool(size: 2);
     addTearDown(pool.dispose);

@@ -9,6 +9,7 @@ import 'package:archive/archive.dart' as ar;
 import 'package:path/path.dart' as p;
 
 import '../magic.dart';
+import '../staged_files.dart';
 
 /// 校验 ZIP 头与中央目录结构，不在下载线程中提前解压整包。
 /// 条目 CRC 在紧接其后的解包流程中逐项校验，避免归档路径重复解压。
@@ -90,85 +91,81 @@ Future<List<String>> _unpackArchive(
 ) async {
   final archive = ar.ZipDecoder().decodeBytes(zipBytes);
   final entries = <({int index, int? page, ar.ArchiveFile file})>[];
-  var total = 0;
-  for (final f in archive.files) {
-    if (!f.isFile) continue;
-    total += f.size;
-    if (total > maxTotalBytes) {
+  var declaredTotal = 0;
+  for (final file in archive.files.where((f) => f.isFile)) {
+    declaredTotal += file.size;
+    if (declaredTotal > maxTotalBytes) {
       throw StateError('归档解压后超出安全上限(${maxTotalBytes >> 30}GB)');
     }
-    final content = f.content;
-    if (f.crc32 != null && ar.getCrc32(content) != f.crc32) {
-      throw StateError('归档校验失败：${f.name} CRC-32 不一致');
-    }
-    // ComicInfo.xml、目录文件等不是页面，不能计入页数或落盘成伪图片。
-    final name = f.name.toLowerCase();
-    if (!(name.endsWith('.jpg') ||
-        name.endsWith('.jpeg') ||
-        name.endsWith('.png') ||
-        name.endsWith('.gif') ||
-        name.endsWith('.webp') ||
-        name.endsWith('.avif') ||
-        name.endsWith('.bmp') ||
-        name.endsWith('.tif') ||
-        name.endsWith('.tiff'))) {
-      continue;
-    }
-    if (!isImageMagic(content)) continue;
     entries.add((
       index: entries.length,
-      page: parsePageNumber(
-        f.name,
-        galleryId: gid,
-        expectCount: expectCount,
-      ),
-      file: f,
+      page:
+          parsePageNumber(file.name, galleryId: gid, expectCount: expectCount),
+      file: file
     ));
   }
-  if (entries.isEmpty) throw StateError('归档内没有文件');
-  if (expectCount != null && entries.length != expectCount) {
-    stderr.writeln('[警告] 归档内文件数(${entries.length})与图廊页数($expectCount)不一致');
-  }
-
   entries.sort((a, b) {
     final an = a.page, bn = b.page;
     if (an != null && bn != null) {
       final byPage = an.compareTo(bn);
       return byPage != 0 ? byPage : a.index.compareTo(b.index);
     }
-    if (an == null && bn == null) return a.file.name.compareTo(b.file.name);
+    if (an == null && bn == null) {
+      final byName = a.file.name.compareTo(b.file.name);
+      return byName != 0 ? byName : a.index.compareTo(b.index);
+    }
     return an == null ? 1 : -1;
   });
 
   final dir = Directory(p.join(cacheRoot, '$gid'));
   await dir.create(recursive: true);
-  final out = <String>[];
-  final writes = <({String path, List<int> bytes})>[];
+  final staging = await dir.createTemp('.eh2pdf-unpack-');
+  final files = <(String, String)>[];
   var actualTotal = 0;
-  for (var n = 1; n <= entries.length; n++) {
-    final bytes = entries[n - 1].file.content;
-    // 中央目录声明的尺寸不可信(zip 炸弹可虚报),按实际解压字节二次校验
-    actualTotal += bytes.length;
-    if (actualTotal > maxTotalBytes) {
-      throw StateError('归档实际解压内容超出安全上限(${maxTotalBytes >> 30}GB)');
+  const imageExtensions = {
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.gif',
+    '.webp',
+    '.avif',
+    '.bmp',
+    '.tif',
+    '.tiff'
+  };
+  try {
+    // 每批最多四张解压页；验证完成前不替换缓存中的任何一页。
+    for (var i = 0; i < entries.length; i += 4) {
+      await Future.wait(entries.skip(i).take(4).map((entry) async {
+        final file = entry.file;
+        try {
+          final bytes = file.content;
+          actualTotal += bytes.length;
+          if (actualTotal > maxTotalBytes) {
+            throw StateError('归档实际解压内容超出安全上限(${maxTotalBytes >> 30}GB)');
+          }
+          if (file.crc32 != null && ar.getCrc32(bytes) != file.crc32) {
+            throw StateError('归档校验失败：${file.name} CRC-32 不一致');
+          }
+          if (!imageExtensions.contains(p.extension(file.name).toLowerCase()) ||
+              !isImageMagic(bytes)) return;
+          final name =
+              '${(files.length + 1).toString().padLeft(3, '0')}.${detectImageExt(bytes)}';
+          final staged = p.join(staging.path, name);
+          files.add((staged, p.join(dir.path, name)));
+          await File(staged).writeAsBytes(bytes);
+        } finally {
+          file.clear();
+        }
+      }));
     }
-    final ext = detectImageExt(bytes);
-    final dest = p.join(dir.path, '${n.toString().padLeft(3, '0')}.$ext');
-    out.add(dest);
-    writes.add((path: dest, bytes: bytes));
+    if (files.isEmpty) throw StateError('归档内没有图片');
+    if (expectCount != null && files.length != expectCount) {
+      stderr.writeln('[警告] 归档内文件数(${files.length})与图廊页数($expectCount)不一致');
+    }
+    publishStagedFiles(files);
+    return [for (final pair in files) pair.$2];
+  } finally {
+    await staging.delete(recursive: true);
   }
-  // 移动端外部存储逐页 flush 会触发数十/数百次昂贵 fsync。普通文件
-  // close 已足够保证后续 PDF 读取可见；用少量并行 worker 提升吞吐，
-  // 又避免一次性打开全部页面造成句柄/内存峰值。
-  var next = 0;
-  final workerCount = writes.length.clamp(1, 4);
-  await Future.wait(List.generate(workerCount, (_) async {
-    while (true) {
-      final index = next++;
-      if (index >= writes.length) return;
-      final write = writes[index];
-      await File(write.path).writeAsBytes(write.bytes, flush: false);
-    }
-  }));
-  return out;
 }

@@ -12,7 +12,8 @@ dependencies:
   html: ^0.15.4
   image: ^4.2.0
   path: ^1.9.0
-  pdf: ^3.11.0
+  # GalleryPdfWriter uses the object encoder supplied by this version.
+  pdf: 3.13.0
 dev_dependencies:
   lints: ^6.0.0
   test: ^1.25.0

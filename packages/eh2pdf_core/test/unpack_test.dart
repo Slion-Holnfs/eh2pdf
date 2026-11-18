@@ -67,6 +67,20 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('发布后页失败会回滚先前替换的缓存并清理暂存文件', () async {
+    final dir = await Directory.systemTemp.createTemp('unpack_rollback_');
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = Directory(p.join(dir.path, '42'))..createSync();
+    final old = File(p.join(cache.path, '001.jpg'))..writeAsStringSync('old');
+    Directory(p.join(cache.path, '002.webp')).createSync();
+    await expectLater(
+        Unpacker().unpackToCache(
+            _zip({'1.jpg': _jpg, '2.webp': _webp}), 42, dir.path),
+        throwsA(isA<FileSystemException>()));
+    expect(await old.readAsString(), 'old');
+    expect(cache.listSync().map((f) => p.basename(f.path)),
+        unorderedEquals(['001.jpg', '002.webp']));
+  });
   test('zip 炸弹防护(超上限抛错)', () async {
     final zip = _zip({'01_a.jpg': Uint8List.fromList(List.filled(64, 1))});
     final dir = await Directory.systemTemp.createTemp('unpack_test');

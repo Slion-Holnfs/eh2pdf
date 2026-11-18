@@ -7,7 +7,6 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:path/path.dart' as p;
-import 'package:pdf/widgets.dart' as pw;
 
 Future<void> main(List<String> args) async {
   final runner = Eh2pdfRunner(
@@ -157,6 +156,7 @@ class ConvertCommand extends Command<void> {
       limiter: limiter,
       pool: pool,
       networkTimeout: timeout,
+      archiveConcurrency: config.settings.archiveConcurrency,
     );
 
     _log('解析图廊 ${parsed.gid}(${parsed.site.host})...');
@@ -184,7 +184,6 @@ class ConvertCommand extends Command<void> {
     _log('下载完成: ${result.imagePaths.length} 张(通道: ${result.provenance})');
 
     // 封面(可选):CJK 字体解析链 + 汉化标签库
-    pw.Page? coverPage;
     final wantCover =
         !(argResults!['no-cover'] as bool) && config.settings.pdfCover;
     // 标签汉化库:封面标签与 CBZ ComicInfo 统一使用;均不需要时跳过联网
@@ -199,56 +198,37 @@ class ConvertCommand extends Command<void> {
         tagDb = null;
       }
     }
-    if (wantCover) {
-      final resolver = FontResolver(
-        dataDir: Config.dataDirPath,
-        proxy: config.settings.globalProxy,
-        userAgent: config.settings.userAgent,
-      );
-      final font = await resolver.resolve(configured: config.settings.cjkFont);
-      if (font == null) {
-        _log('(未找到 CJK 字体,跳过封面)');
-      } else {
-        coverPage = CoverBuilder.buildPage(
-          meta: meta,
-          font: font,
-          emojiFont: await resolver.resolveEmoji(),
-          tagDb: tagDb,
-          pageFormat: imagePageFormat(
-            await File(result.imagePaths.first).readAsBytes(),
-          ),
-        );
-        if (tagDb == null) _log('(标签汉化库不可用,封面标签显示原文)');
-      }
-    }
-
     final quality =
         int.tryParse(argResults!['quality'] as String)?.clamp(1, 100) ?? 95;
     final outDir = argResults!['out'] as String? ?? config.downloadDir;
     final outBase = galleryOutputBaseName(meta);
     final outFile = p.join(outDir, '$outBase.pdf');
-    final pdfPool = IsolatePool();
-    _log('组装 PDF(转码 isolate 池: ${pdfPool.size} 线程,流水线并行)...');
-    await PdfBuilder.build(
-      imagePaths: result.imagePaths,
-      outPath: outFile,
-      coverPage: coverPage,
-      meta: meta,
-      quality: quality,
-      pool: pdfPool,
-    );
-    _log('完成: $outFile');
-
-    String? cbzFile;
-    if (argResults!['cbz'] as bool) {
-      cbzFile = p.join(outDir, '$outBase.cbz');
-      await CbzExporter.export(
-          imagePaths: result.imagePaths,
-          outPath: cbzFile,
-          meta: meta,
-          tagDb: tagDb);
-      _log('CBZ: $cbzFile');
+    final cbzFile =
+        argResults!['cbz'] as bool ? p.join(outDir, '$outBase.cbz') : null;
+    final pdfPool = IsolatePool(size: 1);
+    _log('组装 PDF...');
+    try {
+      await PdfBuilder.buildInWorker(
+          packPool: pdfPool,
+          options: PdfBuildOptions(
+              imagePaths: result.imagePaths,
+              outPath: outFile,
+              cbzPath: cbzFile,
+              meta: meta,
+              quality: quality,
+              coverEnabled: wantCover,
+              normalizeImageSize: config.settings.normalizeImageSize,
+              cjkFont: config.settings.cjkFont,
+              fontDataDir: Config.dataDirPath,
+              proxy: config.settings.globalProxy,
+              userAgent: config.settings.userAgent,
+              tagNamespaces: tagDb?.namespaces ?? const {},
+              tagTags: tagDb?.tags ?? const {}));
+    } finally {
+      pdfPool.dispose();
     }
+    _log('完成: $outFile');
+    if (cbzFile != null) _log('CBZ: $cbzFile');
 
     if (argResults!['json'] as bool) {
       stdout.writeln(jsonEncode({

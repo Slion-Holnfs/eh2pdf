@@ -59,6 +59,34 @@ void main() {
             imagePaths: [input.path], outPath: '${dir.path}/next.pdf'));
     expect(await File('${dir.path}/next.pdf').exists(), isTrue);
   });
+  test('后页先解码失败时，两种入口均回滚并只向调用者报告错误', () async {
+    final dir = await Directory.systemTemp.createTemp('pdf_bad_page_');
+    addTearDown(() => dir.delete(recursive: true));
+    final first = File('${dir.path}/first.png')
+      ..writeAsBytesSync(img.encodePng(img.Image(width: 480, height: 640)));
+    final bad = File('${dir.path}/bad')..writeAsStringSync('bad');
+    final paths = [first.path, bad.path, bad.path];
+    final out = File('${dir.path}/out.pdf')..writeAsStringSync('old');
+    final pack = IsolatePool(size: 1);
+    addTearDown(pack.dispose);
+    await expectLater(
+        PdfBuilder.build(
+            imagePaths: paths, outPath: out.path, normalizeImageSize: false),
+        throwsA(anything));
+    await expectLater(
+        PdfBuilder.buildInWorker(
+            packPool: pack,
+            options: PdfBuildOptions(
+                imagePaths: paths,
+                outPath: out.path,
+                cbzPath: '${dir.path}/out.cbz',
+                normalizeImageSize: false)),
+        throwsA(anything));
+    expect(await out.readAsString(), 'old');
+    expect(File('${dir.path}/out.cbz').existsSync(), isFalse);
+    expect(dir.listSync().whereType<Directory>(), isEmpty);
+  });
+
   test('Android PDF 封装强制单任务，桌面保留配置并发', () {
     expect(effectivePdfPackConcurrency(8, android: true), 1);
     expect(effectivePdfPackConcurrency(8, android: false), 8);

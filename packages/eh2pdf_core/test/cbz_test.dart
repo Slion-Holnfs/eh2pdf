@@ -21,6 +21,31 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('同名页保留全部原始内容和顺序，失败时保留已有 CBZ', () async {
+    final dir = await Directory.systemTemp.createTemp('cbz_repeat_');
+    addTearDown(() => dir.delete(recursive: true));
+    final first = File('${dir.path}/a/001.jpg')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([1, 2]);
+    final second = File('${dir.path}/b/001.jpg')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([3, 4]);
+    final out = await CbzExporter.export(
+        imagePaths: [second.path, first.path], outPath: '${dir.path}/book.cbz');
+    final bytes = await out.readAsBytes();
+    final archive = ar.ZipDecoder().decodeBytes(bytes);
+    expect(archive.files.map((f) => f.content), [
+      [3, 4],
+      [1, 2]
+    ]);
+    expect(archive.files.map((f) => f.name).toSet(), hasLength(2));
+    await expectLater(
+        CbzExporter.export(
+            imagePaths: [first.path, '${dir.path}/missing'], outPath: out.path),
+        throwsA(isA<FileSystemException>()));
+    expect(await out.readAsBytes(), bytes);
+  });
+
   test('ComicInfo.xml:标题转义 + 页数 + 链接 + 标签', () async {
     final dir = await Directory.systemTemp.createTemp('cbz_info_test');
     final f1 = File('${dir.path}/001.jpg')
@@ -96,6 +121,9 @@ void main() {
     expect(xml, contains('<Tags>语言:汉语, 作者:someartist, 女性:晒痕, 未知:未知名</Tags>'));
     // 无汉化库时不改变原文行为
     final raw = buildComicInfoXml(meta: meta, pageCount: 1);
-    expect(raw, contains('<Tags>language:chinese, artist:someartist, female:tanlines, unknown:tag</Tags>'));
+    expect(
+        raw,
+        contains(
+            '<Tags>language:chinese, artist:someartist, female:tanlines, unknown:tag</Tags>'));
   });
 }

@@ -143,27 +143,38 @@ class CbzExporter {
     GalleryMeta? meta,
     TagDb? tagDb,
   }) async {
-    final archive = ar.Archive();
-
-    if (meta != null) {
-      final xml = utf8.encode(buildComicInfoXml(
-          meta: meta, pageCount: imagePaths.length, tagDb: tagDb));
-      final f = ar.ArchiveFile('ComicInfo.xml', xml.length, xml);
-      f.compression = ar.CompressionType.none;
-      archive.addFile(f);
-    }
-
-    for (final path in imagePaths) {
-      final bytes = await File(path).readAsBytes();
-      final f = ar.ArchiveFile(p.basename(path), bytes.length, bytes);
-      f.compression = ar.CompressionType.none; // 图片已压缩,store 即可
-      archive.addFile(f);
-    }
-
-    final data = ar.ZipEncoder().encode(archive);
     final out = File(outPath);
     await out.parent.create(recursive: true);
-    await out.writeAsBytes(data, flush: true);
-    return out;
+    final staging = await out.parent.createTemp('.eh2pdf-cbz-');
+    try {
+      final temp = File(p.join(staging.path, 'output.cbz'));
+      final output = ar.OutputFileStream(temp.path);
+      try {
+        final encoder = ar.ZipEncoder()..startEncode(output);
+        if (meta != null) {
+          final xml = utf8.encode(buildComicInfoXml(
+              meta: meta, pageCount: imagePaths.length, tagDb: tagDb));
+          encoder
+              .add(ar.ArchiveFile.noCompress('ComicInfo.xml', xml.length, xml));
+        }
+        final names = imagePaths.map(p.basename).toList();
+        final unique = {if (meta != null) 'comicinfo.xml'};
+        final needsNumbers =
+            names.any((name) => !unique.add(name.toLowerCase()));
+        for (var i = 0; i < imagePaths.length; i++) {
+          final name = needsNumbers
+              ? '${(i + 1).toString().padLeft(imagePaths.length.toString().length, '0')}${p.extension(names[i])}'
+              : names[i];
+          final bytes = await File(imagePaths[i]).readAsBytes();
+          encoder.add(ar.ArchiveFile.noCompress(name, bytes.length, bytes));
+        }
+        encoder.endEncode();
+      } finally {
+        await output.close();
+      }
+      return await temp.rename(out.path);
+    } finally {
+      await staging.delete(recursive: true);
+    }
   }
 }

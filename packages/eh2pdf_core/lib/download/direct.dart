@@ -6,6 +6,9 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:dio/dio.dart';
 import 'package:html/parser.dart' as html_parser;
@@ -106,6 +109,12 @@ class DirectDownloader {
       page++;
       if (page > 2000) break; // 防御性上限
     }
+    final expected = meta.filecount;
+    if (expected != null &&
+        expected > 0 &&
+        (seen.length != expected || seen.any((n) => n < 1 || n > expected))) {
+      throw StateError('图页枚举不完整：应有 $expected 页，实际找到 ${seen.length} 页');
+    }
     return all;
   }
 
@@ -148,17 +157,17 @@ class DirectDownloader {
 
     final queue = Queue<int>.from(List.generate(pages.length, (i) => i));
     final pageUrls = {for (final (path, n) in pages) n: path};
-    var done = manifest.pages.entries
+    final counted = manifest.pages.entries
         .where((entry) =>
             pageUrls[entry.key] == entry.value.url &&
             isManifestEntryCompatible(entry.value, size))
-        .length
-        .clamp(0, pages.length);
+        .map((entry) => entry.key)
+        .toSet();
     final total = pages.length;
     var fatal = false;
     var received = 0;
     // 立即汇报断点进度(UI 进度条在恢复时从既有进度继续)
-    onProgress?.call(done, total);
+    onProgress?.call(counted.length, total);
 
     // 单页处理结果:复用缓存(已计入起始进度)还是新完成。
     Future<void> worker() async {
@@ -186,12 +195,10 @@ class DirectDownloader {
           fatal = true;
           rethrow;
         }
-        if (outcome == PageOutcome.completed) {
-          done++;
-          if (done > total) done = total; // 陈旧清单条目被重新下载的护栏
-          onProgress?.call(done, total);
+        if (counted.add(n)) {
+          onProgress?.call(counted.length, total);
         }
-        if (queue.isNotEmpty && !fatal) {
+        if (outcome == PageOutcome.completed && queue.isNotEmpty && !fatal) {
           final minMs = (pageDelayMinMs ?? pageDelayMs ~/ 2).clamp(0, 3600000);
           final maxMs = (pageDelayMaxMs ?? pageDelayMs).clamp(minMs, 3600000);
           final span = max(1, maxMs - minMs + 1);
@@ -239,7 +246,7 @@ class DirectDownloader {
         entry.url == pagePath &&
         isManifestEntryCompatible(entry, imageSize)) {
       final f = File(p.join(dir, entry.file!));
-      if (f.existsSync() && sha1Hex(await f.readAsBytes()) == entry.sha1) {
+      if (await f.exists() && await _fileDigest(f) == entry.sha1) {
         return PageOutcome.reused;
       }
     }
@@ -256,38 +263,39 @@ class DirectDownloader {
     for (var attempt = 0; attempt < retries; attempt++) {
       try {
         final cand = candidates.first;
-        // 图片下载同样受账号限速器约束(此前仅图页请求限速,
-        // 下载绕过会把实际请求频率推高到并发 × 随机延迟)
-        final hdrs = client.session.headers();
-        // 仅向 EH 及其图片服务域携带登录 Cookie;第三方图床/CDN 不需要
-        // 凭据,带过去反而跨源泄露风险
         final candUri = Uri.tryParse(cand.url);
         if (candUri == null || !isAllowedImageUri(candUri)) {
           throw StateError('图片 URL 不在 HTTPS 图片服务白名单内: ${cand.url}');
         }
-        if (!_cookieAllowedFor(candUri.host)) {
-          hdrs.remove('Cookie');
+        await _downloadWithResume(candUri, part, client.session.headers(),
+            onChunk: onChunk);
+        final partFile = File(part);
+        final input = await partFile.open();
+        final Uint8List header;
+        try {
+          header = await input.read(8192);
+        } finally {
+          await input.close();
         }
-        await _downloadWithResume(candUri, part, hdrs, onChunk: onChunk);
-        final bytes = await File(part).readAsBytes();
-        if (!isImageMagic(bytes)) {
+        if (!isImageMagic(header)) {
           // 非图片内容 → 按 JHenTai 规则识别错误页
-          final err = EHImageExceptionMatcher.match(_bytesAsText(bytes));
+          final err = EHImageExceptionMatcher.match(_bytesAsText(header));
           // GP 不足(高峰/老图廊)且存在显示图回退 → 降级下载重采样图
           // (原图模式才可能有多候选;重采样模式本身即回退终点)
+          await File(part).delete();
           if ((err.type == EHImageExceptionType.peakHours ||
                   err.type == EHImageExceptionType.oldGallery) &&
               candidates.length > 1) {
             candidates.removeAt(0);
+            attempt = -1; // 新候选从零计算网络重试次数。
             continue;
           }
-          // 错误页内容没有续传价值,清理 .part 后上抛
-          await File(part).delete();
           throw err;
         }
         // 原图哈希校验(/r/<sha1> 内容寻址):不符 = 损坏或被替换
         final expected = cand.hash;
-        if (expected != null && sha1Hex(bytes) != expected) {
+        final digest = await _fileDigest(partFile);
+        if (expected != null && digest != expected) {
           await File(part).delete();
           throw EHImageException(
             type: EHImageExceptionType.serverError,
@@ -295,21 +303,29 @@ class DirectDownloader {
             operation: EHImageExceptionAfterOperation.reParse,
           );
         }
-        final ext = detectImageExt(bytes);
+        final ext = detectImageExt(header);
         final stem = n.toString().padLeft(3, '0');
         final dest = p.join(dir, '$stem.$ext');
         // 清理同页旧尺寸/旧格式。最终输出虽以清单为准，移除旧文件还能
         // 避免 CBZ、人工浏览缓存目录及旧版本客户端误取错误尺寸。
-        for (final oldExt in const ['jpg', 'png', 'gif', 'webp']) {
+        await partFile.rename(dest);
+        for (final oldExt in const [
+          'jpg',
+          'png',
+          'gif',
+          'webp',
+          'avif',
+          'bmp',
+          'tiff'
+        ]) {
           final old = File(p.join(dir, '$stem.$oldExt'));
           if (old.path != dest && old.existsSync()) await old.delete();
         }
-        await File(part).rename(dest);
         final actualSize =
             cand.url == info.originalUrl ? 'original' : 'resample';
         manifest.pages[n] = ManifestPage(
           page: n,
-          sha1: sha1Hex(bytes),
+          sha1: digest,
           file: p.basename(dest),
           fshash: info.originalHash,
           size: actualSize,
@@ -352,6 +368,9 @@ class DirectDownloader {
     return Duration(milliseconds: exponentialMs + _rand.nextInt(750));
   }
 
+  Future<String> _fileDigest(File file) async =>
+      (await sha1.bind(file.openRead()).single).toString();
+
   String _bytesAsText(List<int> bytes) {
     try {
       return utf8.decode(bytes, allowMalformed: true);
@@ -376,7 +395,7 @@ class DirectDownloader {
         throw StateError('图片重定向目标不在白名单内: $current');
       }
       final headers = {...baseHeaders};
-      if (!_cookieAllowedFor(current.host)) headers.remove('Cookie');
+      if (!isAllowedEhSiteUri(current)) headers.remove('Cookie');
       if (offset > 0) headers['Range'] = 'bytes=$offset-';
       // 页面解析仍走账号限速；图片 CDN 传输由图片 worker 数限制。
       final response = await _dio.get<ResponseBody>(
@@ -403,6 +422,7 @@ class DirectDownloader {
         continue;
       }
       if (status == 416 && offset > 0 && !restarted) {
+        if (response.data != null) await _drain(response.data!);
         await File(part).writeAsBytes(const [], flush: true);
         offset = 0;
         restarted = true;
@@ -414,15 +434,24 @@ class DirectDownloader {
         if (body != null) await _drain(body);
         throw StateError('图片下载 HTTP $status');
       }
-      final isPartial = status == 206 && offset > 0;
+      final isPartial = status == 206;
+      int? rangeEnd;
+      int? rangeTotal;
       if (isPartial) {
-        final contentRange = response.headers.value('content-range');
-        final start = contentRange == null
-            ? null
-            : RegExp(r'^bytes\s+(\d+)-').firstMatch(contentRange)?.group(1);
-        if (start == null || int.tryParse(start) != offset) {
-          final body = response.data;
-          if (body != null) await _drain(body);
+        final match = RegExp(r'^bytes\s+(\d+)-(\d+)/(\d+)$')
+            .firstMatch(response.headers.value('content-range') ?? '');
+        if (match != null) {
+          rangeEnd = int.tryParse(match.group(2)!);
+          rangeTotal = int.tryParse(match.group(3)!);
+        }
+        if (match == null ||
+            int.tryParse(match.group(1)!) != offset ||
+            rangeEnd == null ||
+            rangeTotal == null ||
+            rangeEnd < offset ||
+            rangeEnd >= rangeTotal ||
+            rangeTotal > _maxImageBytes) {
+          if (response.data != null) await _drain(response.data!);
           throw StateError('图片续传响应的 Content-Range 与本地分片不一致');
         }
       }
@@ -449,6 +478,9 @@ class DirectDownloader {
           if (cancelToken?.isCancelled ?? false) {
             throw const DownloadInterrupt();
           }
+          if (rangeEnd != null && written + chunk.length > rangeEnd + 1) {
+            throw StateError('图片分段内容超过声明范围');
+          }
           written += chunk.length;
           onChunk?.call(chunk.length);
           if (written > _maxImageBytes) {
@@ -459,6 +491,10 @@ class DirectDownloader {
       } finally {
         await sink.close();
       }
+      if ((rangeTotal != null && written != rangeTotal) ||
+          (declared >= 0 && written - offset != declared)) {
+        throw StateError('图片下载不完整，已保留断点');
+      }
       return;
     }
     throw StateError('图片重定向次数过多: $initial');
@@ -467,16 +503,6 @@ class DirectDownloader {
   Future<void> _drain(ResponseBody body) async {
     await for (final _ in body.stream) {}
   }
-
-  /// 是否允许向该图片主机携带登录 Cookie:
-  /// EH 两站 + 站内图片服务(ehgt.org 显示图 / hath.network 原图 CDN)。
-  static final RegExp _cookieAllowedHostRe = RegExp(
-    r'(^|\.)(e-hentai\.org|exhentai\.org|ehgt\.org|hath\.network)$',
-    caseSensitive: false,
-  );
-
-  static bool _cookieAllowedFor(String host) =>
-      _cookieAllowedHostRe.hasMatch(host.toLowerCase());
 
   static const int _maxImageBytes = 2 << 30;
 }

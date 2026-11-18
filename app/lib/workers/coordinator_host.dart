@@ -56,6 +56,10 @@ class CoordinatorHost {
     _cmdPort?.send({'cmd': 'submit', 'url': url, 'options': options.toJson()});
   }
 
+  void submitBatch(List<String> urls, ConvertOptions options) => _cmdPort?.send(
+    {'cmd': 'submit_batch', 'urls': urls, 'options': options.toJson()},
+  );
+
   void cancel(String taskId) =>
       _cmdPort?.send({'cmd': 'cancel', 'task_id': taskId});
 

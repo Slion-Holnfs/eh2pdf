@@ -14,7 +14,6 @@ import 'services/app_appearance.dart';
 import 'state.dart';
 import 'ui/home_page.dart';
 import 'ui/app_theme.dart';
-import 'workers/coordinator_host.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -36,7 +35,6 @@ Future<void> main() async {
   await AppLog.instance.init();
   AppLog.instance.info('EH To PDF 正在启动');
   await PlatformServices.init();
-  await CoordinatorHost.instance.start();
   await AppState.instance.init();
   // 按设置间隔后台检查 EhTagTranslation 更新(失败静默)
   unawaited(TagDbAutoUpdater.updateIfDue());

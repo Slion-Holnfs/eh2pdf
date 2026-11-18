@@ -59,7 +59,17 @@ class ManifestPage {
   factory ManifestPage.fromJson(Map<String, dynamic> j) => ManifestPage(
         page: (j['page'] as num).toInt(),
         sha1: j['sha1'] as String,
-        file: j['file'] as String?,
+        file: switch (j['file']) {
+          final String name
+              when name.isNotEmpty &&
+                  !name.contains('/') &&
+                  !name.contains(r'\') &&
+                  name != '.' &&
+                  name != '..' &&
+                  !name.contains(':') =>
+            name,
+          _ => null,
+        },
         fshash: j['fshash'] as String?,
         size: j['size'] as String?,
         requestedSize: j['requested_size'] as String?,
@@ -122,4 +132,33 @@ class GalleryManifest {
       // 清单写入失败不致命(仅失去增量复用)
     }
   }
+}
+
+final _cacheFileName = RegExp(
+  r'^(?:\d{3,}\.(?:jpe?g|png|webp|gif|avif|bmp|tiff?|part)|manifest\.json(?:\.tmp\.\d+)?|'
+  r'\.(?:aah(?:-[\w-]+)?|official-(?:org|res))\.(?:json|part(?:\.segment\.\d+|\.segments\.json)?))$',
+  caseSensitive: false,
+);
+
+/// 清理本应用生成的页文件、清单与归档分片。自定义目录可能同时存放成品、
+/// 用户文件或符号链接，不递归删除。返回释放的字节数，未匹配时返回 null。
+Future<int?> clearGalleryCache(Directory directory) async {
+  if (!RegExp(r'^\d+$').hasMatch(p.basename(directory.path)) ||
+      await FileSystemEntity.type(directory.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+    return null;
+  }
+  int? bytes;
+  await for (final entry in directory.list(followLinks: false)) {
+    if (entry is! File || !_cacheFileName.hasMatch(p.basename(entry.path)))
+      continue;
+    final length = await entry.length();
+    await entry.delete();
+    bytes = (bytes ?? 0) + length;
+  }
+  if (bytes != null && await directory.list(followLinks: false).isEmpty) {
+    // 非递归删除，即便检查后有新文件写入也会保留。
+    await directory.delete();
+  }
+  return bytes;
 }

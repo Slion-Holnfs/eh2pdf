@@ -16,7 +16,6 @@ import 'dart:isolate';
 
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
-import 'package:pdf/widgets.dart' as pw;
 
 import '../client/eh.dart';
 import '../client/limiter.dart';
@@ -28,11 +27,11 @@ import '../download/direct.dart';
 import '../download/interrupt.dart';
 import '../download/keypool.dart';
 import '../download/manager.dart';
+import '../download/manifest.dart';
 import '../models.dart';
 import '../parser.dart';
 import '../pdf/build.dart';
 import '../pdf/cover.dart';
-import '../pdf/fonts.dart';
 import '../tags/db.dart';
 import '../tags/translate.dart';
 import 'pools.dart';
@@ -158,6 +157,7 @@ class ConvertTask {
   /// 是否已通过转前确认(requireConfirm 时首轮确认后置 true)。
   /// 暂停/恢复、应用重启后不再要求二次确认(对应 BUG 修复)。
   bool confirmed = false;
+  bool _needsMetadataRefresh = false;
 
   TaskState state = TaskState.queued;
 
@@ -205,6 +205,9 @@ class ConvertTask {
           'title': meta!.title,
           'title_jpn': meta!.titleJpn,
           'gid': meta!.gid,
+          if (!_needsMetadataRefresh) 'gallery_token': meta!.token,
+          'posted': meta!.posted,
+          'tags': meta!.tags,
           'category': meta!.category,
           'uploader': meta!.uploader,
           'filecount': meta!.filecount,
@@ -247,7 +250,9 @@ class ConvertTask {
     if (json['title'] != null) {
       t.meta = GalleryMeta(
         gid: json['gid'] as int? ?? parsed?.gid ?? 0,
-        token: parsed?.token ?? '',
+        token: json['gallery_token'] as String? ?? parsed?.token ?? '',
+        posted: (json['posted'] as num?)?.toInt(),
+        tags: (json['tags'] as List?)?.whereType<String>().toList() ?? const [],
         site: parsed?.site ?? EhSite.ehentai,
         title: json['title'] as String,
         titleJpn: json['title_jpn'] as String?,
@@ -300,18 +305,18 @@ class Coordinator {
     bool persistJobs = true,
     String? jobsDir,
   })  : config = config ?? Config.load(),
-        _maxConcurrency = maxConcurrency ?? 0,
+        _concurrencyOverride = maxConcurrency,
         _persistJobs = persistJobs {
-    _maxConcurrency = _maxConcurrency > 0
-        ? _maxConcurrency
-        : this.config.settings.maxConcurrency.clamp(1, 16);
     _jobsFile = File(p.join(jobsDir ?? Config.dataDirPath, 'jobs.json'));
     _restore();
     _pump();
   }
 
   Config config;
-  late int _maxConcurrency;
+  final int? _concurrencyOverride;
+  int get _maxConcurrency => (_concurrencyOverride ?? 0) > 0
+      ? _concurrencyOverride!
+      : config.settings.maxConcurrency.clamp(1, 16);
   final bool _persistJobs;
   late final File _jobsFile;
 
@@ -347,7 +352,6 @@ class Coordinator {
   int _seq = 0;
   DateTime _lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
 
-  Future<pw.Font?>? _fontFuture;
   Future<TagDb?>? _tagDbFuture;
 
   /// PDF/CBZ 封装池:整个封装(读文件/转码/序列化/CBZ)在池 worker 中执行,
@@ -375,37 +379,50 @@ class Coordinator {
     config = Config.load();
     // 新配置的密钥列表在后续任务中生效；进行中的任务仍安全地持有旧池。
     _aahKeyPool = null;
+    _tagDbFuture = null;
+    _myTagsCache.clear();
+    _pump();
   }
 
   /// 提交 URL 入队;URL 非法时任务直接进入 failed 并广播,不抛异常
   /// (批量队列里一行坏 URL 不应打断其余行)。
-  ConvertTask submit(String url, ConvertOptions options) {
-    final parsed = parseUrl(url);
-    // 同一图廊共享 cache/{gid} 与 {gid}.pdf/.cbz；活动任务重复入队会造成
-    // 下载、清理和产物覆盖竞争，因此返回已有任务而不再创建第二个任务。
-    if (parsed != null) {
-      for (final existing in _tasks) {
-        if (_sameGallery(existing, parsed) && _isActive(existing)) {
-          return existing;
-        }
+  ConvertTask submit(String url, ConvertOptions options) =>
+      submitBatch([url], options).single;
+
+  List<ConvertTask> submitBatch(List<String> urls, ConvertOptions options) {
+    final active = <int, ConvertTask>{
+      for (final task in _tasks)
+        if (_isActive(task) && task.parsed != null) task.parsed!.gid: task,
+    };
+    final results = <ConvertTask>[];
+    final initialCount = _tasks.length;
+    for (final url in urls) {
+      final parsed = parseUrl(url);
+      final existing = active[parsed?.gid];
+      if (existing != null) {
+        results.add(existing);
+        continue;
+      }
+      final task = ConvertTask(id: _newId(), url: url, options: options)
+        ..parsed = parsed;
+      _tasks.add(task);
+      results.add(task);
+      if (parsed == null) {
+        task.state = TaskState.failed;
+        task.stage = 'failed';
+        task.error = '无法识别的 URL: $url';
+        task.message = task.error;
+        _emit(task, type: 'failed');
+      } else {
+        active[parsed.gid] = task;
+        _emit(task);
       }
     }
-    final t = ConvertTask(id: _newId(), url: url, options: options);
-    // 尾插:列表保持 [旧→新],调度从头部取 → FIFO(公平性)
-    _tasks.add(t);
-    if (parsed == null) {
-      t.state = TaskState.failed;
-      t.stage = 'failed';
-      t.error = '无法识别的 URL: $url';
-      t.message = t.error;
-      _emit(t, type: 'failed');
-    } else {
-      t.parsed = parsed;
-      _emit(t);
+    if (_tasks.length != initialCount) {
+      _persist(force: true);
+      _pump();
     }
-    _persist(force: true);
-    _pump();
-    return t;
+    return results;
   }
 
   /// 确认转前预览,继续执行。返回 false 表示任务不在待确认状态。
@@ -519,6 +536,10 @@ class Coordinator {
     final t = taskById(taskId);
     if (t == null ||
         (t.state != TaskState.failed && t.state != TaskState.cancelled)) {
+      return false;
+    }
+    if (_tasks
+        .any((other) => _isActive(other) && _sameGallery(other, t.parsed))) {
       return false;
     }
     _cancelRequested.remove(taskId);
@@ -643,11 +664,15 @@ class Coordinator {
     final s = site ??
         (account?.exhentaiOk == true ? EhSite.exhentai : EhSite.ehentai);
     final client = _clientFor(account);
-    final html = await client.favoritesPageHtml(site: s, cursor: cursor);
-    return GalleryBrowsePage(
-      entries: client.parseGalleryEntries(html, s),
-      nextCursor: client.parseNextGalleryCursor(html),
-    );
+    try {
+      final html = await client.favoritesPageHtml(site: s, cursor: cursor);
+      return GalleryBrowsePage(
+        entries: client.parseGalleryEntries(html, s),
+        nextCursor: client.parseNextGalleryCursor(html),
+      );
+    } finally {
+      client.dio.close(force: true);
+    }
   }
 
   /// 搜索结果解析:图廊列表页解析,供勾选入队。
@@ -661,21 +686,25 @@ class Coordinator {
     final s = site ??
         (account?.exhentaiOk == true ? EhSite.exhentai : EhSite.ehentai);
     final client = _clientFor(account);
-    final html = await client.searchPageHtml(term, site: s, cursor: cursor);
-    final entries = client.parseGalleryEntries(html, s);
-    final nextCursor = client.parseNextGalleryCursor(html);
-    if (entries.isEmpty) {
-      return GalleryBrowsePage(entries: entries, nextCursor: nextCursor);
-    }
     try {
-      final metadata = await client.metadataBatch(entries, s);
-      return GalleryBrowsePage(
-        entries: applyJapaneseSearchTitles(entries, metadata),
-        nextCursor: nextCursor,
-      );
-    } catch (_) {
-      // gdata 暂时失败时仍返回 HTML 搜索结果，避免整个导入页不可用。
-      return GalleryBrowsePage(entries: entries, nextCursor: nextCursor);
+      final html = await client.searchPageHtml(term, site: s, cursor: cursor);
+      final entries = client.parseGalleryEntries(html, s);
+      final nextCursor = client.parseNextGalleryCursor(html);
+      if (entries.isEmpty) {
+        return GalleryBrowsePage(entries: entries, nextCursor: nextCursor);
+      }
+      try {
+        final metadata = await client.metadataBatch(entries, s);
+        return GalleryBrowsePage(
+          entries: applyJapaneseSearchTitles(entries, metadata),
+          nextCursor: nextCursor,
+        );
+      } catch (_) {
+        // gdata 暂时失败时仍返回 HTML 搜索结果，避免整个导入页不可用。
+        return GalleryBrowsePage(entries: entries, nextCursor: nextCursor);
+      }
+    } finally {
+      client.dio.close(force: true);
     }
   }
 
@@ -777,6 +806,7 @@ class Coordinator {
   /// null(paused/cancelled/failed 均已就地收尾状态)。
   Future<List<String>?> _runDownload(ConvertTask t) async {
     Account? leased;
+    EhClient? ownedClient;
     // 本轮运行的取消令牌:取消/暂停 → 立即中止在途请求(.part 保留续传)
     final token = CancelToken();
     _tokens[t.id] = token;
@@ -814,8 +844,10 @@ class Coordinator {
         connectTimeout: timeout,
         receiveTimeout: timeout,
         retryAttempts: config.settings.retryAttempts,
+        cancelToken: token,
         domainFronting: config.settings.domainFronting,
       );
+      ownedClient = client;
       final direct = DirectDownloader(
         client: client,
         concurrency: config.settings.directConcurrency.clamp(1, 16),
@@ -842,7 +874,8 @@ class Coordinator {
       // confirmed=true 表示该任务已进入过下载阶段(或无需确认):
       // 暂停/恢复、应用重启后跳过重复解析与预览。
       // 未确认的任务(如重启前停留在待确认)→ 仍需预览与确认。
-      final skipMeta = t.meta != null && t.confirmed;
+      final skipMeta =
+          t.meta != null && t.confirmed && !t._needsMetadataRefresh;
       if (skipMeta) {
         meta = t.meta!;
       } else {
@@ -853,12 +886,13 @@ class Coordinator {
         // 标题语言偏好(移植自 JHenTai preferJapaneseTitle,默认日语原版)
         meta = rawMeta.withDisplayTitle(config.settings.preferJapaneseTitle);
         t.meta = meta;
+        t._needsMetadataRefresh = false;
         t.pageTotal = meta.filecount ?? 0;
         t.message = '元数据就绪';
         _emit(t);
       }
 
-      if (!skipMeta) {
+      if (t.options.requireConfirm && !t.confirmed) {
         // 1.5 画廊页:封面(确认窗口展示)+ My Tags 样式(高亮);
         // 失败静默,均非必需。
         String? coverUrl;
@@ -887,6 +921,7 @@ class Coordinator {
         // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积/封面)。
         // 是否显示预览仅由任务的「确认后开始」决定(设置页开关已移除)。
         final tagDb = await _tagDb();
+        if (token.isCancelled || _disposed) throw const DownloadInterrupt();
         _events.add(CoordinatorEvent(
           'preview',
           taskId: t.id,
@@ -899,30 +934,28 @@ class Coordinator {
                 imageSize: t.options.imageSize),
           },
         ));
-        if (t.options.requireConfirm && !t.confirmed) {
-          t.state = TaskState.awaitingConfirm;
-          t.stage = 'preview';
-          t.message = '等待确认';
-          _emit(t);
-          _persist(force: true);
-          final pending = Completer<bool>();
-          _pending[t.id] = pending;
-          final ok = await pending.future;
-          _pending.remove(t.id);
-          if (!ok) {
-            if (_tasks.contains(t)) {
-              if (_pauseRequested.remove(t.id) &&
-                  t.state != TaskState.cancelled) {
-                _setPaused(t);
-              } else if (t.state != TaskState.cancelled) {
-                _finishCancelled(t);
-              }
+        t.state = TaskState.awaitingConfirm;
+        t.stage = 'preview';
+        t.message = '等待确认';
+        _emit(t);
+        _persist(force: true);
+        final pending = Completer<bool>();
+        _pending[t.id] = pending;
+        final ok = await pending.future;
+        _pending.remove(t.id);
+        if (!ok) {
+          if (_tasks.contains(t)) {
+            if (_pauseRequested.remove(t.id) &&
+                t.state != TaskState.cancelled) {
+              _setPaused(t);
+            } else if (t.state != TaskState.cancelled) {
+              _finishCancelled(t);
             }
-            return null;
           }
-          t.state = TaskState.running;
-          _emit(t);
+          return null;
         }
+        t.state = TaskState.running;
+        _emit(t);
       }
       // 已确认过(或无需确认):暂停/恢复、应用重启后不再二次确认
       t.confirmed = true;
@@ -1065,6 +1098,7 @@ class Coordinator {
         _persist(force: true);
       }
     } finally {
+      ownedClient?.dio.close(force: true);
       _tokens.remove(t.id);
       if (leased != null) _busyAccounts.remove(leased.id);
     }
@@ -1107,7 +1141,6 @@ class Coordinator {
       // 封面只由首页/任务配置控制；设置页不再保留重复开关。
       final wantCover = t.options.cover;
       final needTags = wantCover || t.options.cbz; // CBZ 的 ComicInfo 也汉化
-      final font = wantCover ? await cancellable(_font()) : null;
       final tagDb = needTags ? await cancellable(_tagDb()) : null;
       final outDir = t.options.outputDir ?? config.downloadDir;
       await Directory(outDir).create(recursive: true);
@@ -1135,7 +1168,7 @@ class Coordinator {
           cbzPath: cbzFile,
           meta: meta,
           quality: t.options.quality,
-          coverEnabled: font != null,
+          coverEnabled: wantCover,
           normalizeImageSize: config.settings.normalizeImageSize,
           cjkFont: config.settings.cjkFont,
           fontDataDir: Config.dataDirPath,
@@ -1179,7 +1212,7 @@ class Coordinator {
             !p.isWithin(cache.path, outFile) &&
             (cbzFile == null || !p.isWithin(cache.path, cbzFile))) {
           try {
-            if (await cache.exists()) await cache.delete(recursive: true);
+            await clearGalleryCache(cache);
           } catch (error) {
             t.message = '完成（缓存清理失败：$error）';
           }
@@ -1291,9 +1324,7 @@ class Coordinator {
 
   bool _sameGallery(ConvertTask task, ParsedUrl? parsed) {
     final other = task.parsed ?? parseUrl(task.url);
-    return parsed != null &&
-        other?.gid == parsed.gid &&
-        other?.site == parsed.site;
+    return parsed != null && other?.gid == parsed.gid;
   }
 
   /// 不删除活动同图廊任务即将写入的产物。缓存根目录按 gid 共享，
@@ -1410,7 +1441,7 @@ class Coordinator {
           (other.meta?.gid ?? other.parsed?.gid) == gid);
       if (gid != null && !hasActivePeer) {
         final dir = Directory(p.join(config.cacheRootDir, '$gid'));
-        if (await dir.exists()) await dir.delete(recursive: true);
+        await clearGalleryCache(dir);
       }
       for (final f in [t.outputPath, t.cbzPath]) {
         if (f == null) continue;
@@ -1419,21 +1450,6 @@ class Coordinator {
         if (await file.exists()) await file.delete();
       }
     } catch (_) {}
-  }
-
-  Future<pw.Font?> _font() {
-    return _fontFuture ??= () async {
-      try {
-        // 字体联网下载遵循全局代理/UA(否则配置代理的环境下载必失败)
-        return await FontResolver(
-          dataDir: Config.dataDirPath,
-          proxy: config.settings.globalProxy,
-          userAgent: config.settings.userAgent,
-        ).resolve(configured: config.settings.cjkFont);
-      } catch (_) {
-        return null;
-      }
-    }();
   }
 
   Future<TagDb?> _tagDb() {
@@ -1463,7 +1479,7 @@ class Coordinator {
   }
 
   void _persist({bool force = false}) {
-    if (!_persistJobs) return;
+    if (!_persistJobs || _disposed) return;
     final now = DateTime.now();
     if (!force && now.difference(_lastPersist) < const Duration(seconds: 2)) {
       return;
@@ -1489,25 +1505,38 @@ class Coordinator {
       final list = (json['tasks'] as List? ?? const [])
           .whereType<Map>()
           .cast<Map<String, dynamic>>();
+      final activeGids = <int>{};
       for (final m in list) {
-        final stateName = m['state'] as String? ?? 'queued';
+        final stateName = m['state'] ?? 'queued';
         final active = stateName == 'queued' ||
             stateName == 'running' ||
             stateName == 'awaitingConfirm';
-        final t = ConvertTask.fromJson(m, resetActive: active);
-        if (active) {
+        final ConvertTask t;
+        try {
+          t = ConvertTask.fromJson(m, resetActive: active);
+        } on TypeError {
+          continue;
+        }
+        if (t.parsed == null && active) {
+          t.state = TaskState.failed;
+          t.stage = 'failed';
+          t.error = '无法识别的 URL: ${t.url}';
+        }
+        if (t.state == TaskState.queued) {
           t.message = '已恢复排队';
           t.stage = 'queued';
         }
         // 旧版本可能已写入重复的活动任务；恢复时同样保持图廊排他。
-        if (active &&
-            _tasks.any(
-                (other) => _isActive(other) && _sameGallery(other, t.parsed))) {
+        final gid = t.parsed?.gid;
+        if (_isActive(t) && gid != null && !activeGids.add(gid)) {
           continue;
+        }
+        if (_isActive(t) && m['gallery_token'] == null) {
+          // 旧快照仅有展示字段；/s/ 的 token 也不是画廊 token。
+          t._needsMetadataRefresh = true;
         }
         _tasks.add(t); // 保持 [旧→新] 顺序,与 submit 一致(FIFO 调度)
       }
-      if (_tasks.length > 500) _tasks.removeRange(500, _tasks.length);
     } catch (_) {
       // 损坏的 jobs.json 忽略
     }
@@ -1519,7 +1548,10 @@ class Coordinator {
 
   Future<void> dispose() async {
     _disposed = true;
-    for (final token in _packTokens.values) {
+    for (final pending in _pending.values) {
+      if (!pending.isCompleted) pending.complete(false);
+    }
+    for (final token in [..._tokens.values, ..._packTokens.values]) {
       token.cancel('shutdown');
     }
     _packPoolInst?.dispose();
@@ -1564,10 +1596,14 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
     if (msg is! Map) return;
     switch (msg['cmd'] as String?) {
       case 'submit':
+      case 'submit_batch':
         try {
           final options =
               (msg['options'] as Map?)?.cast<String, dynamic>() ?? const {};
-          coord.submit(msg['url'] as String, ConvertOptions.fromJson(options));
+          final urls = msg['cmd'] == 'submit_batch'
+              ? (msg['urls'] as List).cast<String>()
+              : [msg['url'] as String];
+          coord.submitBatch(urls, ConvertOptions.fromJson(options));
         } catch (e) {
           replyTo.send({'type': 'error', 'message': '$e'});
         }

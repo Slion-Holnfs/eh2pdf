@@ -33,6 +33,24 @@ void main() {
     expect(result.map((e) => e.title), ['日本語タイトル', 'Fallback title']);
   });
 
+  test('批量入队合并同一画廊，保留顺序和无效链接的独立结果', () async {
+    final dir = await Directory.systemTemp.createTemp('eh2pdf_batch_');
+    addTearDown(() => dir.delete(recursive: true));
+    final core = Coordinator(config: const Config(), jobsDir: dir.path);
+    final submitted = core.submitBatch([
+      'https://e-hentai.org/g/1/aaaaaaaaaa/',
+      'invalid',
+      'https://exhentai.org/g/1/aaaaaaaaaa/',
+    ], const ConvertOptions());
+    expect(submitted[0], same(submitted[2]));
+    expect(submitted[1].state, TaskState.failed);
+    final saved = jsonDecode(
+            File(p.join(dir.path, 'jobs.json')).readAsStringSync())['tasks']
+        as List;
+    expect(saved.map((row) => row['id']), [submitted[0].id, submitted[1].id]);
+    await pumpEventQueue();
+    await core.dispose();
+  });
   group('ConvertTask JSON', () {
     test('round-trip 保留选项/状态/进度', () {
       final t = ConvertTask(
@@ -153,6 +171,53 @@ void main() {
       expect(identical(second, first), isTrue);
       expect(c.tasks, hasLength(1));
       await c.dispose();
+    });
+
+    test('跨站同 gid 共用缓存，重试不能和已暂停任务争用目录', () async {
+      final records = [
+        {
+          'id': 'old',
+          'state': 'failed',
+          'url': 'https://exhentai.org/g/123456/abcdef1234/'
+        },
+        {
+          'id': 'current',
+          'state': 'paused',
+          'url': 'https://e-hentai.org/g/123456/abcdef1234/'
+        },
+      ];
+      File(p.join(tmp.path, 'jobs.json'))
+          .writeAsStringSync(jsonEncode({'tasks': records}));
+      final c = Coordinator(
+          config: const Config(), persistJobs: false, jobsDir: tmp.path);
+      addTearDown(c.dispose);
+      expect(c.retryTask('old'), isFalse);
+      expect(c.submit(records.first['url']!, const ConvertOptions()).id,
+          'current');
+    });
+
+    test('超过 500 项的历史与单行损坏均不丢失后续任务', () async {
+      final records = [
+        for (var i = 0; i < 501; i++)
+          {
+            'id': '$i',
+            'state': 'done',
+            'url': 'https://e-hentai.org/g/123456/abcdef1234/'
+          },
+        {'id': false},
+        {
+          'id': 'latest',
+          'state': 'paused',
+          'url': 'https://e-hentai.org/g/123456/abcdef1234/'
+        },
+      ];
+      File(p.join(tmp.path, 'jobs.json'))
+          .writeAsStringSync(jsonEncode({'tasks': records}));
+      final c = Coordinator(
+          config: const Config(), persistJobs: false, jobsDir: tmp.path);
+      addTearDown(c.dispose);
+      expect(c.tasks.length, 502);
+      expect(c.taskById('latest')!.state, TaskState.paused);
     });
 
     test('恢复时会合并同一图廊的活动重复任务', () async {

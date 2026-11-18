@@ -5,7 +5,10 @@
 /// 登录态 Cookie(exhentai 强制),且需经过用户配置的代理。
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:dio/dio.dart';
 
@@ -19,18 +22,17 @@ class CoverFetcher {
     String? userAgent,
     bool domainFronting = false,
   })  : _cookie = cookie,
-        _dio = EhClient.buildDio(
-          proxy: proxy,
-          userAgent: userAgent,
-          domainFronting: domainFronting,
-        );
+        _createDio = (() => EhClient.buildDio(
+              proxy: proxy,
+              userAgent: userAgent,
+              domainFronting: domainFronting,
+            ));
 
-  final Dio _dio;
+  final Dio Function() _createDio;
   final String? _cookie;
 
-  static final Map<String, Uint8List> _cache = <String, Uint8List>{};
-  static final Map<String, Future<Uint8List?>> _inflight =
-      <String, Future<Uint8List?>>{};
+  static final _cache = <(String, String), Uint8List>{};
+  static final _inflight = <(String, String), Future<Uint8List?>>{};
   static int _cacheBytes = 0;
 
   /// 缓存总量上限(约 32MB)与单图上限(2MB,大于此值视为非缩略图不缓存)。
@@ -39,37 +41,51 @@ class CoverFetcher {
 
   /// 拉取图片字节;失败返回 null(UI 显示占位图,不影响主流程)。
   Future<Uint8List?> fetch(String url) {
-    final hit = _cache.remove(url);
+    final uri = Uri.tryParse(url);
+    if (uri == null || !isAllowedImageUri(uri)) return Future.value(null);
+    final key = (
+      url,
+      _cookie == null ? '' : sha256.convert(utf8.encode(_cookie)).toString()
+    );
+    final hit = _cache.remove(key);
     if (hit != null) {
-      // 访问刷新时效(LRU):移到队尾,淘汰时优先逐出最久未用的
-      _cache[url] = hit;
+      _cache[key] = hit;
       return Future.value(hit);
     }
-    final inflight = _inflight[url];
-    if (inflight != null) return inflight;
-    // 注意:whenComplete 回调若返回 Future 会被等待——remove 返回被移除的
-    // Future 会造成自等待死锁,故用块体丢弃返回值。
-    final future = _doFetch(url);
-    _inflight[url] = future;
-    future.whenComplete(() {
-      _inflight.remove(url);
-    });
-    return future;
+    return _inflight.putIfAbsent(key, () => _load(key, uri));
   }
 
-  Future<Uint8List?> _doFetch(String url) async {
-    final parsed = Uri.tryParse(url);
-    if (parsed == null || !isAllowedImageUri(parsed)) return null;
+  Future<Uint8List?> _load((String, String) key, Uri uri) async {
+    final dio = _createDio();
+    try {
+      final bytes = await _doFetch(uri, dio);
+      if (bytes != null) {
+        _cache[key] = bytes;
+        _cacheBytes += bytes.length;
+        while (_cacheBytes > _maxCacheBytes) {
+          _cacheBytes -= _cache.remove(_cache.keys.first)!.length;
+        }
+      }
+      return bytes;
+    } on DioException {
+      return null;
+    } finally {
+      dio.close(force: true);
+      _inflight.remove(key);
+    }
+  }
+
+  Future<Uint8List?> _doFetch(Uri parsed, Dio dio) async {
     var current = parsed;
     Response<ResponseBody>? response;
     for (var hop = 0; hop < 6; hop++) {
       final headers = <String, String>{};
       if (_cookie != null &&
           _cookie.isNotEmpty &&
-          isAllowedImageHost(current.host)) {
+          isAllowedEhSiteUri(current)) {
         headers['Cookie'] = _cookie;
       }
-      response = await _dio.get<ResponseBody>(
+      response = await dio.get<ResponseBody>(
         current.toString(),
         options: Options(
           headers: headers,
@@ -105,16 +121,7 @@ class CoverFetcher {
       builder.add(chunk);
     }
     final bytes = builder.takeBytes();
-    if (bytes.isEmpty) return null;
-    if (bytes.length > _maxEntryBytes) return null;
-    _cache[url] = bytes;
-    _cacheBytes += bytes.length;
-    while (_cacheBytes > _maxCacheBytes && _cache.isNotEmpty) {
-      final first = _cache.keys.first;
-      _cacheBytes -= _cache[first]!.length;
-      _cache.remove(first);
-    }
-    return bytes;
+    return bytes.isEmpty ? null : bytes;
   }
 
   Future<void> _drain(ResponseBody body) async {
@@ -124,7 +131,6 @@ class CoverFetcher {
   /// 测试用:清空缓存。
   static void clearCache() {
     _cache.clear();
-    _inflight.clear();
     _cacheBytes = 0;
   }
 }

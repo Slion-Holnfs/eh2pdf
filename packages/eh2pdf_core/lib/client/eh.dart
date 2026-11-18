@@ -77,6 +77,7 @@ class EhClient {
     this.connectTimeout = const Duration(seconds: 6),
     this.receiveTimeout = const Duration(seconds: 6),
     this.retryAttempts = 3,
+    this.cancelToken,
     this.domainFronting = false,
     HostIpProvider? ipProvider,
     Dio? dio,
@@ -110,6 +111,7 @@ class EhClient {
   final Duration connectTimeout;
   final Duration receiveTimeout;
   final int retryAttempts;
+  final CancelToken? cancelToken;
 
   late final Dio _dio;
 
@@ -410,6 +412,7 @@ class EhClient {
               [u.gid, u.token, u.pageNum ?? 1],
             ],
           },
+          cancelToken: cancelToken,
           options: _opts(type: ResponseType.plain),
         );
       },
@@ -448,6 +451,7 @@ class EhClient {
             ],
             'namespace': 1,
           },
+          cancelToken: cancelToken,
           options: _opts(type: ResponseType.plain),
         );
       },
@@ -492,6 +496,7 @@ class EhClient {
               ],
               'namespace': 1,
             },
+            cancelToken: cancelToken,
             options: _opts(type: ResponseType.plain),
           );
         },
@@ -548,6 +553,7 @@ class EhClient {
       try {
         resp = await _dio.get(
           current,
+          cancelToken: cancelToken,
           options: _opts(type: ResponseType.plain),
         );
       } on DioException catch (e) {

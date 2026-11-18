@@ -15,7 +15,9 @@ class PlatformServices {
   static final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
   static int _noteSeq = 0;
-  static bool _fgStarted = false;
+  static (String, String)? _desiredForeground;
+  static (String, String)? _appliedForeground;
+  static Future<void>? _foregroundOperation;
 
   /// 桌面托盘是否成功初始化;为 false 时关闭窗口 = 正常退出,
   /// 避免「窗口已隐藏但无托盘可恢复」的僵尸态。
@@ -111,37 +113,54 @@ class PlatformServices {
     }
   }
 
-  static Future<void> startForeground(String title, String text) async {
-    if (!Platform.isAndroid) return;
-    try {
-      if (!_fgStarted) {
-        await FlutterForegroundTask.startService(
-          serviceTypes: [ForegroundServiceTypes.dataSync],
-          notificationTitle: title,
-          notificationText: text,
-          notificationButtons: const [
-            NotificationButton(id: 'cancel_all', text: '取消全部任务'),
-          ],
-          callback: _startCallback,
-        );
-        _fgStarted = true;
-      } else {
-        await FlutterForegroundTask.updateService(
-          notificationTitle: title,
-          notificationText: text,
-        );
-      }
-    } catch (_) {
-      // 前台服务不可用(权限/系统限制)时静默降级为普通通知
-    }
+  static Future<void> startForeground(String title, String text) =>
+      _setForeground((title, text));
+
+  static Future<void> stopForeground() => _setForeground(null);
+
+  static Future<void> _setForeground((String, String)? value) {
+    if (!Platform.isAndroid) return Future.value();
+    _desiredForeground = value;
+    if (_foregroundOperation != null) return _foregroundOperation!;
+    if (_appliedForeground == value) return Future.value();
+    return _foregroundOperation = _syncForeground();
   }
 
-  static Future<void> stopForeground() async {
-    if (!Platform.isAndroid || !_fgStarted) return;
+  static Future<void> _syncForeground() async {
     try {
-      await FlutterForegroundTask.stopService();
-    } catch (_) {}
-    _fgStarted = false;
+      while (_appliedForeground != _desiredForeground) {
+        final next = _desiredForeground;
+        final ServiceRequestResult result;
+        if (next == null) {
+          result = await FlutterForegroundTask.stopService();
+        } else if (_appliedForeground == null &&
+            !await FlutterForegroundTask.isRunningService) {
+          result = await FlutterForegroundTask.startService(
+            serviceTypes: [ForegroundServiceTypes.dataSync],
+            notificationTitle: next.$1,
+            notificationText: next.$2,
+            notificationButtons: const [
+              NotificationButton(id: 'cancel_all', text: '取消全部任务'),
+            ],
+            callback: _startCallback,
+          );
+        } else {
+          result = await FlutterForegroundTask.updateService(
+            notificationTitle: next.$1,
+            notificationText: next.$2,
+          );
+        }
+        if (result is ServiceRequestFailure) {
+          if (next == _desiredForeground) break;
+        } else {
+          _appliedForeground = next;
+        }
+      }
+    } catch (_) {
+      // 插件不可用时由下次状态更新重试。
+    } finally {
+      _foregroundOperation = null;
+    }
   }
 
   // ------------------------------------------------------------ 桌面窗口/托盘
@@ -149,8 +168,8 @@ class PlatformServices {
   static Future<void> _initDesktop() async {
     await windowManager.ensureInitialized();
     const options = WindowOptions(
-      size: Size(980, 680),
-      minimumSize: Size(720, 480),
+      size: Size(1200, 760),
+      minimumSize: Size(360, 420),
       center: true,
       title: 'EH To PDF',
     );

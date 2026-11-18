@@ -17,6 +17,8 @@ class AppState extends ChangeNotifier {
   static final AppState instance = AppState._();
 
   final Map<String, ConvertTask> _tasks = {};
+  List<String>? _taskOrder;
+  List<ConvertTask>? _taskSnapshot;
   final Map<String, Map<String, dynamic>> _previews = {};
   List<GalleryEntry> browseEntries = [];
   String? browseError;
@@ -49,16 +51,16 @@ class AppState extends ChangeNotifier {
   }
 
   List<ConvertTask> get tasks {
-    final list = _tasks.values.toList();
-    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    return list;
+    final order = _taskOrder ??= (_tasks.keys.toList()
+      ..sort((a, b) => _tasks[b]!.createdAt.compareTo(_tasks[a]!.createdAt)));
+    return _taskSnapshot ??= List.unmodifiable(order.map((id) => _tasks[id]!));
   }
 
   ConvertTask? taskById(String id) => _tasks[id];
 
   Map<String, dynamic>? previewOf(String id) => _previews[id];
 
-  int get activeCount => tasks
+  int get activeCount => _tasks.values
       .where(
         (t) =>
             t.state == TaskState.queued ||
@@ -86,6 +88,7 @@ class AppState extends ChangeNotifier {
         }
       }
     };
+    await CoordinatorHost.instance.start();
     await CoordinatorHost.instance.ready;
     ready = true;
     notifyListeners();
@@ -145,6 +148,9 @@ class AppState extends ChangeNotifier {
         notifyListeners();
       case 'removed':
         _tasks.remove(m['task_id'] as String?);
+        _taskOrder = null;
+        _taskSnapshot = null;
+        _previews.remove(m['task_id'] as String?);
         _syncBackground();
         notifyListeners();
       case 'error':
@@ -153,7 +159,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void _upsert(ConvertTask t) => _tasks[t.id] = t;
+  void _upsert(ConvertTask t) {
+    if (_tasks[t.id]?.createdAt != t.createdAt) _taskOrder = null;
+    _taskSnapshot = null;
+    _tasks[t.id] = t;
+  }
 
   void _handleTerminal(ConvertTask t, String type) {
     if (type == 'done') {
@@ -168,9 +178,10 @@ class AppState extends ChangeNotifier {
 
   /// Android 前台服务:有活动任务时保活并显示进度。
   void _syncBackground() {
+    if (!Platform.isAndroid) return;
     final active = activeCount;
     if (active > 0) {
-      final running = tasks.where((t) => t.state == TaskState.running);
+      final running = _tasks.values.where((t) => t.state == TaskState.running);
       final progress = running.isEmpty ? 0.0 : running.first.progress;
       PlatformServices.startForeground(
         'EH To PDF: $active 个任务进行中',
@@ -278,9 +289,11 @@ class AppState extends ChangeNotifier {
 
   /// 追加多个 URL 入队(批量队列)。
   void submitBatch(List<String> urls, ConvertOptions options) {
-    for (final u in urls) {
-      if (u.trim().isNotEmpty) submit(u.trim(), options);
-    }
+    final batch = urls
+        .map((url) => url.trim())
+        .where((url) => url.isNotEmpty)
+        .toList();
+    if (batch.isNotEmpty) CoordinatorHost.instance.submitBatch(batch, options);
   }
 }
 
@@ -291,6 +304,7 @@ class HomeSettings {
     'mode': mode,
     'imageSize': imageSize,
     'dltype': dltype,
+    if (archiveSource != null) 'archiveSource': archiveSource,
     'cover': cover,
     'cbz': cbz,
     'confirm': confirm,
@@ -301,6 +315,10 @@ class HomeSettings {
         ? json['mode'] as String
         : 'direct',
     imageSize: json['imageSize'] == 'original' ? 'original' : 'resample',
+    archiveSource:
+        const ['auto', 'aah', 'official'].contains(json['archiveSource'])
+        ? json['archiveSource'] as String
+        : null,
     dltype: json['dltype'] == 'res' ? 'res' : 'org',
     cover: json['cover'] is bool ? json['cover'] as bool : true,
     cbz: json['cbz'] == true,
@@ -309,6 +327,7 @@ class HomeSettings {
   const HomeSettings({
     this.mode = 'direct',
     this.imageSize = 'resample',
+    this.archiveSource,
     this.dltype = 'org',
     this.cover = true,
     this.cbz = false,
@@ -319,6 +338,7 @@ class HomeSettings {
   final String mode;
   final String imageSize;
   final String dltype;
+  final String? archiveSource;
   final bool cover;
   final bool cbz;
   final bool confirm;
@@ -327,6 +347,7 @@ class HomeSettings {
     String? mode,
     String? imageSize,
     String? dltype,
+    String? archiveSource,
     bool? cover,
     bool? cbz,
     bool? confirm,
@@ -334,6 +355,7 @@ class HomeSettings {
     mode: mode ?? this.mode,
     imageSize: imageSize ?? this.imageSize,
     dltype: dltype ?? this.dltype,
+    archiveSource: archiveSource ?? this.archiveSource,
     cover: cover ?? this.cover,
     cbz: cbz ?? this.cbz,
     confirm: confirm ?? this.confirm,
@@ -343,7 +365,9 @@ class HomeSettings {
   /// (归档模式以设置页「归档来源」为准)。
   ConvertOptions toOptions() => ConvertOptions(
     mode: mode,
-    source: mode == 'archive' ? Config.load().settings.archiveSource : 'auto',
+    source: mode == 'archive'
+        ? (archiveSource ?? Config.load().settings.archiveSource)
+        : 'auto',
     dltype: dltype,
     // 自动模式固定从更省流量、更稳定的重采样直下开始；直下模式才应用
     // 用户显式选择的图片尺寸，避免隐藏状态造成结果不确定。
@@ -355,7 +379,12 @@ class HomeSettings {
 
   /// 简短描述(站点导入界面展示「按首页设置入队」)。
   String get label => switch (mode) {
-    'archive' => '归档(来源:设置)',
+    'archive' =>
+      '归档·${switch (archiveSource ?? Config.load().settings.archiveSource) {
+        'official' => '官方',
+        'aah' => 'AAH',
+        _ => '自动',
+      }}',
     'direct' => imageSize == 'original' ? '直下·原图' : '直下·重采样',
     _ => '自动',
   };

@@ -31,6 +31,9 @@ class PlatformServices {
 
   static const String _channelId = 'eh2pdf_task';
   static const String _channelName = '转换任务通知';
+  static const _foregroundIcon = NotificationIcon(
+    metaDataName: 'org.slion.eh2pdf.NOTIFICATION_ICON',
+  );
 
   static Future<void> init() async {
     await _initNotifications();
@@ -41,10 +44,13 @@ class PlatformServices {
   // ------------------------------------------------------------ 通知
 
   static Future<void> _initNotifications() async {
-    const settings = InitializationSettings(
-      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-      linux: LinuxInitializationSettings(defaultActionName: '打开'),
-      windows: WindowsInitializationSettings(
+    final settings = InitializationSettings(
+      android: const AndroidInitializationSettings('ic_notification'),
+      linux: LinuxInitializationSettings(
+        defaultActionName: '打开',
+        defaultIcon: AssetsLinuxIcon('assets/images/app_icon.png'),
+      ),
+      windows: const WindowsInitializationSettings(
         appName: 'EH To PDF',
         appUserModelId: 'org.slion.eh2pdf',
         guid: '6f6e8b9a-4f3e-4c2f-9f6a-2c5f3b7d8a91',
@@ -137,6 +143,7 @@ class PlatformServices {
             !await FlutterForegroundTask.isRunningService) {
           result = await FlutterForegroundTask.startService(
             serviceTypes: [ForegroundServiceTypes.dataSync],
+            notificationIcon: _foregroundIcon,
             notificationTitle: next.$1,
             notificationText: next.$2,
             notificationButtons: const [
@@ -146,6 +153,7 @@ class PlatformServices {
           );
         } else {
           result = await FlutterForegroundTask.updateService(
+            notificationIcon: _foregroundIcon,
             notificationTitle: next.$1,
             notificationText: next.$2,
           );
@@ -181,7 +189,11 @@ class PlatformServices {
     windowManager.addListener(_WindowListener());
 
     try {
-      await trayManager.setIcon('assets/images/tray_icon.png');
+      await trayManager.setIcon(
+        Platform.isWindows
+            ? 'windows/runner/resources/app_icon.ico'
+            : 'assets/images/tray_icon.png',
+      );
       final menu = Menu(
         items: [
           MenuItem(key: 'show', label: '显示主窗口'),

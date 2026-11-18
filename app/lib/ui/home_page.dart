@@ -439,10 +439,13 @@ class _HomePageState extends State<HomePage> {
                       scrollable: true,
                       leading: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Icon(
-                          Icons.menu_book_rounded,
-                          size: 26,
-                          color: Theme.of(context).colorScheme.primary,
+                        child: Image.asset(
+                          'assets/images/tray_icon.png',
+                          width: 32,
+                          height: 32,
+                          excludeFromSemantics: true,
+                          isAntiAlias: true,
+                          filterQuality: FilterQuality.high,
                         ),
                       ),
                       destinations: const [

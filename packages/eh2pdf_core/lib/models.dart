@@ -416,7 +416,7 @@ class AppSettings {
     this.enablePreview = true,
     this.themeMode = 'system',
     this.dynamicColor = false,
-    this.themeSeedColor = 0xFF667A16,
+    this.themeSeedColor = 0xFF566843,
     this.logLevel = 'info',
     this.clearCacheOnExit = false,
   });
@@ -597,7 +597,7 @@ class AppSettings {
       themeSeedColor: parsedSeedColor == null ||
               parsedSeedColor < 0 ||
               parsedSeedColor > 0xFFFFFFFF
-          ? 0xFF667A16
+          ? 0xFF566843
           : 0xFF000000 | (parsedSeedColor & 0x00FFFFFF),
       logLevel:
           const {'debug', 'info', 'warning', 'error'}.contains(rawLogLevel)

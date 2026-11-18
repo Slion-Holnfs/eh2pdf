@@ -50,7 +50,7 @@ void main() {
 
     expect(pagePrimary(), pageBefore);
     expect(previewPrimary(), isNot(previewBefore));
-    expect(Config.load().settings.themeSeedColor, 0xFF667A16);
+    expect(Config.load().settings.themeSeedColor, 0xFF566843);
   });
 
   testWidgets('HCT 预设的主色层铺满圆形，不再丢失上半部', (tester) async {

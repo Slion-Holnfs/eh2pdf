@@ -394,35 +394,44 @@ class _BrowseSheetState extends State<BrowseSheet> {
   @override
   Widget build(BuildContext context) {
     final state = AppState.instance;
+    final screenHeight = MediaQuery.of(context).size.height;
+    final shortWindow = screenHeight < 480;
     return SafeArea(
       child: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.85,
+        height: screenHeight * (shortWindow ? 0.92 : 0.86),
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              padding: EdgeInsets.fromLTRB(16, shortWindow ? 4 : 8, 12, 6),
               child: Row(
                 children: [
                   const Text(
                     '从站点导入',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                   ),
                   const Spacer(),
                   if (_accounts.isNotEmpty)
-                    DropdownButton<String>(
-                      value: _account,
-                      items: [
-                        for (final a in _accounts)
-                          DropdownMenuItem(value: a.name, child: Text(a.name)),
-                      ],
-                      onChanged: state.browseLoading
-                          ? null
-                          : (v) {
-                              setState(() => _account = v);
-                              _fetch(reset: true);
-                            },
+                    DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        isDense: true,
+                        value: _account,
+                        items: [
+                          for (final a in _accounts)
+                            DropdownMenuItem(
+                              value: a.name,
+                              child: Text(a.name),
+                            ),
+                        ],
+                        onChanged: state.browseLoading
+                            ? null
+                            : (v) {
+                                setState(() => _account = v);
+                                _fetch(reset: true);
+                              },
+                      ),
                     ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.close),
                     onPressed: () => Navigator.of(context).pop(),
                   ),
@@ -433,13 +442,14 @@ class _BrowseSheetState extends State<BrowseSheet> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 620;
+                  final compact = constraints.maxWidth < 560;
                   final mode = SegmentedButton<String>(
                     segments: const [
                       ButtonSegment(value: 'favorites', label: Text('收藏夹')),
                       ButtonSegment(value: 'search', label: Text('搜索')),
                     ],
                     selected: {_kind},
+                    showSelectedIcon: false,
                     onSelectionChanged: (s) {
                       setState(() {
                         _kind = s.first;
@@ -456,6 +466,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
                       hintText: '搜索关键词或标签',
                       suffixIcon: IconButton(
                         tooltip: '搜索',
+                        visualDensity: VisualDensity.compact,
                         icon: const Icon(Icons.search_rounded),
                         onPressed: _search,
                       ),
@@ -471,7 +482,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Align(alignment: Alignment.centerLeft, child: mode),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         search,
                       ],
                     );
@@ -479,7 +490,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
                   return Row(
                     children: [
                       mode,
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 10),
                       Expanded(child: search),
                     ],
                   );
@@ -490,7 +501,9 @@ class _BrowseSheetState extends State<BrowseSheet> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
                 child: Container(
-                  constraints: const BoxConstraints(maxHeight: 220),
+                  constraints: BoxConstraints(
+                    maxHeight: shortWindow ? 120 : 200,
+                  ),
                   decoration: BoxDecoration(
                     color: Theme.of(context).colorScheme.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(8),
@@ -529,7 +542,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
                 _termController.text.trim().isEmpty &&
                 _searchHistory.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -544,19 +557,19 @@ class _BrowseSheetState extends State<BrowseSheet> {
                           onPressed: _clearSearchHistory,
                           icon: const Icon(
                             Icons.delete_sweep_outlined,
-                            size: 18,
+                            size: 16,
                           ),
                           label: const Text('清空'),
                         ),
                       ],
                     ),
                     Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
+                      spacing: 6,
+                      runSpacing: 4,
                       children: [
                         for (final term in _searchHistory)
                           ActionChip(
-                            avatar: const Icon(Icons.history_rounded, size: 16),
+                            avatar: const Icon(Icons.history_rounded, size: 15),
                             label: Text(term),
                             onPressed: () => _useHistory(term),
                           ),
@@ -566,11 +579,11 @@ class _BrowseSheetState extends State<BrowseSheet> {
                 ),
               ),
             if (_accounts.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(12),
+              Padding(
+                padding: const EdgeInsets.all(10),
                 child: Text(
                   '请先添加并启用账号',
-                  style: TextStyle(color: Colors.orange),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ),
             Expanded(
@@ -611,7 +624,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
                             return _loadErrorView(context, compact: true);
                           }
                           return Padding(
-                            padding: const EdgeInsets.all(18),
+                            padding: const EdgeInsets.all(14),
                             child: Center(
                               child:
                                   state.browseLoading || _awaitingPage != null
@@ -623,39 +636,40 @@ class _BrowseSheetState extends State<BrowseSheet> {
                       ),
                     ),
             ),
-            Padding(
-              padding: const EdgeInsets.all(12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                ),
+              ),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 560;
+                  final compact = constraints.maxWidth < 520;
                   final add = FilledButton.icon(
                     onPressed: _selected.isEmpty ? null : _enqueueSelected,
-                    icon: const Icon(Icons.playlist_add),
+                    icon: const Icon(Icons.playlist_add, size: 18),
                     label: Text('加入所选（${_selected.length}）'),
                   );
+                  final summary = Text(
+                    '使用首页配置：${AppState.instance.homeSettings.label}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                    overflow: TextOverflow.ellipsis,
+                  );
                   if (compact) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                    return Row(
                       children: [
-                        Align(alignment: Alignment.centerRight, child: add),
-                        const SizedBox(height: 6),
-                        Text(
-                          '使用首页配置：${AppState.instance.homeSettings.label}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                          textAlign: TextAlign.center,
-                        ),
+                        Expanded(child: summary),
+                        const SizedBox(width: 8),
+                        add,
                       ],
                     );
                   }
                   return Row(
                     children: [
-                      Expanded(
-                        child: Text(
-                          '使用首页配置：${AppState.instance.homeSettings.label}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
+                      Expanded(child: summary),
                       add,
                     ],
                   );

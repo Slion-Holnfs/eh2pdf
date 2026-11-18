@@ -18,16 +18,17 @@ void main() {
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 
-  testWidgets('设置项使用统一的纵向间距', (tester) async {
+  testWidgets('设置项分组并保留移动端间距', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
-    await tester.pumpAndSettle();
-
-    final contentColumns = tester.widgetList<Column>(find.byType(Column));
+    final output = find.widgetWithText(TextField, '输出目录');
+    final cache = find.widgetWithText(TextField, '缓存目录');
     expect(
-      contentColumns.any(
-        (column) => column.spacing >= 10 && column.children.length >= 20,
-      ),
-      isTrue,
+      find.ancestor(of: output, matching: find.byType(Card)),
+      findsOneWidget,
+    );
+    expect(
+      tester.getTopLeft(cache).dy - tester.getBottomLeft(output).dy,
+      greaterThanOrEqualTo(12),
     );
   });
 
@@ -35,20 +36,30 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();
 
+    await tester.scrollUntilVisible(
+      find.text('归档下载线程：4'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('归档下载线程：4'), findsOneWidget);
+    expect(
+      tester
+          .widgetList<Slider>(find.byType(Slider))
+          .any(
+            (slider) =>
+                slider.max == 16 && slider.divisions == 15 && slider.value == 4,
+          ),
+      isTrue,
+    );
+    await tester.scrollUntilVisible(
+      find.text('统一图片尺寸'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
     final normalize = tester.widget<SwitchListTile>(
       find.widgetWithText(SwitchListTile, '统一图片尺寸'),
     );
     expect(normalize.value, isTrue);
-    expect(
-      tester.widgetList<Slider>(find.byType(Slider)).any(
-            (slider) =>
-                slider.max == 16 &&
-                slider.divisions == 15 &&
-                slider.value == 4,
-          ),
-      isTrue,
-    );
   });
 
   testWidgets('修改设置后退出会询问保存，取消与不保存均可用', (tester) async {

@@ -25,12 +25,12 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: AccountsPage()));
     await tester.pump();
     expect(find.textContaining('暂无账号'), findsOneWidget);
-    expect(find.byType(FloatingActionButton), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '添加账号'), findsOneWidget);
   });
 
   testWidgets('账号输入框保持舒适间距', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: AccountsPage()));
-    await tester.tap(find.byType(FloatingActionButton));
+    await tester.tap(find.widgetWithText(FilledButton, '添加账号'));
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
     expect(fields, findsNWidgets(5));

@@ -206,11 +206,13 @@ class _KeysPageState extends State<KeysPage> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _edit(),
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('添加密钥'),
-      ),
+      floatingActionButton: _keys.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => _edit(),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('添加密钥'),
+            ),
       body: _keys.isEmpty
           ? AppEmptyState(
               icon: Icons.key_rounded,
@@ -224,7 +226,7 @@ class _KeysPageState extends State<KeysPage> {
             )
           : Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 920),
+                constraints: const BoxConstraints(maxWidth: 720),
                 child: ListView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
                   itemCount: _keys.length,

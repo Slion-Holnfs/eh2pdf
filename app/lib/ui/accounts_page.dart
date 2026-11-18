@@ -360,11 +360,13 @@ class _AccountsPageState extends State<AccountsPage> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _edit(),
-        icon: const Icon(Icons.person_add_alt_1_rounded),
-        label: const Text('添加账号'),
-      ),
+      floatingActionButton: _accounts.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => _edit(),
+              icon: const Icon(Icons.person_add_alt_1_rounded),
+              label: const Text('添加账号'),
+            ),
       body: _accounts.isEmpty
           ? AppEmptyState(
               icon: Icons.person_add_alt_1_rounded,
@@ -378,7 +380,7 @@ class _AccountsPageState extends State<AccountsPage> {
             )
           : Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 920),
+                constraints: const BoxConstraints(maxWidth: 720),
                 child: ListView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
                   itemCount: _accounts.length,

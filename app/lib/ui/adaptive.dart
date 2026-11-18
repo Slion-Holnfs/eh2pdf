@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 class AppBreakpoints {
   const AppBreakpoints._();
-  static const double compact = 700;
+  static const double compact = 600;
+  static const double medium = 720;
   static const double wide = 1100;
+  static const double shortHeight = 500;
 }
 
 /// 给桌面页面设置舒适的最大阅读宽度，移动端仍使用完整可用宽度。
@@ -11,7 +13,7 @@ class AdaptivePageBody extends StatelessWidget {
   const AdaptivePageBody({
     super.key,
     required this.child,
-    this.maxWidth = 1040,
+    this.maxWidth = 720,
     this.padding = const EdgeInsets.all(16),
   });
 
@@ -46,42 +48,40 @@ class AppEmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Padding(
-          padding: const EdgeInsets.all(32),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 72,
-                height: 72,
+                width: 52,
+                height: 52,
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(22),
+                  color: colors.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: colors.outlineVariant),
                 ),
-                child: Icon(
-                  icon,
-                  size: 34,
-                  color: theme.colorScheme.onPrimaryContainer,
-                ),
+                child: Icon(icon, size: 24, color: colors.primary),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 12),
               Text(
                 title,
-                style: theme.textTheme.titleLarge,
+                style: theme.textTheme.titleMedium,
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 4),
               Text(
                 message,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
                 ),
                 textAlign: TextAlign.center,
               ),
-              if (action != null) ...[const SizedBox(height: 20), action!],
+              if (action != null) ...[const SizedBox(height: 14), action!],
             ],
           ),
         ),
@@ -106,9 +106,9 @@ class SectionHeader extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: theme.textTheme.titleLarge),
+              Text(title, style: theme.textTheme.titleMedium),
               if (subtitle != null) ...[
-                const SizedBox(height: 3),
+                const SizedBox(height: 2),
                 Text(
                   subtitle!,
                   style: theme.textTheme.bodySmall?.copyWith(

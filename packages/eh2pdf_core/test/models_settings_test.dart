@@ -20,7 +20,7 @@ void main() {
       expect(s.enablePreview, isTrue);
       expect(s.themeMode, 'system');
       expect(s.dynamicColor, isFalse);
-      expect(s.themeSeedColor, 0xFF667A16);
+      expect(s.themeSeedColor, 0xFF566843);
       expect(s.logLevel, 'info');
       expect(s.clearCacheOnExit, isFalse);
     });
@@ -79,7 +79,7 @@ void main() {
       expect(r.enablePreview, isTrue);
       expect(r.themeMode, 'system');
       expect(r.dynamicColor, isFalse);
-      expect(r.themeSeedColor, 0xFF667A16);
+      expect(r.themeSeedColor, 0xFF566843);
       expect(r.logLevel, 'info');
     });
 
@@ -90,7 +90,7 @@ void main() {
       });
       expect(r.themeMode, 'system');
       expect(r.dynamicColor, isTrue);
-      expect(r.themeSeedColor, 0xFF667A16);
+      expect(r.themeSeedColor, 0xFF566843);
       expect(r.logLevel, 'info');
     });
 
@@ -103,7 +103,7 @@ void main() {
       final invalid = AppSettings.fromJson(const {
         'appearance': {'seed_color': 0x1FFFFFFFF},
       });
-      expect(invalid.themeSeedColor, 0xFF667A16);
+      expect(invalid.themeSeedColor, 0xFF566843);
     });
 
     test('升级时忽略已移除的域名前置历史配置', () {

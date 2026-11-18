@@ -60,6 +60,7 @@ class EhCoverImage extends StatefulWidget {
 class _EhCoverImageState extends State<EhCoverImage> {
   Uint8List? _bytes;
   bool _failed = false;
+  int _loadSeq = 0;
 
   @override
   void initState() {
@@ -72,7 +73,9 @@ class _EhCoverImageState extends State<EhCoverImage> {
     super.didUpdateWidget(old);
     if (old.url != widget.url ||
         old.cookie != widget.cookie ||
-        old.proxy != widget.proxy) {
+        old.proxy != widget.proxy ||
+        old.userAgent != widget.userAgent ||
+        old.domainFronting != widget.domainFronting) {
       _bytes = null;
       _failed = false;
       _load();
@@ -80,6 +83,7 @@ class _EhCoverImageState extends State<EhCoverImage> {
   }
 
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     try {
       final fetcher = CoverFetcher(
         cookie: widget.cookie,
@@ -88,9 +92,14 @@ class _EhCoverImageState extends State<EhCoverImage> {
         domainFronting: widget.domainFronting,
       );
       final bytes = await fetcher.fetch(widget.url);
-      if (mounted) setState(() => _bytes = bytes);
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _bytes = bytes;
+        _failed = bytes == null;
+      });
     } catch (_) {
-      if (mounted) setState(() => _failed = true);
+      if (!mounted || seq != _loadSeq) return;
+      setState(() => _failed = true);
     }
   }
 

@@ -25,12 +25,12 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: KeysPage()));
     await tester.pump();
     expect(find.textContaining('暂无归档密钥'), findsOneWidget);
-    expect(find.byType(FloatingActionButton), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '添加密钥'), findsOneWidget);
   });
 
   testWidgets('密钥输入框保持舒适间距', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: KeysPage()));
-    await tester.tap(find.byType(FloatingActionButton));
+    await tester.tap(find.widgetWithText(FilledButton, '添加密钥'));
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
     expect(fields, findsNWidgets(2));

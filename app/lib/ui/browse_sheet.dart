@@ -10,8 +10,9 @@ import 'dart:async';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
-import '../state.dart';
 import '../services/search_history.dart';
+import '../state.dart';
+import 'choice_field.dart';
 import 'cover_image.dart';
 
 List<GalleryEntry> appendUniqueGalleryEntries(
@@ -459,33 +460,31 @@ class _BrowseSheetState extends State<BrowseSheet> {
                   ),
                   if (accounts.isNotEmpty) ...[
                     const SizedBox(width: 8),
-                    DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        isDense: true,
-                        value: selectedAccount,
-                        items: [
-                          for (final a in accounts)
-                            DropdownMenuItem(
-                              value: a.name,
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 150,
-                                ),
-                                child: Text(
-                                  a.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                    ChoiceField<String>(
+                      compact: true,
+                      isExpanded: false,
+                      isDense: true,
+                      value: selectedAccount,
+                      items: [
+                        for (final a in accounts)
+                          DropdownMenuItem(
+                            value: a.name,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 150),
+                              child: Text(
+                                a.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                        ],
-                        onChanged: state.browseLoading
-                            ? null
-                            : (v) {
-                                setState(() => _account = v);
-                                _fetch(reset: true);
-                              },
-                      ),
+                          ),
+                      ],
+                      onChanged: state.browseLoading
+                          ? null
+                          : (v) {
+                              setState(() => _account = v);
+                              _fetch(reset: true);
+                            },
                     ),
                   ],
                   IconButton(

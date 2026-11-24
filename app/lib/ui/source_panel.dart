@@ -3,10 +3,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/venera_library.dart';
 import '../state.dart';
+import 'choice_field.dart';
 
 part 'source_accounts_page.dart';
 
-enum _EntryTab { id, link, search, favorites }
+enum _EntryTab { id, link }
 
 String _profileLabel(String id) => id == 'default' ? '默认档案' : id;
 
@@ -1443,8 +1444,6 @@ class _SourcePanelState extends State<SourcePanel> {
   String _tabLabel(_EntryTab tab) => switch (tab) {
     _EntryTab.id => '作品ID',
     _EntryTab.link => '链接',
-    _EntryTab.search => '搜索',
-    _EntryTab.favorites => '收藏夹',
   };
 
   Widget _buildDirectInput(ThemeData theme, {required bool isLink}) {
@@ -2021,23 +2020,27 @@ class _CompactDropdown<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final hasMatch = items.any((item) => item.value == value);
-    return InputDecorator(
+    return ChoiceField(
+      value: value,
+      isDense: true,
+      isExpanded: true,
+      enabled: enabled,
+      items: items,
+      onChanged: enabled ? onChanged : null,
       decoration: InputDecoration(
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
           borderSide: BorderSide(color: cs.outlineVariant),
         ),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<T>(
-          value: hasMatch ? value : null,
-          isDense: true,
-          isExpanded: true,
-          items: items,
-          onChanged: enabled ? onChanged : null,
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: BorderSide(color: cs.outlineVariant),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: BorderSide(color: cs.primary, width: 1.5),
         ),
       ),
     );

@@ -17,7 +17,7 @@ class _AboutPageState extends State<AboutPage> {
     _AboutFeature(
       icon: Icons.extension_outlined,
       title: 'Venera 图源与默认目录',
-      description: '支持 Venera 图源体系，内置 jsDelivr 默认图源目录，便于浏览、安装与更新可用图源。',
+      description: '支持 Venera 图源与 jsDelivr 默认目录，搜索、收藏及转换前预览展示站点提供的作者、评分与高亮标签。',
     ),
     _AboutFeature(
       icon: Icons.dns_outlined,
@@ -27,7 +27,7 @@ class _AboutPageState extends State<AboutPage> {
     _AboutFeature(
       icon: Icons.photo_library_outlined,
       title: '本地图片与格式导出',
-      description: '支持本地图片整理、排序与预览，并可按需导出为 PDF 或 CBZ 归档文件。',
+      description: '支持本地图片整理、排序与预览，可导出为 PDF（可选密码保护）或 CBZ 归档文件。',
     ),
     _AboutFeature(
       icon: Icons.lock_outline_rounded,

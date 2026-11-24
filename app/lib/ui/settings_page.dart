@@ -46,6 +46,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late bool _clearCacheOnExit;
   late double _jpegQuality;
   late bool _normalizeImageSize;
+  late bool _pdfEncryption;
   late String _logLevel;
   late String _savedDraft;
   bool _allowPop = false;
@@ -73,6 +74,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _clearCacheOnExit = s.clearCacheOnExit;
     _jpegQuality = s.jpegQuality.toDouble();
     _normalizeImageSize = s.normalizeImageSize;
+    _pdfEncryption = s.pdfEncryption;
     _logLevel = s.logLevel;
     _savedDraft = _draftSnapshot();
     for (final controller in [
@@ -131,6 +133,7 @@ class _SettingsPageState extends State<SettingsPage> {
     'clearCacheOnExit': _clearCacheOnExit,
     'jpegQuality': _jpegQuality,
     'normalizeImageSize': _normalizeImageSize,
+    'pdfEncryption': _pdfEncryption,
     'logLevel': _logLevel,
   });
 
@@ -213,6 +216,7 @@ class _SettingsPageState extends State<SettingsPage> {
         pdfCover: s.pdfCover,
         jpegQuality: _jpegQuality.round(),
         normalizeImageSize: _normalizeImageSize,
+        pdfEncryption: _pdfEncryption,
         cjkFont: _cjkFont.text.trim().isEmpty ? null : _cjkFont.text.trim(),
         userAgent: _userAgent.text.trim().isEmpty
             ? null
@@ -467,6 +471,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 value: _normalizeImageSize,
                 onChanged: (value) =>
                     setState(() => _normalizeImageSize = value),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('PDF 加密'),
+                subtitle: const Text('合成前设置密码，仅对 PDF 生效'),
+                value: _pdfEncryption,
+                onChanged: (value) => setState(() => _pdfEncryption = value),
               ),
               _buildSliderControl(
                 label: 'JPEG 质量：${_jpegQuality.round()}',

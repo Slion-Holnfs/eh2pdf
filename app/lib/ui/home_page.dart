@@ -16,6 +16,7 @@ import 'adaptive.dart';
 import 'confirm_dialog.dart';
 import 'folder_picker_page.dart';
 import 'page_order_page.dart';
+import 'pdf_password_sheet.dart';
 import 'preview_sheet.dart';
 import 'settings_page.dart';
 import 'source_panel.dart';
@@ -1179,7 +1180,11 @@ class _TaskCard extends StatelessWidget {
       'waiting_build' => '等待合成',
       _ => '下载中',
     },
-    TaskState.awaitingConfirm => task.stage == 'review_pages' ? '待校序' : '待确认',
+    TaskState.awaitingConfirm => switch (task.stage) {
+      'review_pages' => '待校序',
+      'pdf_password' => '待设密码',
+      _ => '待确认',
+    },
     TaskState.paused => '已暂停',
     TaskState.done => '已完成',
     TaskState.failed => '失败',
@@ -1215,6 +1220,12 @@ class _TaskCard extends StatelessWidget {
             (task.pageTotal > 0
                 ? '共 ${task.pageTotal} 页待校序，确认后开始合成'
                 : '等待校对页面顺序，确认后开始合成');
+      } else if (task.state == TaskState.awaitingConfirm &&
+          task.stage == 'pdf_password') {
+        statusLine =
+            (task.progressText != null && task.progressText!.isNotEmpty)
+            ? task.progressText
+            : '已开启 PDF 加密，设置密码后开始合成';
       } else if (isBuilding) {
         final pct = (progress * 100).round();
         statusLine =
@@ -1489,6 +1500,9 @@ class _TaskCard extends StatelessWidget {
             icon: const Icon(Icons.reorder_rounded, size: 16),
             label: const Text('校对顺序'),
           )
+        else if (task.state == TaskState.awaitingConfirm &&
+            task.stage == 'pdf_password')
+          _PdfPasswordActionButton(task: task)
         else if (task.state == TaskState.awaitingConfirm)
           TextButton(
             onPressed: () => showModalBottomSheet<void>(
@@ -1529,6 +1543,67 @@ class _TaskCard extends StatelessWidget {
           cancel,
         delete,
       ],
+    );
+  }
+}
+
+class _PdfPasswordActionButton extends StatefulWidget {
+  const _PdfPasswordActionButton({required this.task});
+
+  final ConvertTask task;
+
+  @override
+  State<_PdfPasswordActionButton> createState() =>
+      _PdfPasswordActionButtonState();
+}
+
+class _PdfPasswordActionButtonState extends State<_PdfPasswordActionButton> {
+  static final Set<Object> _activeTaskIds = <Object>{};
+  Object? _lockedTaskId;
+
+  bool get _busy => _activeTaskIds.contains(widget.task.id);
+
+  @override
+  void dispose() {
+    final locked = _lockedTaskId;
+    if (locked != null) {
+      _activeTaskIds.remove(locked);
+      _lockedTaskId = null;
+    }
+    super.dispose();
+  }
+
+  Future<void> _onPressed() async {
+    final taskId = widget.task.id;
+    if (!_activeTaskIds.add(taskId)) return;
+    _lockedTaskId = taskId;
+    if (mounted) setState(() {});
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final password = await showPdfPasswordSheet(context);
+      if (password == null || password.isEmpty) return;
+      await AppState.instance.setPdfPassword(taskId, password);
+    } catch (_) {
+      if (messenger != null && messenger.mounted) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('设置 PDF 密码失败，请重试')),
+        );
+      }
+    } finally {
+      _activeTaskIds.remove(taskId);
+      if (_lockedTaskId == taskId) {
+        _lockedTaskId = null;
+      }
+      if (mounted) setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton.tonalIcon(
+      onPressed: _busy ? null : _onPressed,
+      icon: const Icon(Icons.lock_outline_rounded, size: 16),
+      label: const Text('设置 PDF 密码'),
     );
   }
 }

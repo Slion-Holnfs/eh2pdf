@@ -107,6 +107,7 @@ class DownloadManager {
     switch (source) {
       case 'aah':
         return _downloadAahOnly(u, meta, cacheRoot,
+            dltype: dltype,
             onArchiveProgress: onArchiveProgress,
             cancelToken: cancelToken,
             resumeId: resumeId);
@@ -175,6 +176,7 @@ class DownloadManager {
     ParsedUrl u,
     GalleryMeta meta,
     String cacheRoot, {
+    String dltype = 'org',
     void Function(double frac, String text)? onArchiveProgress,
     CancelToken? cancelToken,
     String? resumeId,
@@ -182,6 +184,7 @@ class DownloadManager {
     final aahKeys = pool?.keys ?? const <AahKey>[];
     if (aahKeys.any((k) => k.enabled)) {
       return _downloadAah(u, meta, cacheRoot,
+          dltype: dltype,
           onArchiveProgress: onArchiveProgress,
           cancelToken: cancelToken,
           resumeId: resumeId);
@@ -251,6 +254,7 @@ class DownloadManager {
     if (aahKeys.any((k) => k.enabled)) {
       try {
         return await _downloadAah(u, meta, cacheRoot,
+            dltype: dltype,
             onArchiveProgress: onArchiveProgress,
             cancelToken: cancelToken,
             resumeId: resumeId);
@@ -296,6 +300,7 @@ class DownloadManager {
     ParsedUrl u,
     GalleryMeta meta,
     String cacheRoot, {
+    String dltype = 'org',
     void Function(double frac, String text)? onArchiveProgress,
     CancelToken? cancelToken,
     String? resumeId,
@@ -303,8 +308,9 @@ class DownloadManager {
     final key = await pool!.acquire();
     final onBytes = _bytesReporter(onArchiveProgress);
     final suffix = resumeId == null ? '' : '-${_safeResumeId(resumeId)}';
-    final partPath = p.join(cacheRoot, '${u.gid}', '.aah$suffix.part');
-    final statePath = p.join(cacheRoot, '${u.gid}', '.aah$suffix.json');
+    final prefix = dltype == 'res' ? '.aah.res' : '.aah';
+    final partPath = p.join(cacheRoot, '${u.gid}', '$prefix$suffix.part');
+    final statePath = p.join(cacheRoot, '${u.gid}', '$prefix$suffix.json');
     AahParseResult? parsed;
     var resumed = false;
     try {
@@ -315,7 +321,7 @@ class DownloadManager {
           galleryId: u.gid,
           galleryKey: meta.token,
         );
-        url = parsed.archiveUrl;
+        url = parsed.downloadUrl(dltype);
         await _writeResumeUrl(statePath, u, meta, url);
       } else {
         resumed = true;
@@ -341,8 +347,9 @@ class DownloadManager {
           galleryKey: meta.token,
           force: true,
         );
-        await _writeResumeUrl(statePath, u, meta, parsed.archiveUrl);
-        zip = await aahClient.downloadArchive(parsed.archiveUrl,
+        url = parsed.downloadUrl(dltype);
+        await _writeResumeUrl(statePath, u, meta, url);
+        zip = await aahClient.downloadArchive(url,
             cancelToken: cancelToken,
             onBytes: onBytes,
             partPath: partPath,
@@ -369,7 +376,7 @@ class DownloadManager {
       return DownloadResult(
         imagePaths: paths,
         provenance:
-            'aah($detail${parsed?.gpCost != null ? ',GP=${parsed!.gpCost}' : ''})',
+            'aah($dltype,$detail${parsed?.gpCost != null ? ',GP=${parsed!.gpCost}' : ''})',
       );
     } on DownloadInterrupt {
       // 暂停/取消不惩罚密钥，但必须释放租约，否则恢复会跳过 AAH。

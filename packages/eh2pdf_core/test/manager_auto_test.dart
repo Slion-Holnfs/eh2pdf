@@ -217,6 +217,61 @@ void main() {
     expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
   });
 
+  for (final source in ['aah', 'auto']) {
+    test(
+        'AAH resampled archive, source $source, keeps original resume data separate',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('aah_res_');
+      addTearDown(() => dir.delete(recursive: true));
+      final gallery = Directory('${dir.path}/1')..createSync();
+      final old = File('${gallery.path}/.aah-task.part')
+        ..writeAsStringSync('original');
+      final saved = File('${gallery.path}/.aah-task.json')
+        ..writeAsStringSync(jsonEncode({
+          'gid': 1,
+          'token': 'aaaaaaaaaa',
+          'url': 'https://a.hath.network/old/2'
+        }));
+      final a = _RouterAdapter((r) {
+        if (r.path.endsWith('/api/v1/parse'))
+          return (
+            status: 200,
+            body: jsonEncode({
+              'archive_url':
+                  'https://a.hath.network/key%2Fpart/2?ticket=x&autostart=1'
+            }),
+            bytes: null
+          );
+        expect(r.uri.pathSegments, ['key/part', '3']);
+        expect(r.uri.queryParameters, {'ticket': 'x', 'start': '1'});
+        return (status: 200, body: '', bytes: zip);
+      });
+      final unused =
+          _RouterAdapter((_) => throw StateError('unexpected fallback'));
+      final result = await manager(direct: unused, official: unused, aah: a)
+          .download(
+              u: parsed,
+              meta: meta,
+              cacheRoot: dir.path,
+              mode: DownloadMode.archive,
+              source: source,
+              dltype: 'res',
+              resumeId: 'task');
+      expect(result.provenance, startsWith('aah(res,'));
+      expect(result.imagePaths, hasLength(1));
+      expect(old.readAsStringSync(), 'original');
+      expect(saved.existsSync(), true);
+      expect(unused.calls, isEmpty);
+    });
+  }
+  test('AAH cannot silently substitute original for unrecognized resample link',
+      () {
+    const result = AahParseResult(
+        cached: true, archiveUrl: 'https://a.hath.network/12?ticket=2');
+    expect(() => result.downloadUrl('res'), throwsA(isA<AahException>()));
+    expect(result.downloadUrl('org'), result.archiveUrl);
+  });
+
   test('自动:直下+AAH 失败 → 官方归档', () async {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));

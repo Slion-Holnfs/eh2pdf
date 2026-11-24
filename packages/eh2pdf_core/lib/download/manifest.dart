@@ -136,7 +136,7 @@ class GalleryManifest {
 
 final _cacheFileName = RegExp(
   r'^(?:\d{3,}\.(?:jpe?g|png|webp|gif|avif|bmp|tiff?|part)|manifest\.json(?:\.tmp\.\d+)?|'
-  r'\.(?:aah(?:-[\w-]+)?|official-(?:org|res))\.(?:json|part(?:\.segment\.\d+|\.segments\.json)?))$',
+  r'\.(?:aah(?:\.res)?(?:-[\w-]+)?|official-(?:org|res))\.(?:json|part(?:\.segment\.\d+|\.segments\.json)?))$',
   caseSensitive: false,
 );
 

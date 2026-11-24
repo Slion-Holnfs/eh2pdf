@@ -46,6 +46,23 @@ class AahParseResult {
   final bool cached;
   final int? gpCost;
   final String archiveUrl;
+
+  String downloadUrl(String dltype) {
+    if (dltype == 'org') return archiveUrl;
+    if (dltype != 'res') throw ArgumentError.value(dltype, 'dltype');
+    final uri = Uri.parse(archiveUrl);
+    final segments = uri.pathSegments.toList();
+    if (segments.isEmpty || !{'2', '3'}.contains(segments.last)) {
+      throw AahException('该节点返回的地址没有重采样归档入口');
+    }
+    segments[segments.length - 1] = '3';
+    final query = Map<String, dynamic>.from(uri.queryParametersAll)
+      ..remove('autostart');
+    query.putIfAbsent('start', () => '1');
+    return uri
+        .replace(pathSegments: segments, queryParameters: query)
+        .toString();
+  }
 }
 
 class AahClient {

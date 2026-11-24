@@ -88,7 +88,7 @@ class ConvertCommand extends Command<void> {
       ..addOption('dltype',
           defaultsTo: 'org',
           allowed: ['org', 'res'],
-          help: '官方归档类型(org=原图,res=1280px 重采样)')
+          help: '归档类型（AAH、官方均支持，org=原图，res=重采样）')
       ..addOption('size',
           defaultsTo: 'resample',
           allowed: ['resample', 'original'],

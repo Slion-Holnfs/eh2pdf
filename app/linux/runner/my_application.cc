@@ -2,6 +2,7 @@
 
 #include <flutter_linux/flutter_linux.h>
 #include <gio/gio.h>
+#include <webkit2/webkit2.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -37,6 +38,33 @@ struct _MyApplication {
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+// Wait for WebKit's clear operation before opening the next account's window.
+static void reset_login_browser(FlMethodChannel*, FlMethodCall* call, gpointer) {
+  if (g_strcmp0(fl_method_call_get_name(call), "reset") != 0) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  // A WebView must initialize and own WebKit's network session while clearing.
+  auto* view = WEBKIT_WEB_VIEW(g_object_ref_sink(webkit_web_view_new()));
+  g_object_set_data_full(G_OBJECT(call), "login-reset-view", view, g_object_unref);
+  auto* manager = webkit_web_context_get_website_data_manager(
+      webkit_web_view_get_context(view));
+  webkit_website_data_manager_clear(
+      manager, WEBKIT_WEBSITE_DATA_ALL, 0, nullptr,
+      [](GObject* object, GAsyncResult* result, gpointer data) {
+        g_autoptr(FlMethodCall) pending = FL_METHOD_CALL(data);
+        g_autoptr(GError) error = nullptr;
+        if (webkit_website_data_manager_clear_finish(
+                WEBKIT_WEBSITE_DATA_MANAGER(object), result, &error)) {
+          fl_method_call_respond_success(pending, nullptr, nullptr);
+        } else {
+          fl_method_call_respond_error(pending, "web_storage",
+                                       error->message, nullptr, nullptr);
+        }
+      },
+      g_object_ref(call));
+}
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
@@ -100,6 +128,12 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  g_autoptr(FlStandardMethodCodec) login_codec = fl_standard_method_codec_new();
+  g_autoptr(FlMethodChannel) login_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "org.slion.eh2pdf/login_browser", FL_METHOD_CODEC(login_codec));
+  fl_method_channel_set_method_call_handler(login_channel, reset_login_browser,
+                                           nullptr, nullptr);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

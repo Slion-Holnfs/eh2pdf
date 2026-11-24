@@ -20,6 +20,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        registerLoginBrowser(engine, applicationContext)
         MethodChannel(engine.dartExecutor.binaryMessenger, "org.slion.eh2pdf/device")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

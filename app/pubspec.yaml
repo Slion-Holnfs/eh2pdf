@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.8.0+16
+version: 1.9.0+17
 
 environment:
   sdk: ^3.13.1
@@ -71,9 +71,8 @@ dependencies:
   ffi: ^2.2.0
   # Windows DPAPI(v10 密钥解保护;仅 Windows 运行时调用)
   win32: ^6.4.0
-  # Android 应用内 WebView 浏览器登录(参考 JHenTai)
   webview_flutter: ^4.14.1
-  webview_cookie_manager: ^2.0.6
+  desktop_webview_window: ^0.4.3
   # Material 3 系统动态色：Android 12+ 使用壁纸色板，桌面使用系统强调色。
   dynamic_color: ^1.9.0
   # Seal 风格预设按钮所需的 HCT 色阶生成。

@@ -26,8 +26,10 @@ class _Host {
     this.http,
     this.trackSession,
     this.taskSettings,
-    this.validateAccount,
-  ) : cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
+    this.validateAccount, {
+    this.gallery,
+  }) : cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
+  final _GalleryDocuments? gallery;
   final Directory dir, settingsDir;
   final _Cookies cookies;
   final HttpClient http;
@@ -50,6 +52,10 @@ class _Host {
   }
 
   bool stopped = false;
+  // Non-null only while a user-initiated availability probe runs.
+  List<int>? probeResponses;
+  bool probingAccount = false;
+  bool probeSentCredentials = false;
   final pending = <Future<dynamic>>{};
   final timers = <Timer, Completer<void>>{};
   void stop() {
@@ -105,8 +111,29 @@ class _Host {
   dynamic _dispatch(Map m) {
     File slot(String type, String key) => _slot(dir, type, key);
     switch (m['method']) {
+      case 'probe_page':
+        return _probePage(m['url'] as String);
+      case 'probe_begin':
+        probingAccount = m['account'] == true;
+        probeSentCredentials = false;
+        probeResponses = [];
+        return null;
+      case 'probe_authenticated':
+        return probeSentCredentials;
+      case 'probe_responses':
+        return probeResponses ?? const <int>[];
       case 'http':
         return network(m);
+      case 'gallery_detail':
+        return gallery?.detail(m['id'].toString());
+      case 'gallery_previews':
+        return gallery?.previews(
+              this,
+              (m['ids'] as List).cast<String>(),
+              details: m['details'] == true,
+              listTags: m['tags'] as Map? ?? const {},
+            ) ??
+            const {};
       case 'load_data':
         return _read(slot('data', m['data_key']));
       case 'save_data':
@@ -188,7 +215,10 @@ class _Host {
         final id = (m['doc'] ?? m['key']) as int;
         if (m['function'] == 'parse') {
           if (docs.length >= 32) docs.remove(docs.keys.first);
-          docs[id] = _Html(html.parse(m['data']));
+          final body = m['data'] as String;
+          final document = html.parse(body);
+          gallery?.parsed(body, document);
+          docs[id] = _Html(document);
           return null;
         }
         if (m['function'] == 'dispose') {
@@ -286,6 +316,19 @@ class _Host {
     };
   }
 
+  Future<Map<String, String>> _probePage(String url) async {
+    final r = await network({
+      'url': url,
+      'http_method': 'GET',
+    }, maxBytes: 4 << 20);
+    return {
+      'url': r['url'] as String,
+      'title':
+          html.parse(r['body'] as String).querySelector('title')?.text.trim() ??
+          '',
+    };
+  }
+
   Future<Map> network(
     Map m, {
     Future<void> Function(HttpClientResponse)? streamTo,
@@ -310,13 +353,44 @@ class _Host {
           req.headers.set(h.key, h.value);
         }
       }
-      if (req.headers.value('cookie') == null) {
-        final cs = cookies.forUrl(uri);
-        if (cs.isNotEmpty) {
-          req.headers.set(
-            'cookie',
-            cs.map((e) => "${e['name']}=${e['value']}").join('; '),
-          );
+      // Scripts can add a preference cookie (e.g. nw=1) to a signed-in
+      // request. Explicit names override the jar; the rest still belong to
+      // the destination's domain/path and must be looked up again on redirect.
+      final explicit = (req.headers['cookie'] ?? [])
+          .expand((h) => h.split(';'))
+          .map((e) => e.trim())
+          .where((e) => e.indexOf('=') > 0)
+          .toList();
+      final names = explicit
+          .map((e) => e.substring(0, e.indexOf('=')).trim())
+          .toSet();
+      final useJar =
+          req.headers['cookie']?.any((h) => h.trim().isNotEmpty) ?? true;
+      final outgoing = [
+        ...explicit,
+        if (useJar)
+          for (final c in cookies.forUrl(uri))
+            if (!names.contains(c['name'])) "${c['name']}=${c['value']}",
+      ];
+      if (outgoing.isNotEmpty) {
+        req.headers.set('cookie', outgoing.join('; '));
+      }
+      if (probingAccount && !probeSentCredentials) {
+        req.headers.forEach((name, values) {
+          if (RegExp(
+                r'authorization|token|api[-_]?key|session|^cookie$',
+                caseSensitive: false,
+              ).hasMatch(name) &&
+              values.any((v) => v.isNotEmpty))
+            probeSentCredentials = true;
+        });
+        if (uri.queryParameters.keys.any(
+          (name) => RegExp(
+            r'^(?:access[-_]?token|api[-_]?key|token)$',
+            caseSensitive: false,
+          ).hasMatch(name),
+        )) {
+          probeSentCredentials = true;
         }
       }
       if (data != null && method != 'GET' && method != 'HEAD') {
@@ -364,6 +438,7 @@ class _Host {
         continue;
       }
       if (streamTo != null) {
+        probeResponses?.add(res.statusCode);
         await streamTo(res);
         return {'status': res.statusCode};
       }
@@ -373,13 +448,44 @@ class _Host {
       res.headers.forEach(
         (name, values) => responseHeaders[name] = values.join(','),
       );
+      final body = m['bytes'] == true
+          ? bytes
+          : utf8.decode(bytes, allowMalformed: true);
+      if (probeResponses != null) {
+        var status = res.statusCode;
+        if (status == 200 && body is String) {
+          final start = body.substring(0, min(body.length, 12288));
+          if (RegExp(
+            r'<title[^>]*>\s*(Just a moment|Attention Required)',
+            caseSensitive: false,
+          ).hasMatch(start)) {
+            status = 403;
+          } else if (probingAccount &&
+              (RegExp(
+                    r'This page requires you to log on',
+                    caseSensitive: false,
+                  ).hasMatch(start) ||
+                  (RegExp(
+                        r'(?:login|sign[-_]?in)',
+                        caseSensitive: false,
+                      ).hasMatch(uri.path) &&
+                      RegExp(
+                        r"""<input[^>]+type\s*=\s*["']?password""",
+                        caseSensitive: false,
+                      ).hasMatch(start)))) {
+            status = 401;
+          }
+        }
+        probeResponses!.add(status);
+      }
+      if (body is String && res.statusCode == HttpStatus.ok) {
+        gallery?.received(uri, body);
+      }
       return {
         'status': res.statusCode,
         'url': uri.toString(),
         'headers': responseHeaders,
-        'body': m['bytes'] == true
-            ? bytes
-            : utf8.decode(bytes, allowMalformed: true),
+        'body': body,
       };
     }
     throw const HttpException('重定向次数过多');

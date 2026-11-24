@@ -7,6 +7,7 @@
 library;
 
 import 'package:html/parser.dart' as html_parser;
+import '../models.dart';
 
 /// 单个关注标签条目。
 class WatchedTag {
@@ -53,6 +54,12 @@ class MyTags {
 
   /// 标签是否处于关注(watched)状态。
   bool isWatched(String ns, String key) => byTag['$ns:$key']?.watched ?? false;
+
+  Map<String, String> get watchedColors => {
+        if (enabled)
+          for (final tag in tags)
+            if (tag.watched) tag.tag: tag.color ?? defaultColor ?? '#3377FF',
+      };
 
   /// 解析 mytags.php HTML(选择器与 JHenTai
   /// myTagsPage2TagSetNamesAndTagSetsAndApikey 一致)。
@@ -110,6 +117,17 @@ String watchedForegroundFor(String? background) {
   final luminance =
       (0.2126 * rgb.$1 + 0.7152 * rgb.$2 + 0.0722 * rgb.$3) / 255.0;
   return luminance > 0.5 ? '#090909' : '#F1F1F1';
+}
+
+Map<String, Object?> galleryTagAppearance(
+    GalleryTagStyle? inline, String? watchedColor) {
+  if (watchedColor == null) return inline?.toJson() ?? const {};
+  final background = inline?.background ?? watchedColor;
+  return {
+    'background': background,
+    'color': inline?.color ?? watchedForegroundFor(background),
+    if (inline?.vote != null) 'vote': inline!.vote,
+  };
 }
 
 (int, int, int)? _parseHex(String hex) {

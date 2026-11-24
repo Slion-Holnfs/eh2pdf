@@ -6,7 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:dio/dio.dart' show CancelToken;
+import 'package:dio/dio.dart' show CancelToken, Dio;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:enough_convert/enough_convert.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
@@ -26,6 +26,8 @@ part 'venera_archive.dart';
 part 'venera_thumbnails.dart';
 part 'venera_recents.dart';
 part 'venera_gallery.dart';
+part 'venera_diagnostics.dart';
+part 'venera_gallery_metadata.dart';
 part 'venera_host.dart';
 part 'venera_runtime.dart';
 
@@ -53,24 +55,57 @@ class VeneraSource {
   );
 }
 
-class VeneraBook {
+class VeneraBook extends BookMetadata {
   const VeneraBook(
     this.id,
     this.title, {
-    this.cover,
-    this.subtitle,
-    this.tags = const [],
-    this.thumbnailHook = false,
+    super.cover,
+    super.subtitle,
+    super.tags,
+    super.thumbnailHook,
+    super.authors,
+    super.uploader,
+    super.rating,
+    super.tagStyles,
   });
   final String id, title;
-  final String? cover, subtitle;
-  final List<String> tags;
-  final bool thumbnailHook;
+  VeneraBook.fromMetadata(this.id, this.title, BookMetadata data)
+    : super(
+        cover: data.cover,
+        subtitle: data.subtitle,
+        tags: data.tags,
+        thumbnailHook: data.thumbnailHook,
+        authors: data.authors,
+        uploader: data.uploader,
+        rating: data.rating,
+        tagStyles: data.tagStyles,
+      );
 }
 
 class VeneraDetails extends VeneraBook {
   const VeneraDetails(super.id, super.title, this.chapters);
+  VeneraDetails._(String id, String title, this.chapters, BookMetadata data)
+    : super.fromMetadata(id, title, data);
   final List<VeneraBook> chapters;
+
+  VeneraDetails withFallback(VeneraBook? book) {
+    if (book == null) return this;
+    return VeneraDetails._(
+      id,
+      title,
+      chapters,
+      BookMetadata(
+        cover: cover ?? book.cover,
+        subtitle: subtitle ?? book.subtitle,
+        authors: {...authors, ...book.authors}.toList(),
+        uploader: uploader ?? book.uploader,
+        rating: rating ?? book.rating,
+        tags: {...tags, ...book.tags}.toList(),
+        tagStyles: {...book.tagStyles, ...tagStyles},
+        thumbnailHook: thumbnailHook || book.thumbnailHook,
+      ),
+    );
+  }
 }
 
 class VeneraQualityOption {
@@ -446,13 +481,12 @@ class VeneraLibrary {
       VeneraCapabilities.fromMap(await _call(s, 'capabilities'));
   List<VeneraBook> _books(List rows) => [
     for (final r in rows)
-      VeneraBook(
+      VeneraBook.fromMetadata(
         r[0] as String,
         r[1] as String,
-        cover: r.length > 2 ? r[2] as String? : null,
-        subtitle: r.length > 3 ? r[3] as String? : null,
-        tags: r.length > 4 ? (r[4] as List).cast<String>() : const [],
-        thumbnailHook: r.length > 5 && r[5] == true,
+        r.length > 2
+            ? BookMetadata.fromJson(r[2] as Map)
+            : const BookMetadata(),
       ),
   ];
   Future<VeneraPage> _page(
@@ -509,15 +543,34 @@ class VeneraLibrary {
     String? linkHost,
   ) async {
     if (id.isEmpty) throw const FormatException('作品标识为空');
-    final r = await _call(s, 'details', [id, linkHost]);
+    final r = s.isEhGallery
+        ? await _call(s, 'details', [await galleryDetailsUrl(s, id), null])
+        : await _call(s, 'details', [id, linkHost]);
+    final metadata = BookMetadata.fromJson(r[3] as Map);
     final japanese = s.isEhGallery && Config.load().settings.preferJapaneseTitle
-        ? r[3] as String?
+        ? metadata.subtitle
         : null;
-    return VeneraDetails(
+    return VeneraDetails._(
       r[0],
       japanese != null && japanese.isNotEmpty ? japanese : r[1],
       _books(r[2]),
+      metadata,
     );
+  }
+
+  Future<VeneraBook> previewBook(SourceRequest request) async {
+    final snapshot = request.metadata;
+    if (snapshot != null) {
+      return VeneraBook.fromMetadata(request.comicId, request.title, snapshot);
+    }
+    final source = VeneraSource(
+      request.key,
+      request.sourceName ?? request.key,
+      request.version,
+      request.scriptUrl,
+      profileId: request.profileId,
+    );
+    return detailsById(source, request.comicId);
   }
 
   Future<Map<String, dynamic>> settings(VeneraSource s) async =>

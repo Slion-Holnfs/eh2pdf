@@ -50,6 +50,44 @@ void _completeGalleryCookies(Directory session) {
 }
 
 extension VeneraGallery on VeneraLibrary {
+  String? listGalleryUrl(VeneraSource source, String id) {
+    if (!source.isEhGallery) return null;
+    final result = parseGalleryInputs(source, id);
+    if (result.errors.isNotEmpty || result.urls.length != 1) return null;
+    final url = result.urls.single;
+    return parseUrl(url)?.isImagePage == false ? url : null;
+  }
+
+  Future<String> galleryDetailsUrl(VeneraSource source, String input) async {
+    final result = parseGalleryInputs(source, input);
+    if (result.errors.isNotEmpty || result.urls.length != 1) {
+      throw FormatException(result.errors.firstOrNull?.reason ?? '需要单个画廊标识或链接');
+    }
+    final url = result.urls.single;
+    final parsed = parseUrl(url)!;
+    if (!parsed.isImagePage) return url;
+    final account = galleryAccount(source, site: parsed.site);
+    final settings = Config.load().settings;
+    final client = EhClient(
+      session: EhSession(
+        account: account,
+        proxy: account.proxy ?? settings.globalProxy,
+        userAgent: settings.userAgent ?? EhSession.defaultUserAgent,
+      ),
+      limiter: RateLimiter(
+        minInterval: Duration(
+          milliseconds: (account.throttleSeconds * 1000).round(),
+        ),
+      ),
+    );
+    try {
+      final token = await client.resolveGalleryToken(parsed);
+      return Uri.https(parsed.site.host, '/g/${parsed.gid}/$token/').toString();
+    } finally {
+      client.dio.close(force: true);
+    }
+  }
+
   SearchHistoryStore searchHistory(VeneraSource source) {
     final dir = _profile(_dir, source);
     final store = SearchHistoryStore(dataDir: dir.path);
@@ -180,6 +218,7 @@ extension VeneraGallery on VeneraLibrary {
     final values = <String, String>{};
     if (signedIn) {
       for (final c in jar.forUrl(Uri.https(site.host, '/'))) {
+        if (site != EhSite.exhentai && c['name'] == 'igneous') continue;
         values.putIfAbsent(c['name'] as String, () => c['value'] as String);
       }
     }

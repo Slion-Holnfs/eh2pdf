@@ -1,0 +1,97 @@
+import '../models.dart';
+
+/// Display data returned by a source. It is independent of a task's identity.
+class BookMetadata {
+  const BookMetadata({
+    this.cover,
+    this.subtitle,
+    this.authors = const [],
+    this.uploader,
+    this.rating,
+    this.tags = const [],
+    this.tagStyles = const {},
+    this.thumbnailHook = false,
+  });
+
+  final String? cover, subtitle, uploader;
+  final double? rating;
+  final List<String> authors, tags;
+  final Map<String, GalleryTagStyle> tagStyles;
+  final bool thumbnailHook;
+
+  factory BookMetadata.fromJson(Map value) {
+    String? text(Object? v) =>
+        v is String && v.trim().isNotEmpty ? v.trim() : null;
+    List<String> strings(Object? v) => v is List
+        ? v
+            .whereType<String>()
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toSet()
+            .toList()
+        : const [];
+    final tags = strings(value['tags']);
+    final styles = value['tagStyles'];
+    final rating = value['rating'];
+    return BookMetadata(
+      cover: text(value['cover']),
+      subtitle: text(value['subtitle']),
+      uploader: text(value['uploader']),
+      authors:
+          {...strings(value['authors']), ...authorsFromTags(tags)}.toList(),
+      rating: rating is num && rating.isFinite && rating >= 0 && rating <= 5
+          ? rating.toDouble()
+          : null,
+      tags: tags,
+      tagStyles: {
+        if (styles is Map)
+          for (final t in tags)
+            if (styles[t] is Map)
+              t: GalleryTagStyle.fromJson(
+                  Map<String, dynamic>.from(styles[t] as Map))
+      },
+      thumbnailHook: value['thumbnailHook'] == true,
+    );
+  }
+
+  static Iterable<String> authorsFromTags(Iterable<String> tags) sync* {
+    const groups = {
+      'artist',
+      'artists',
+      'author',
+      'authors',
+      'writer',
+      'writers',
+      '作者',
+      '作家',
+      '画师',
+      '畫師',
+      '作画',
+      '作畫',
+      '原作',
+      '작가'
+    };
+    for (final tag in tags) {
+      final split = tag.indexOf(':');
+      if (split > 0 &&
+          groups.contains(tag.substring(0, split).trim().toLowerCase())) {
+        final author = tag.substring(split + 1).trim();
+        if (author.isNotEmpty) yield author;
+      }
+    }
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (cover != null) 'cover': cover,
+        if (subtitle != null) 'subtitle': subtitle,
+        if (authors.isNotEmpty) 'authors': authors,
+        if (uploader != null) 'uploader': uploader,
+        if (rating != null) 'rating': rating,
+        if (tags.isNotEmpty) 'tags': tags,
+        if (tagStyles.isNotEmpty)
+          'tagStyles': {
+            for (final e in tagStyles.entries) e.key: e.value.toJson()
+          },
+        if (thumbnailHook) 'thumbnailHook': true,
+      };
+}

@@ -16,6 +16,7 @@ import '../storage/credential_vault.dart';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 
@@ -33,10 +34,12 @@ import '../download/manifest.dart';
 import '../models.dart';
 import '../parser.dart';
 import '../pdf/build.dart';
+import '../pdf/passwords.dart';
 import '../pdf/cover.dart';
 import '../tags/db.dart';
 import '../tags/translate.dart';
 import 'page_input.dart';
+import 'book_metadata.dart';
 import 'pools.dart';
 
 /// 将搜索页的轻量条目标题替换为 gdata 返回的日语原题。收藏夹不调用
@@ -82,6 +85,7 @@ class ConvertOptions {
     this.quality = 95,
     this.cover = true,
     this.cbz = false,
+    this.encryptPdf = false,
     this.requireConfirm = true,
     this.reviewPages = false,
     this.outputDir,
@@ -107,6 +111,7 @@ class ConvertOptions {
 
   /// 是否同时导出 CBZ。
   final bool cbz;
+  final bool encryptPdf;
 
   /// true 时元数据解析完成后进入 awaitingConfirm,等待 UI 确认(转前预览)。
   final bool requireConfirm;
@@ -131,6 +136,7 @@ class ConvertOptions {
         'quality': quality,
         'cover': cover,
         'cbz': cbz,
+        if (encryptPdf) 'encrypt_pdf': true,
         'require_confirm': requireConfirm,
         'review_pages': reviewPages,
         'output_dir': outputDir,
@@ -146,6 +152,7 @@ class ConvertOptions {
         quality: (json['quality'] as num?)?.toInt() ?? 95,
         cover: json['cover'] as bool? ?? true,
         cbz: json['cbz'] as bool? ?? false,
+        encryptPdf: json['encrypt_pdf'] == true,
         reviewPages: json['review_pages'] == true,
         requireConfirm: json['require_confirm'] as bool? ?? true,
         outputDir: json['output_dir'] as String?,
@@ -167,12 +174,18 @@ class ConvertTask {
   final SourceRequest? sourceRequest;
   List<String> _pages = const [];
   bool _orderApproved = false;
+  String? _pdfPassword;
   List<String> get reviewPages => UnmodifiableListView(_pages);
   String get displayTitle =>
       meta?.title ??
       sourceRequest?.title ??
       (localFolder != null ? p.basename(localFolder!) : url);
   String? get _inputKey {
+    final key = _sourceInputKey;
+    return key != null && options.encryptPdf ? 'protected:$key' : key;
+  }
+
+  String? get _sourceInputKey {
     if (sourceRequest != null) return sourceRequest!.taskUri.toString();
     if (localFolder != null) return url;
     final gallery = parsed;
@@ -262,6 +275,7 @@ class ConvertTask {
           'tags': meta!.tags,
           'category': meta!.category,
           'uploader': meta!.uploader,
+          if (meta!.thumbUrl != null) 'thumb': meta!.thumbUrl,
           'filecount': meta!.filecount,
           'filesize': meta!.filesize,
           'rating': meta!.rating,
@@ -315,6 +329,7 @@ class ConvertTask {
         site: parsed?.site ?? EhSite.ehentai,
         title: json['title'] as String,
         titleJpn: json['title_jpn'] as String?,
+        thumbUrl: json['thumb'] as String?,
         category: json['category'] as String?,
         uploader: json['uploader'] as String?,
         filecount: (json['filecount'] as num?)?.toInt(),
@@ -431,7 +446,7 @@ class Coordinator {
       _pagePoolInst ??= IsolatePool(size: _pdfConcurrency.pageWorkers);
 
   /// 账号 id → 「我的标签」配置缓存(一次拉取,会话内复用)。
-  final Map<String, MyTags?> _myTagsCache = {};
+  final _myTagsCache = <String, ({MyTags? tags, DateTime until})>{};
 
   Stream<CoordinatorEvent> get events => _events.stream;
 
@@ -539,7 +554,31 @@ class Coordinator {
     return true;
   }
 
+  bool setPdfPassword(String id, String password) {
+    final t = taskById(id);
+    if (t == null ||
+        t.stage != 'pdf_password' ||
+        t.state != TaskState.awaitingConfirm ||
+        !t.options.encryptPdf ||
+        t._pages.isEmpty ||
+        !isValidPdfPassword(password)) return false;
+    t._pdfPassword = password;
+    _queueBuild(t, t._pages);
+    _persist(force: true);
+    _pump();
+    return true;
+  }
+
   void _queueBuild(ConvertTask t, List<String> pages) {
+    if (t.options.encryptPdf && t._pdfPassword == null) {
+      t._pages = pages;
+      t.state = TaskState.awaitingConfirm;
+      t.stage = 'pdf_password';
+      t.message = '等待设置 PDF 密码';
+      _emit(t);
+      _persist(force: true);
+      return;
+    }
     t.state = TaskState.running;
     t.stage = 'waiting_build';
     t.message = '等待封装';
@@ -552,7 +591,7 @@ class Coordinator {
     final t = taskById(taskId);
     if (t == null ||
         t.state != TaskState.awaitingConfirm ||
-        t.stage == 'review_pages') return false;
+        (t.stage == 'review_pages' || t.stage == 'pdf_password')) return false;
     if (t.sourceRequest?.sourceName != null) {
       t.confirmed = true;
       t.state = TaskState.queued;
@@ -626,7 +665,7 @@ class Coordinator {
         _pump();
         return true;
       case TaskState.awaitingConfirm:
-        if (t.stage == 'review_pages') {
+        if (t.stage == 'review_pages' || t.stage == 'pdf_password') {
           _setPaused(t);
           return true;
         }
@@ -1033,6 +1072,10 @@ class Coordinator {
             site: EhSite.ehentai,
             sourceUrl: '',
             title: t.displayTitle,
+            uploader: t.sourceRequest?.metadata?.uploader,
+            rating: t.sourceRequest?.metadata?.rating,
+            thumbUrl: t.sourceRequest?.metadata?.cover,
+            tags: t.sourceRequest?.metadata?.tags ?? const [],
             filecount: pages.length);
         return pages;
       }
@@ -1135,15 +1178,22 @@ class Coordinator {
         // 1.6 「我的标签」配置(移植 JHenTai my_tags_setting,按账号缓存):
         // 画廊页 taglist 不携带颜色时,用关注标签配置补高亮
         // (对应 JHenTai details_page_logic._addColor2WatchedTags)。
-        final mtKey = leased.id;
+        final mtKey =
+            '${leased.id}/${sha256.convert(utf8.encode(leased.cookieHeader ?? ''))}';
+        final now = DateTime.now();
+        final cachedTags = _myTagsCache[mtKey];
         MyTags? myTags;
-        if (_myTagsCache.containsKey(mtKey)) {
-          myTags = _myTagsCache[mtKey];
-        } else {
+        if (cachedTags != null && now.isBefore(cachedTags.until)) {
+          myTags = cachedTags.tags;
+        } else if (leased.cookieHeader?.isNotEmpty == true) {
           try {
             myTags = await client.fetchMyTags();
           } catch (_) {}
-          _myTagsCache[mtKey] = myTags;
+          _myTagsCache.removeWhere((_, value) => !now.isBefore(value.until));
+          _myTagsCache[mtKey] = (
+            tags: myTags,
+            until: now.add(Duration(minutes: myTags == null ? 1 : 10))
+          );
         }
 
         // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积/封面)。
@@ -1339,6 +1389,8 @@ class Coordinator {
   /// 封装段:组装 PDF(封面可选)+ 可选 CBZ + 收尾状态。
   /// 与下载段相互独立运行;失败/取消/完成均就地收尾状态。
   Future<void> _postProcess(ConvertTask t, List<String> imagePaths) async {
+    final pdfPassword = t._pdfPassword;
+    t._pdfPassword = null;
     final meta = t.meta;
     if (meta == null) {
       t.state = TaskState.failed;
@@ -1416,6 +1468,9 @@ class Coordinator {
         concurrency: _pdfConcurrency,
         cancelToken: packToken,
         options: PdfBuildOptions(
+          password: t.options.encryptPdf
+              ? (pdfPassword ?? (throw StateError('需要 PDF 密码')))
+              : null,
           imagePaths: imagePaths,
           outPath: outFile,
           cbzPath: cbzFile,
@@ -1526,6 +1581,7 @@ class Coordinator {
   }
 
   void _finishCancelled(ConvertTask t, {String? note}) {
+    t._pdfPassword = null;
     _cancelRequested.remove(t.id);
     _pauseRequested.remove(t.id);
     t.state = TaskState.cancelled;
@@ -1618,6 +1674,7 @@ class Coordinator {
       MyTags? myTags,
       String imageSize = 'resample'}) {
     final info = db == null ? null : translateTags(meta.tags, db);
+    final watched = myTags?.watchedColors;
     // 预览体积跟随直下图片尺寸:原图=元数据大小;重采样按估算系数
     final estSize = estimateDownloadedSize(meta.filesize, imageSize);
     return {
@@ -1628,9 +1685,10 @@ class Coordinator {
       'title_jpn': meta.titleJpn != null && meta.titleJpn != meta.title
           ? meta.titleJpn
           : null,
-      'cover_url': coverUrl,
+      'cover_url': coverUrl ?? meta.thumbUrl,
       'category': meta.category,
       'uploader': meta.uploader,
+      'authors': BookMetadata.authorsFromTags(meta.tags).toSet().toList(),
       'posted': meta.posted,
       'filecount': meta.filecount,
       'filesize': estSize,
@@ -1646,7 +1704,7 @@ class Coordinator {
               'tag': i.tag,
               'tag_zh': i.tagZh,
               'display': i.display,
-              ..._watchedStyleFor(i.raw, tagStyles[i.raw], myTags),
+              ...galleryTagAppearance(tagStyles[i.raw], watched?[i.raw]),
             }
         else
           for (final raw in meta.tags)
@@ -1656,38 +1714,9 @@ class Coordinator {
               'tag': raw,
               'tag_zh': raw,
               'display': raw,
-              ..._watchedStyleFor(raw, tagStyles[raw], myTags),
+              ...galleryTagAppearance(tagStyles[raw], watched?[raw]),
             },
       ],
-    };
-  }
-
-  /// 关注标签 fallback 配色(供 _previewData 逐 tag 调用):
-  /// 优先画廊页/列表页内联样式;缺失时用「我的标签」关注配置补高亮
-  /// (移植自 JHenTai _addColor2WatchedTags:背景 = 标签色 ?? 标签集默认色
-  /// ?? 0xFF3377FF,文字色按亮度取暗/亮)。
-  Map<String, Object?> _watchedStyleFor(
-      String raw, GalleryTagStyle? st, MyTags? myTags) {
-    final color = st?.color;
-    final background = st?.background;
-    final vote = st?.vote;
-    if ((color == null || background == null) && myTags != null) {
-      final idx = raw.indexOf(':');
-      if (idx > 0 &&
-          myTags.isWatched(raw.substring(0, idx), raw.substring(idx + 1))) {
-        final wt = myTags.byTag[raw]!;
-        final bg = wt.color ?? myTags.defaultColor ?? '#3377FF';
-        return {
-          'color': color ?? watchedForegroundFor(bg),
-          'background': background ?? bg,
-          if (vote != null) 'vote': vote,
-        };
-      }
-    }
-    return {
-      if (color != null) 'color': color,
-      if (background != null) 'background': background,
-      if (vote != null) 'vote': vote,
     };
   }
 
@@ -1803,7 +1832,7 @@ class Coordinator {
         final active = stateName == 'queued' ||
             stateName == 'running' ||
             (stateName == 'awaitingConfirm' &&
-                (m['stage'] != 'review_pages' ||
+                (!const {'review_pages', 'pdf_password'}.contains(m['stage']) ||
                     (m['page_files'] as List?)?.isNotEmpty != true));
         final ConvertTask t;
         try {
@@ -1919,6 +1948,9 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
       case 'submit_source':
         coord.submitSource(SourceRequest.fromJson(msg['source'] as Map),
             ConvertOptions.fromJson((msg['options'] as Map).cast()));
+      case 'pdf_password':
+        (msg['reply'] as SendPort).send(coord.setPdfPassword(
+            msg['task_id'] as String, msg['password'] as String));
       case 'page_order':
         final approved = coord.confirmPageOrder(
             msg['task_id'] as String, (msg['order'] as List).cast<int>());

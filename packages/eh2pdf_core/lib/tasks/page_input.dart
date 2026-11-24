@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:convert';
 
 import '../venera_repository.dart';
+import 'book_metadata.dart';
 
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
@@ -18,11 +19,13 @@ class SourceRequest {
       this.profileId = 'default',
       this.archiveId,
       this.sourceName,
+      this.metadata,
       this.qualityKey,
       this.qualityValue,
       required this.title});
   final String scriptUrl, key, version, comicId, title, profileId;
   final String? chapterId, qualityKey, archiveId, sourceName;
+  final BookMetadata? metadata;
   Uri get taskUri {
     final params = {
       if (profileId != 'default') 'profile': profileId,
@@ -45,6 +48,7 @@ class SourceRequest {
         'script': scriptUrl,
         if (archiveId != null) 'archive': archiveId,
         if (sourceName != null) 'source_name': sourceName,
+        if (metadata != null) 'metadata': metadata!.toJson(),
         'key': key,
         'version': version,
         'comic': comicId,
@@ -58,6 +62,9 @@ class SourceRequest {
       scriptUrl: json['script'] as String,
       archiveId: json['archive'] as String?,
       sourceName: json['source_name'] as String?,
+      metadata: json['metadata'] is Map
+          ? BookMetadata.fromJson(json['metadata'])
+          : null,
       key: json['key'] as String,
       version: json['version'] as String,
       comicId: json['comic'] as String,

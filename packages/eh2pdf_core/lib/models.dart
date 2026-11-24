@@ -61,6 +61,7 @@ class GalleryMeta {
     required this.title,
     this.sourceUrl,
     this.titleJpn,
+    this.thumbUrl,
     this.category,
     this.uploader,
     this.posted,
@@ -76,6 +77,7 @@ class GalleryMeta {
   final String title;
   final String? sourceUrl;
   final String? titleJpn;
+  final String? thumbUrl;
   final String? category;
   final String? uploader;
   final int? posted;
@@ -95,6 +97,7 @@ class GalleryMeta {
       site: site,
       title: json['title'] as String? ?? '',
       titleJpn: json['title_jpn'] as String?,
+      thumbUrl: json['thumb'] as String?,
       category: json['category'] as String?,
       uploader: json['uploader'] as String?,
       posted: json['posted'] is String
@@ -125,6 +128,7 @@ class GalleryMeta {
       title: jpn,
       sourceUrl: sourceUrl,
       titleJpn: titleJpn,
+      thumbUrl: thumbUrl,
       category: category,
       uploader: uploader,
       posted: posted,
@@ -408,6 +412,7 @@ class AppSettings {
     this.directConcurrency = 4,
     this.delayJitter = const [1.0, 4.0],
     this.pdfCover = true,
+    this.pdfEncryption = false,
     this.jpegQuality = 95,
     this.normalizeImageSize = true,
     this.cjkFont,
@@ -443,6 +448,7 @@ class AppSettings {
 
   /// 是否生成封面页。
   final bool pdfCover;
+  final bool pdfEncryption;
 
   /// 非 JPEG 图片转 JPEG 的质量(1-100)。
   final int jpegQuality;
@@ -521,6 +527,7 @@ class AppSettings {
         },
         'pdf': {
           'cover': pdfCover,
+          'encryption': pdfEncryption,
           'jpeg_quality': jpegQuality,
           'cjk_font': cjkFont,
           'normalize_image_size': normalizeImageSize,
@@ -581,6 +588,7 @@ class AppSettings {
               .whereType<num>()
               .map((e) => e.toDouble())),
       pdfCover: pdf['cover'] as bool? ?? true,
+      pdfEncryption: pdf['encryption'] == true,
       jpegQuality: ((pdf['jpeg_quality'] as num?)?.toInt() ?? 95).clamp(1, 100),
       normalizeImageSize: pdf['normalize_image_size'] as bool? ?? true,
       cjkFont: pdf['cjk_font'] as String?,

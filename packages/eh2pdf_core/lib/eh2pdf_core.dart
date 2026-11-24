@@ -33,9 +33,12 @@ export 'pdf/fonts.dart';
 export 'pdf/emoji.dart';
 export 'pdf/cover.dart';
 export 'pdf/build.dart';
+export 'pdf/passwords.dart'
+    show PdfPasswordStore, generatePdfPassword, isValidPdfPassword;
 export 'tasks/pools.dart';
 export 'tasks/coordinator.dart';
 export 'tasks/page_input.dart';
+export 'tasks/book_metadata.dart';
 export 'venera_repository.dart';
 export 'storage/credential_vault.dart';
 export 'storage/migrate.dart';

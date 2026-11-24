@@ -88,17 +88,26 @@ class CoordinatorHost {
   }
 
   Future<void> confirmPageOrder(String id, List<int> order) async {
+    await _taskReply({
+      'cmd': 'page_order',
+      'task_id': id,
+      'order': order,
+    }, '页序已发生变化，请重新打开预览');
+  }
+
+  Future<void> setPdfPassword(String id, String password) => _taskReply({
+    'cmd': 'pdf_password',
+    'task_id': id,
+    'password': password,
+  }, '任务状态已改变或密码无效');
+
+  Future<void> _taskReply(Map<String, Object> request, String failure) async {
     await ready;
     final reply = ReceivePort();
     try {
-      _cmdPort!.send({
-        'cmd': 'page_order',
-        'task_id': id,
-        'order': order,
-        'reply': reply.sendPort,
-      });
+      _cmdPort!.send({...request, 'reply': reply.sendPort});
       if (await reply.first.timeout(const Duration(seconds: 10)) != true) {
-        throw StateError('页序已发生变化，请重新打开预览');
+        throw StateError(failure);
       }
     } finally {
       reply.close();

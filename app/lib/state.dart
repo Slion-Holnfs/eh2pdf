@@ -225,6 +225,7 @@ class AppState extends ChangeNotifier {
     ConvertOptions options, {
     VeneraQuality? quality,
     String? archiveId,
+    BookMetadata? metadata,
   }) async {
     if (source.isEhGallery && archiveId == null && chapterId == null) {
       final inputs = VeneraLibrary.instance.parseGalleryInputs(source, comicId);
@@ -236,6 +237,7 @@ class AppState extends ChangeNotifier {
     await CoordinatorHost.instance.submitSource(
       SourceRequest(
         archiveId: archiveId,
+        metadata: metadata,
         sourceName: source.name,
         scriptUrl: source.scriptUrl,
         profileId: source.profileId,
@@ -271,6 +273,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> confirmPageOrder(String id, List<int> indices) =>
       CoordinatorHost.instance.confirmPageOrder(id, indices);
+
+  Future<void> setPdfPassword(String id, String password) async {
+    await CoordinatorHost.instance.setPdfPassword(id, password);
+    const PdfPasswordStore().record(password);
+  }
 
   void confirm(String id) => CoordinatorHost.instance.confirm(id);
 
@@ -485,6 +492,7 @@ class HomeSettings {
     imageSize: imageSize,
     cover: cover,
     cbz: cbz,
+    encryptPdf: Config.load().settings.pdfEncryption,
     requireConfirm: confirm,
     reviewPages: reviewPages,
   );

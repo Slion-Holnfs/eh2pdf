@@ -22,6 +22,7 @@ class _Runtime {
              throw StateError('图源账号状态已改变');
            }
          },
+         gallery: source.isEhGallery ? _GalleryDocuments() : null,
        );
   final Directory root;
   final VeneraSource source;
@@ -79,7 +80,9 @@ class _Runtime {
       r'\bclass\s+([a-zA-Z_$][\w$]*)\s+extends\s+ComicSource\b',
     ).firstMatch(scripts.last)?[1];
     if (name == null) throw const FormatException('未找到 ComicSource 类');
-    vm.evaluate('$_bridge\n;void 0;');
+    vm.evaluate(
+      'const officialGallery = ${source.isEhGallery};\n$_bridge\n;void 0;',
+    );
     vm.evaluate(
       '(() => {\n${scripts.last}\n;globalThis.__source = new $name();})(); void 0;',
       name: source.scriptUrl,
@@ -88,7 +91,9 @@ class _Runtime {
     if (key != source.key) {
       throw FormatException('图源 key 与目录不一致 ($key / ${source.key})');
     }
-    vm.evaluate('ComicSource.sources[__source.key]=__source; void 0;');
+    vm.evaluate(
+      'ComicSource.sources[__source.key]=__source; if (officialGallery) installGalleryFallback(__source); void 0;',
+    );
   }
 
   Future<dynamic> call(String op, List args) async {
@@ -200,6 +205,72 @@ function entries(value) {
   return value instanceof Map ? [...value] : Object.entries(value ?? {});
 }
 
+// The SDK constructors copy only their documented fields. A source can
+// supply richer metadata directly in its constructor arguments.
+function preserveBookFields(ctor) {
+  return new Proxy(ctor, {construct(target, args, newTarget) {
+    const book = Reflect.construct(target, args, newTarget);
+    const extra = args[0];
+    for (const key of ['authors','author','artists','artist','uploader','rating','tagStyles']) {
+      if (book[key] == null && extra?.[key] != null) book[key] = extra[key];
+    }
+    return book;
+  }});
+}
+Comic = preserveBookFields(Comic);
+ComicDetails = preserveBookFields(ComicDetails);
+
+function installGalleryFallback(source) {
+  const comic = source.comic;
+  if (typeof comic?.loadInfo !== 'function') return;
+  const load = comic.loadInfo.bind(comic);
+  comic.loadInfo = async id => {
+    try { return await load(id); }
+    catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      const page = sdkSendMessage({method:'gallery_detail', id});
+      if (!page?.title) throw Error('站点未返回可读取的画廊详情，请检查当前账号和画廊访问权限');
+      return {...page, stars:page.rating};
+    }
+  };
+}
+
+function bookMetadata(book, page = {}) {
+  const clean = v => typeof v === 'string' ? v.trim() : '';
+  const strings = v => (Array.isArray(v) ? v : [v]).map(x => clean(x?.name ?? x)).filter(Boolean);
+  const tags = new Set(), authors = new Set(strings(book.authors ?? book.author ?? book.artists ?? book.artist));
+  const tagStyles = {};
+  function tag(v, group = '') {
+    const name = clean(v?.name ?? v?.text ?? v?.label ?? v);
+    if (!name || tags.size >= 256) return;
+    const namespace = clean(v?.namespace ?? group);
+    const label = namespace && !name.toLowerCase().startsWith(namespace.toLowerCase()+':') ? namespace+':'+name : name;
+    tags.add(label);
+    const style = v?.style ?? v;
+    if (style && typeof style === 'object' && ['color','background','vote'].some(k => typeof style[k]==='string')) {
+      tagStyles[label] = {color:clean(style.color)||null, background:clean(style.background)||null, vote:clean(style.vote)||null};
+    }
+  }
+  if (Array.isArray(book.tags)) {
+    for (const v of book.tags) tag(v);
+  } else {
+    for (const [ns, values] of entries(book.tags)) for (const v of Array.isArray(values) ? values : [values]) tag(v, ns);
+  }
+  for (const v of page.tags ?? []) tag(v);
+  for (const [key,style] of entries(book.tagStyles)) if (style && typeof style === 'object') {
+    tagStyles[key] = {color:clean(style.color)||null, background:clean(style.background)||null, vote:clean(style.vote)||null};
+  }
+  const stars = book.stars ?? book.rating;
+  const n = typeof stars === 'number' || clean(stars) ? Number(stars) : NaN;
+  return {
+    cover:clean(book.cover)||page.cover||null, subtitle:clean(book.subtitle)||clean(book.subTitle)||page.subtitle||null,
+    authors:[...authors], uploader:clean(book.uploader)||page.uploader||null,
+    rating:page.rating ?? (Number.isFinite(n) && n>=0 && n<=5 ? n : null),
+    tags:[...tags], tagStyles:{...tagStyles,...page.tagStyles},
+    thumbnailHook:typeof __source.comic?.onThumbnailLoad==='function' || Network.fetchBytes !== sdkFetchBytes,
+  };
+}
+
 const qualityNames = new Set(['imagequality','quality','imageresolution','resolution',
   'picturequality','画像解像度','画質','图片质量','图片画质','图片分辨率','画质','分辨率',
   '圖片品質','圖片質量','畫質','解析度']);
@@ -278,18 +349,21 @@ async function bookPage(key, page, byNumber, byCursor) {
   } else {
     throw Error('图源未提供此列表');
   }
-  const books = (result?.comics ?? []).filter(b => b?.id != null).map(b =>
-    [String(b.id),String(b.title ?? b.id),typeof b.cover==='string'?b.cover:null,
-     typeof b.subTitle==='string'?b.subTitle:null,Array.isArray(b.tags)?b.tags.filter(t=>typeof t==='string').slice(0,80):[],
-     typeof __source.comic?.onThumbnailLoad==='function' || Network.fetchBytes !== sdkFetchBytes]);
+  const rows = (result?.comics ?? []).filter(b => b?.id != null);
+  const extra = officialGallery && rows.length ? await sdkSendMessage({method:'gallery_previews', ids:rows.map(b=>String(b.id)),
+    tags:Object.fromEntries(rows.map(b=>[String(b.id),bookMetadata(b).tags]))}) : {};
+  const books = rows.map(b => [String(b.id),String(b.title ?? b.id),bookMetadata(b,extra[b.id] ?? {})]);
   return {books, hasMore};
 }
 
-function searchBooks(search, query, page) {
-  const options = (search?.optionList ?? []).map(field => {
+function searchOptions(search) {
+  return (search?.optionList ?? []).map(field => {
     if (field.type === 'multi-select') return JSON.stringify(field.default ?? []);
     return field.default ?? String(field.options?.[0] ?? '').split('-')[0];
   });
+}
+function searchBooks(search, query, page) {
+  const options = searchOptions(search);
   return bookPage(['search',query,options],page,
     search?.load && (n => search.load(query,options,n)),
     search?.loadNext && (cursor => search.loadNext(query,options,cursor)));
@@ -345,7 +419,67 @@ async function bookDetails(comic, input, linkHost) {
       chapters.push([String(key), String(value)]);
     }
   }
-  return [String(id), String(book.title ?? id), chapters, typeof book.subTitle==='string'?book.subTitle:null];
+  const page = officialGallery ? (await sdkSendMessage({method:'gallery_previews',ids:[String(id)],details:true,
+    tags:{[String(id)]:bookMetadata(book).tags}}))[id] : null;
+  return [String(id), String(book.title ?? id), chapters, bookMetadata(book, page ?? {})];
+}
+
+async function probeSource(source, accountOnly) {
+  const search = source.search, f = source.favorites, account = source.account;
+  sdkSendMessage({method:'probe_begin',account:accountOnly});
+  const responses = () => sdkSendMessage({method:'probe_responses'});
+  const outcome = valid => {
+    const codes = responses();
+    if (accountOnly && codes.includes(401)) return 'signedOut';
+    if (codes.some(n=>n>=400)) return accountOnly ? 'inconclusive' : 'unavailable';
+    if (accountOnly && !sdkSendMessage({method:'probe_authenticated'})) return 'inconclusive';
+    return valid && codes.some(n=>n>=200 && n<300) ? 'available' : 'inconclusive';
+  };
+  try {
+    if (accountOnly) {
+      if (!account) return 'unsupported';
+      if (!source.isLogged) return 'signedOut';
+      let folder = null;
+      if (f?.multiFolder && f.loadFolders) {
+        const list = (await f.loadFolders(null))?.folders;
+        const valid = list != null && typeof list === 'object';
+        if (responses().length) return outcome(valid);
+        if (valid) folder = entries(list)[0]?.[0] ?? null;
+      }
+      if (f?.loadComics || f?.loadNext) {
+        const result = f.loadComics ? await f.loadComics(1,folder) : await f.loadNext(null,folder);
+        return outcome(Array.isArray(result?.comics));
+      }
+      const web = account.loginWithWebview;
+      if (web?.url && typeof web.checkStatus === 'function') {
+        const page = await sdkSendMessage({method:'probe_page',url:web.url});
+        if (outcome(true) !== 'available') return outcome(false);
+        return await web.checkStatus(page.url,page.title) ? 'available' : 'inconclusive';
+      }
+      return 'unsupported';
+    }
+    if (search?.load || search?.loadNext) {
+      const options = searchOptions(search);
+      const page = search.load ? await search.load('a',options,1) : await search.loadNext('a',options,null);
+      return outcome(Array.isArray(page?.comics));
+    }
+    const first = source.explore?.find(p=>p.load || p.loadNext);
+    if (first) {
+      const result = first.load ? await first.load(1) : await first.loadNext(null);
+      return outcome(!!result && typeof result === 'object');
+    }
+    let url = source.baseUrl;
+    if (typeof url !== 'string' || !/^https?:[/][/]/i.test(url)) {
+      const domain = source.comic?.link?.domains?.find(d=>typeof d==='string' && /^[A-Za-z0-9.-]+$/.test(d));
+      if (!domain) return 'unsupported';
+      url = 'https://'+domain+'/';
+    }
+    await sdkSendMessage({method:'probe_page',url});
+    return outcome(true);
+  } catch (error) {
+    if (accountOnly && (/login expired|not logged in|未登录|登入已過期/i.test(String(error)) || responses().includes(401))) return 'signedOut';
+    return accountOnly ? 'inconclusive' : 'unavailable';
+  }
 }
 
 async function runSource(operation, args) {
@@ -379,6 +513,8 @@ async function runSource(operation, args) {
 
   await source.init?.();
   switch (operation) {
+    case 'probeSource': return probeSource(source,false);
+    case 'probeAccount': return probeSource(source,true);
     case 'login':
       if (account?.login) {
         if (args.length !== 2 || await account.login(...args) === false) throw Error('图源未接受登录信息');

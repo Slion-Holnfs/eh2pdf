@@ -389,7 +389,7 @@ class EhClient {
 
   /// 获取图廊元数据:优先 gdata API,失败回退画廊页解析。
   Future<GalleryMeta> metadata(ParsedUrl u) async {
-    final galleryToken = u.isImagePage ? await _resolveToken(u) : u.token;
+    final galleryToken = await resolveGalleryToken(u);
     try {
       return await _metadataViaGdata(u.gid, galleryToken, u.site);
     } on EhApiException {
@@ -399,7 +399,8 @@ class EhClient {
   }
 
   /// gtoken:由 /s/ 图页链接换回画廊 token。
-  Future<String> _resolveToken(ParsedUrl u) async {
+  Future<String> resolveGalleryToken(ParsedUrl u) async {
+    if (!u.isImagePage) return u.token;
     final resp = await retry(
       () async {
         await limiter.acquire();
@@ -688,8 +689,11 @@ class EhClient {
   /// 提取标题(.glink/.glt)、分类(.cn/.cs)、页数(.gpc)、缩略图(data-src)、
   /// 标签(.gt,含 My Tags 内联样式,移植自 JHenTai
   /// _parseCompactGalleryTags/_parseExtendedGalleryTags)。
-  List<GalleryEntry> parseGalleryEntries(String html, EhSite site) {
-    final doc = html_parser.parse(html);
+  List<GalleryEntry> parseGalleryEntries(String html, EhSite site) =>
+      galleryEntriesFromDocument(html_parser.parse(html), site);
+
+  static List<GalleryEntry> galleryEntriesFromDocument(
+      dom.Document doc, EhSite site) {
     final re = RegExp('https?://[^"\']+/g/(\\d+)/([0-9a-f]{10})');
     final seen = <int>{};
     final out = <GalleryEntry>[];
@@ -727,7 +731,7 @@ class EhClient {
         }
         // 标签:紧凑布局 .gt(title=ns:key + style);扩展布局深链选择器
         // (JHenTai _parseExtendedGalleryTags 同款路径)
-        var tagDivs = container.querySelectorAll('.gt');
+        var tagDivs = container.querySelectorAll('.gt, .gtl, .gtw');
         if (tagDivs.isEmpty) {
           tagDivs = container.querySelectorAll(
               '.gl2e > div > a > div > div:nth-child(1) > table > tbody > tr > td > div');
@@ -799,17 +803,23 @@ class EhClient {
   /// + 锚点 class tup/tdn 投票状态)。
   static GalleryTagStyle _tagStyleFrom(dom.Element div) {
     final style = div.attributes['style'] ?? '';
-    final color =
-        RegExp(r'color:\s*#([0-9a-fA-F]{3,8})').firstMatch(style)?.group(1);
-    final bg = RegExp(
-            r'radial-gradient\(\s*#[0-9a-fA-F]{3,8}\s*,\s*#([0-9a-fA-F]{3,8})')
+    final color = RegExp(r'(?:^|;)\s*color\s*:\s*#([0-9a-fA-F]{3,8})',
+            caseSensitive: false)
         .firstMatch(style)
         ?.group(1);
-    final aClass = div.querySelector('a')?.attributes['class'] ?? '';
+    final bg =
+        RegExp(r'radial-gradient\(\s*#[0-9a-fA-F]{3,8}\s*,\s*#([0-9a-fA-F]{3,8})')
+                .firstMatch(style)
+                ?.group(1) ??
+            RegExp(r'(?:^|;)\s*background(?:-color)?\s*:\s*#([0-9a-fA-F]{3,8})',
+                    caseSensitive: false)
+                .firstMatch(style)
+                ?.group(1);
+    final classes = div.querySelector('a')?.classes;
     String? vote;
-    if (aClass == 'tup') {
+    if (classes?.contains('tup') == true) {
       vote = 'up';
-    } else if (aClass == 'tdn') {
+    } else if (classes?.contains('tdn') == true) {
       vote = 'down';
     }
     return GalleryTagStyle(
@@ -824,8 +834,10 @@ class EhClient {
   /// 叠加列表页同款 style 正则提取颜色;选择器放宽为任意 td 下的
   /// td_ div,兼容新旧版 taglist 布局)。
   /// 返回 'ns:key' → GalleryTagStyle。
-  static Map<String, GalleryTagStyle> extractTagStyles(String html) {
-    final doc = html_parser.parse(html);
+  static Map<String, GalleryTagStyle> extractTagStyles(String html) =>
+      tagStylesFromDocument(html_parser.parse(html));
+
+  static Map<String, GalleryTagStyle> tagStylesFromDocument(dom.Document doc) {
     final out = <String, GalleryTagStyle>{};
     for (final div in doc.querySelectorAll('#taglist div[id^="td_"]')) {
       final id = div.attributes['id'] ?? '';
@@ -844,7 +856,7 @@ class EhClient {
     return out;
   }
 
-  dom.Element? _listItemContainer(dom.Element link) {
+  static dom.Element? _listItemContainer(dom.Element link) {
     dom.Element? gtr;
     dom.Element? gl;
     dom.Element? tr;
@@ -857,6 +869,7 @@ class EhClient {
               el.classes.contains('gtr2'))) {
         gtr = el;
       }
+      if (el.classes.contains('gl1t')) return el;
       if (gl == null && el.classes.any((c) => c.startsWith('gl'))) {
         gl = el;
       }
@@ -873,9 +886,12 @@ class EhClient {
   }
 
   /// 画廊页解析兜底:标题 / 页数 / 标签 / 缩略图链接。
-  GalleryMeta parseGalleryPage(String html, ParsedUrl u, String galleryToken) {
-    final doc = html_parser.parse(html);
-    final titleNode = doc.querySelector('title');
+  GalleryMeta parseGalleryPage(String html, ParsedUrl u, String galleryToken) =>
+      galleryMetadataFromDocument(html_parser.parse(html), u, galleryToken);
+
+  static GalleryMeta galleryMetadataFromDocument(
+      dom.Document doc, ParsedUrl u, String galleryToken) {
+    final titleNode = doc.querySelector('#gn') ?? doc.querySelector('title');
     var title = titleNode?.text.trim() ?? '';
     title = title.replaceFirst(
         RegExp(r'\s*-\s*(E-Hentai|ExHentai) Galleries\s*$'), '');
@@ -884,18 +900,31 @@ class EhClient {
     final jpn = doc.querySelector('#gj')?.text.trim();
     final titleJpn = (jpn == null || jpn.isEmpty) ? null : jpn;
 
-    final pageLinks = extractImagePageLinks(doc, u.gid);
-    final filecount = pageLinks.isEmpty
-        ? null
-        : pageLinks.map((e) => e.$2).reduce((a, b) => a > b ? a : b);
+    final pageLinks = _imagePageLinks(doc, u.gid);
+    final length = RegExp(r'([\d,]+)\s+pages?\b', caseSensitive: false)
+        .firstMatch(doc.querySelector('#gdd')?.text ?? '')
+        ?.group(1);
+    final filecount = int.tryParse(length?.replaceAll(',', '') ?? '') ??
+        (pageLinks.isEmpty
+            ? null
+            : pageLinks.map((e) => e.$2).reduce((a, b) => a > b ? a : b));
 
-    final tags = <String>[];
+    final tags = <String>{};
+    for (final node in doc.querySelectorAll('#taglist [id^="td_"]')) {
+      final tag = _tagFromPair(node.id.substring(3).replaceAll('_', ' '));
+      if (tag != null) tags.add(tag);
+    }
     for (final a in doc.querySelectorAll('a[href*="/tag/"]')) {
       final href = a.attributes['href'] ?? '';
       final idx = href.indexOf('/tag/');
       if (idx < 0) continue;
-      final tag = Uri.decodeComponent(href.substring(idx + 5));
-      if (tag.isNotEmpty && !tags.contains(tag)) tags.add(tag);
+      try {
+        final tag =
+            Uri.decodeComponent(href.substring(idx + 5)).replaceAll('_', ' ');
+        if (tag.isNotEmpty) tags.add(tag);
+      } on FormatException {
+        continue;
+      }
     }
 
     return GalleryMeta(
@@ -905,14 +934,23 @@ class EhClient {
       title: title,
       titleJpn: titleJpn,
       filecount: filecount,
-      tags: tags,
+      uploader: doc.querySelector('#gdn a')?.text.trim(),
+      category: doc.querySelector('#gdc .cn, #gdc .cs')?.text.trim(),
+      rating: double.tryParse((doc.querySelector('#rating_label')?.text ?? '')
+          .split(':')
+          .last
+          .trim()),
+      thumbUrl: coverFromDocument(doc),
+      tags: tags.toList(),
     );
   }
 
   /// 提取画廊页封面图 URL(移植自 JHenTai 的 #gd1 > div style 正则;
   /// 兼容 img[data-src] 新标记)。
-  static String? extractCoverUrl(String html) {
-    final doc = html_parser.parse(html);
+  static String? extractCoverUrl(String html) =>
+      coverFromDocument(html_parser.parse(html));
+
+  static String? coverFromDocument(dom.Document doc) {
     final img = doc.querySelector('#gd1 img');
     final imgSrc = img == null
         ? null
@@ -923,9 +961,10 @@ class EhClient {
       return uri != null && isAllowedImageUri(uri) ? uri.toString() : null;
     }
     final style = doc.querySelector('#gd1 > div')?.attributes['style'] ?? '';
-    final m = RegExp(r'width:(\d+)px.*height:(\d+)px.*url\(([^)]*)\)')
-        .firstMatch(style);
-    final url = m?.group(3)?.trim();
+    final m =
+        RegExp(r'''url\(\s*['"]?([^)'"]+)['"]?\s*\)''', caseSensitive: false)
+            .firstMatch(style);
+    final url = m?.group(1)?.trim();
     if (url == null || url.isEmpty) return null;
     final normalized = url.startsWith('//') ? 'https:$url' : url;
     final uri = Uri.tryParse(normalized);
@@ -933,7 +972,10 @@ class EhClient {
   }
 
   /// 从画廊页提取图页链接 [(pagePath, pageNum)]。
-  List<(String, int)> extractImagePageLinks(dom.Document doc, int gid) {
+  List<(String, int)> extractImagePageLinks(dom.Document doc, int gid) =>
+      _imagePageLinks(doc, gid);
+
+  static List<(String, int)> _imagePageLinks(dom.Document doc, int gid) {
     final re = RegExp(r'^/s/[0-9a-f]{10}/' + gid.toString() + r'-(\d+)$');
     final seen = <int>{};
     final out = <(String, int)>[];

@@ -1,0 +1,280 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:eh2pdf_app/services/venera_library.dart';
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+void main() {
+  final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK'];
+  final official = Platform.environment['EH2PDF_VENERA_TEST_EH'];
+  final previous = Config.dirOverride;
+  const library = VeneraLibrary.instance;
+  late Directory dir;
+  late HttpServer server;
+  late String root;
+  final received = <String, List<String>>{};
+
+  void cache(String url, String version, String js) {
+    final scripts = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
+      ..createSync(recursive: true);
+    final key = sha256.convert(
+      utf8.encode(jsonEncode([veneraStorageUrl(url), version])),
+    );
+    File(p.join(scripts.path, key.toString())).writeAsStringSync(js);
+  }
+
+  VeneraSource fixture(String key, String body) {
+    final url = '$root/$key.js';
+    cache(url, '1', 'class Example extends ComicSource { key="$key"; $body }');
+    return VeneraSource(key, key, '1', url);
+  }
+
+  const galleryHtml = '''
+    <h1 id="gn">Botanical atlas</h1><h1 id="gj">植物図譜</h1>
+    <div id="gleft"><div id="gd1"><div style="background-image:url(https://ehgt.org/atlas.jpg)"></div></div></div>
+    <div id="gdn"><a>Librarian</a></div>
+    <div id="gdd"><table><tr><td>Length:</td><td class="gdt2">24 pages</td></tr></table></div>
+    <div id="rating_label">Average: 4.8</div>
+    <div id="taglist"><div id="td_artist:Ada_Lin" class="gt tup" style="color:#123456;background-color:#aabbcc"><a href="/tag/artist:Ada_Lin">Ada Lin</a></div></div>
+  ''';
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('source-preview-');
+    Config.dirOverride = dir.path;
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    root = 'http://127.0.0.1:${server.port}';
+    received.clear();
+    server.listen((req) async {
+      final path = req.uri.path;
+      (received[path] ??= []).add(req.headers.value('cookie') ?? '');
+      final res = req.response;
+      if (req.method == 'CONNECT') {
+        res.statusCode = HttpStatus.badGateway;
+      } else if (path == '/set') {
+        res.cookies.add(Cookie('sid', 'fixture')..path = '/');
+        res.cookies.add(Cookie('pref', 'old')..path = '/');
+      } else if (path == '/redirect') {
+        res.statusCode = HttpStatus.found;
+        res.headers.set('location', 'http://other.example.test/landing');
+      } else if (path == '/favorites.php') {
+        res.write(
+          '<div class="gtr0"><a href="https://e-hentai.org/g/42/0123456789/"><b class="glink">Garden</b></a>'
+          '<span class="gt" title="artist:Ada" style="background-color:#aabbcc;color:#223344">Ada</span></div>',
+        );
+      } else if (path.startsWith('/g/42/')) {
+        res.write(galleryHtml);
+      } else if (path.startsWith('/g/43/')) {
+        res.write('<title>Login required</title><p>Please sign in</p>');
+      } else if (path.startsWith('/g/44/')) {
+        res.statusCode = 403;
+        res.write('Access denied');
+      } else if (path == '/login') {
+        res.cookies.add(
+          Cookie('user', req.uri.queryParameters['id']!)..path = '/',
+        );
+      } else if (path == '/private') {
+        if (!req.cookies.any((c) => c.name == 'user' && c.value == 'A')) {
+          res.statusCode = 401;
+        }
+      }
+      await res.close();
+    });
+    if (sdk != null) {
+      cache(
+        'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js',
+        '2.8.1',
+        File(sdk).readAsStringSync(),
+      );
+    }
+  });
+
+  tearDown(() async {
+    await server.close(force: true);
+    Config.dirOverride = previous;
+    await dir.delete(recursive: true);
+  });
+
+  test('SDK carries source metadata from search, favorites, details and an offline queued preview', () async {
+    final s = fixture('botany', '''
+    books=()=>({comics:[new Comic({id:'b',title:'Botany',cover:'$root/cover',
+        authors:['Iris'], stars:0, tags:['botany'], tagStyles:{botany:{background:'#abcdef',vote:'up'}}}),
+        new Comic({id:'plain',title:'Plain'})],maxPage:1});
+    search={load:this.books};
+    favorites={loadComics:this.books};
+    comic={loadInfo:id=>new ComicDetails({title:'Botanical atlas',subtitle:'Herbarium',tags:new Map([['作者',['Ada']],['subject',['Flora']]]),uploader:'Library',stars:4.5,chapters:{ch:'Spring'}})};
+    ''');
+    final search = await library.searchPage(s, 'flowers', 1);
+    final favorite = (await library.favorites(s)).books.first;
+    expect(favorite.cover, '$root/cover');
+    expect(favorite.rating, 0);
+    expect(favorite.authors, ['Iris']);
+    expect(favorite.tagStyles['botany']?.background, '#abcdef');
+    final sparse = search.books.last;
+    expect(sparse.tags, isEmpty);
+    expect(sparse.rating, isNull);
+    final details = (await library.detailsById(s, 'b')).withFallback(favorite);
+    expect(details.title, 'Botanical atlas');
+    expect(details.subtitle, 'Herbarium');
+    expect(details.cover, favorite.cover);
+    expect(details.rating, 4.5);
+    expect(details.authors, containsAll(['Iris', 'Ada']));
+    expect(details.tags, containsAll(['作者:Ada', 'subject:Flora', 'botany']));
+    expect(details.uploader, 'Library');
+    expect(details.chapters.single.id, 'ch');
+    final req = SourceRequest(
+      scriptUrl: s.scriptUrl,
+      key: s.key,
+      version: '1',
+      comicId: 'b',
+      title: 'Botanical atlas',
+      profileId: 'other',
+      metadata: details,
+    );
+    final saved = SourceRequest.fromJson(jsonDecode(jsonEncode(req.toJson())));
+    final offline = await library.previewBook(saved);
+    expect(offline.tagStyles['botany']?.vote, 'up');
+    expect(offline.authors, details.authors);
+    final legacy = SourceRequest.fromJson(req.toJson()..remove('metadata'));
+    expect(legacy.taskUri, saved.taskUri);
+    expect(legacy.metadata, isNull);
+  }, skip: sdk == null);
+
+  test(
+    'script cookie preferences merge by name and stop at a different origin',
+    () async {
+      await Config(settings: AppSettings(globalProxy: root)).save();
+      final s = fixture('cookies', '''
+    comic={loadInfo:async id=>{
+      await Network.get('http://one.example.test/set',{});
+      await Network.get('http://one.example.test/redirect',{cookie:'nw=1; pref=new'});
+      return {title:id};
+    }};''');
+      await library.detailsById(s, 'atlas');
+      expect(received['/redirect']!.single.split('; ').toSet(), {
+        'nw=1',
+        'sid=fixture',
+        'pref=new',
+      });
+      expect(received['/landing'], ['']);
+    },
+    skip: sdk == null,
+  );
+
+  test('official EH script still opens gallery details when optional favorites control is absent', () async {
+    await Config(
+      settings: AppSettings(globalProxy: root, preferJapaneseTitle: false),
+    ).save();
+    const s = VeneraSource('ehentai', 'EH', '1.2.0', officialGalleryScript);
+    // Redirect only the test transport to the loopback HTTP fixture; source
+    // parser, host, SDK and the official script's cookie header run unchanged.
+    final body = official == null
+        ? '''
+      class LocalEh extends ComicSource {
+        key='ehentai';
+        comic={loadInfo:async id=>{
+          const r=await Network.get(id,{cookie:'nw=1'});
+          if(r.status!==200) throw Error('HTTP '+r.status);
+          const doc=new HtmlDocument(r.body);
+          return {title:doc.querySelector('div#fav').children[0].text};
+        }};
+      }
+    '''
+        : File(official).readAsStringSync();
+    cache(
+      s.scriptUrl,
+      s.version,
+      "const originalGet=Network.get.bind(Network); Network.get=(url,headers)=>originalGet(url.replace(/^https:/,'http:'),headers);\n$body",
+    );
+    final d = await library.detailsById(s, '42/0123456789');
+    expect(d.title, 'Botanical atlas');
+    expect(d.rating, 4.8);
+    expect(d.uploader, 'Librarian');
+    expect(d.authors, contains('Ada Lin'));
+    expect(d.cover, 'https://ehgt.org/atlas.jpg');
+    expect(d.tagStyles['artist:Ada Lin']?.background, '#aabbcc');
+    expect(received['/g/42/0123456789/'], ['nw=1']);
+    await expectLater(
+      library.detailsByLink(s, 'https://e-hentai.org/g/43/0123456789/'),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.toString(),
+          'reason',
+          isNot(contains('TypeError')),
+        ),
+      ),
+    );
+    await expectLater(
+      library.detailsById(s, '44/0123456789'),
+      throwsStateError,
+    );
+  }, skip: sdk == null);
+
+  test('EH list retains site tag colors even when optional API enrichment is offline', () async {
+    await Config(settings: AppSettings(globalProxy: root)).save();
+    const s = VeneraSource(
+      'ehentai',
+      'Gallery',
+      'fixture',
+      officialGalleryScript,
+    );
+    cache(s.scriptUrl, s.version, '''
+       class Example extends ComicSource {
+         key='ehentai'; search={load:async()=>{
+           const r=await Network.get('http://e-hentai.org/favorites.php',{});
+           const doc=new HtmlDocument(r.body);
+           const title=doc.querySelector('.glink').text;
+           doc.dispose();
+           return {comics:[new Comic({id:'https://e-hentai.org/g/42/0123456789/',title})],maxPage:1};
+         }};
+       }
+    ''');
+    final row = (await library.searchPage(s, 'garden', 1)).books.single;
+    expect(row.title, 'Garden');
+    expect(row.authors, ['Ada']);
+    expect(row.tagStyles['artist:Ada']?.background, '#aabbcc');
+    expect(row.tagStyles['artist:Ada']?.color, '#223344');
+    expect(library.listGalleryUrl(s, row.id), row.id);
+    expect(library.listGalleryUrl(s, '42/0123456789'), row.id);
+    expect(library.listGalleryUrl(s, 'bad'), isNull);
+    expect(
+      library.listGalleryUrl(
+        const VeneraSource(
+          'ehentai',
+          'Other',
+          '1',
+          'https://example.test/ehentai.js',
+        ),
+        row.id,
+      ),
+      isNull,
+    );
+  }, skip: sdk == null);
+
+  test('probes distinguish a successful public API, rejected and verified profiles, and unsupported checks', () async {
+    final s = fixture('checks', '''
+      search={load:async()=>{await Network.get('$root/search',{});return {comics:[]};}};
+      account={login:async(user)=>{await Network.get('$root/login?id='+user,{});return true;}};
+      favorites={loadComics:async()=>{const r=await Network.get('$root/private',{});if(r.status===401)throw Error('Login expired');return {comics:[]};}};
+    ''');
+    final other = s.withProfile(library.createAccount(s, 'Another').id);
+    expect(await library.testSource(s), VeneraProbeStatus.available);
+    expect(await library.testAccount(s), VeneraProbeStatus.signedOut);
+    await library.login(s, ['A', 'fixture']);
+    await library.login(other, ['B', 'fixture']);
+    expect(await library.testAccount(s), VeneraProbeStatus.available);
+    expect(await library.testAccount(other), VeneraProbeStatus.signedOut);
+    expect(library.isSignedIn(other), isTrue);
+    expect(received['/private'], ['user=A', 'user=B']);
+    final noProbe = fixture('offline', "comic={loadInfo: id=>({title:id})};");
+    expect(await library.testSource(noProbe), VeneraProbeStatus.unsupported);
+    expect(await library.testAccount(noProbe), VeneraProbeStatus.unsupported);
+    final noEndpoint = fixture('local', "search={load:()=>({comics:[]})};");
+    expect(
+      await library.testSource(noEndpoint),
+      VeneraProbeStatus.inconclusive,
+    );
+  }, skip: sdk == null);
+}

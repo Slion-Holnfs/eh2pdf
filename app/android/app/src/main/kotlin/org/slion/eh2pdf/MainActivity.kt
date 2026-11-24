@@ -1,6 +1,7 @@
 package org.slion.eh2pdf
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Intent
 import android.provider.DocumentsContract
 import io.flutter.embedding.android.FlutterActivity
@@ -16,6 +17,17 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "org.slion.eh2pdf/device")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "memory") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+                val memory = ActivityManager.MemoryInfo()
+                manager.getMemoryInfo(memory)
+                result.success(mapOf("totalMiB" to memory.totalMem / (1024 * 1024), "lowRam" to manager.isLowRamDevice))
+            }
         MethodChannel(engine.dartExecutor.binaryMessenger, "org.slion.eh2pdf/local_images")
             .setMethodCallHandler { call, result ->
                 if (call.method != "pick") { result.notImplemented(); return@setMethodCallHandler }

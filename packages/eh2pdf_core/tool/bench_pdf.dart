@@ -1,5 +1,6 @@
 // PDF 组装性能基准:模拟非 JPEG(WebP/PNG 类)源图的转码+组装全流程。
 // 用法:dart run tool/bench_pdf.dart [页数](在 packages/eh2pdf_core 下)
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,7 +9,12 @@ import 'package:image/image.dart' as img;
 
 Future<void> main(List<String> args) async {
   if (args.length == 2) {
-    await _benchmarkFiles(Directory(args.first), args.last);
+    final source = Directory(args.first);
+    if (args.last == 'books') {
+      await _benchmarkBooks(source);
+    } else {
+      await _benchmarkFiles(source, args.last);
+    }
     return;
   }
   final n = args.isEmpty ? 24 : int.parse(args.first);
@@ -85,5 +91,55 @@ Future<void> _benchmarkFiles(Directory source, String mode) async {
   } finally {
     pool.dispose();
     await dir.delete(recursive: true);
+  }
+}
+
+// Each immediate subdirectory represents a local gallery. Exercise the actual
+// review, queue and publication paths with the default four pack slots.
+Future<void> _benchmarkBooks(Directory source) async {
+  final folders = (await source.list(followLinks: false).toList())
+      .whereType<Directory>()
+      .toList()
+    ..sort((a, b) => a.path.compareTo(b.path));
+  if (folders.isEmpty) throw ArgumentError.value(source.path, 'source');
+  final tmp = await Directory.systemTemp.createTemp('eh2pdf_books_');
+  final previousConfigDir = Config.dirOverride;
+  Config.dirOverride = tmp.path;
+  final coordinator = Coordinator(
+      config: const Config(), jobsDir: tmp.path, persistJobs: false);
+  final tasks = <String, ConvertTask>{};
+  final finished = Completer<void>();
+  final subscription = coordinator.events.listen((event) {
+    final task = tasks[event.taskId];
+    if (task == null || finished.isCompleted) return;
+    if (task.stage == 'review_pages') {
+      coordinator.confirmPageOrder(
+          task.id, List.generate(task.pageTotal, (i) => i));
+    } else if (task.state == TaskState.failed) {
+      finished.completeError(StateError(task.error ?? task.id));
+    } else if (task.state == TaskState.done &&
+        tasks.values.every((t) => t.state == TaskState.done)) {
+      finished.complete();
+    }
+  });
+  try {
+    final clock = Stopwatch()..start();
+    for (final folder in folders) {
+      final task = coordinator.submitFolder(
+          folder.path, ConvertOptions(cover: false, outputDir: tmp.path));
+      tasks[task.id] = task;
+    }
+    await finished.future;
+    clock.stop();
+    final pages = tasks.values.fold<int>(0, (n, t) => n + t.pageTotal);
+    final bytes = tasks.values
+        .fold<int>(0, (n, t) => n + File(t.outputPath!).lengthSync());
+    print(
+        'books=${tasks.length} pages=$pages elapsed_ms=${clock.elapsedMilliseconds} bytes=$bytes');
+  } finally {
+    await subscription.cancel();
+    await coordinator.dispose();
+    Config.dirOverride = previousConfigDir;
+    await tmp.delete(recursive: true);
   }
 }

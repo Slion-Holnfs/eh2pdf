@@ -114,6 +114,33 @@ void main() {
     }
   });
 
+  test('unexpected worker exit fails its job and a replacement takes the next',
+      () async {
+    final pool = IsolatePool(size: 1);
+    addTearDown(pool.dispose);
+    await expectLater(
+        pool
+            .run<void>(() async => Isolate.exit())
+            .timeout(const Duration(seconds: 3)),
+        throwsStateError);
+    expect(await pool.run(() async => 7), 7);
+  });
+
+  test('workers also terminate when the pool owner exits without disposal',
+      () async {
+    final events = ReceivePort();
+    addTearDown(events.close);
+    final life = StreamIterator<dynamic>(events);
+    addTearDown(life.cancel);
+    await Isolate.spawn(_exitOwner, events.sendPort);
+    expect(await life.moveNext().timeout(const Duration(seconds: 3)), isTrue);
+    expect(life.current[0], 'spawn');
+    final worker = life.current[2] as Isolate;
+    addTearDown(() => worker.kill(priority: Isolate.immediate));
+    expect(await life.moveNext().timeout(const Duration(seconds: 3)), isTrue);
+    expect(life.current[0], 'exit');
+  });
+
   test('dispose 后提交抛 StateError', () async {
     final pool = IsolatePool(size: 1);
     expect(await pool.run(() async => 1), 1);
@@ -130,3 +157,9 @@ Future<int> _submitCancellableBurn(
       _burn(10000);
       return 1;
     }, cancel: cancel);
+
+Future<void> _exitOwner(SendPort events) async {
+  final pool = IsolatePool(size: 1, lifecyclePort: events);
+  await pool.run(() async => 1);
+  Isolate.exit();
+}

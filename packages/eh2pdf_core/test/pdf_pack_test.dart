@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -87,10 +89,121 @@ void main() {
     expect(dir.listSync().whereType<Directory>(), isEmpty);
   });
 
-  test('Android PDF 封装强制单任务，桌面保留配置并发', () {
-    expect(effectivePdfPackConcurrency(8, android: true), 1);
+  test('Android pack and page limits follow RAM, CPU and saved settings', () {
+    PdfConcurrency mobile(int cores, int? ram, {bool low = false}) =>
+        PdfConcurrency.forDevice(
+            android: true, processors: cores, memoryMiB: ram, lowRam: low);
+    expect(mobile(8, 8192, low: true).maxPacks, 1);
+    expect(mobile(8, 2048).pageWorkers, 1);
+    expect(mobile(1, 8192).effectivePacks(16), 1);
+    expect(mobile(8, null).effectivePacks(16), 2);
+    expect(mobile(8, 4096).effectivePacks(16), 2);
+    expect(mobile(8, 8192).effectivePacks(16), 4);
+    expect(mobile(8, 8192).pageWindow, 2);
+    expect(mobile(8, 8192).effectivePacks(0), 1);
+    expect(mobile(3, 8192).effectivePacks(16), 2);
     expect(effectivePdfPackConcurrency(8, android: false), 8);
     expect(effectivePdfPackConcurrency(99, android: false), 16);
+  });
+
+  test('parallel archives share page workers and cancellation is scoped',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('shared-pack-');
+    addTearDown(() => dir.delete(recursive: true));
+    final png = File('${dir.path}/page.png')
+      ..writeAsBytesSync(img.encodePng(img.Image(width: 240, height: 300)));
+    final events = ReceivePort();
+    var started = 0;
+    events.listen((e) {
+      if (e[0] == 'spawn') started++;
+    });
+    addTearDown(events.close);
+    final pack = IsolatePool(size: 2);
+    final pages = IsolatePool(size: 2, lifecyclePort: events.sendPort);
+    addTearDown(pack.dispose);
+    addTearDown(pages.dispose);
+    final policy =
+        PdfConcurrency.forDevice(android: true, processors: 8, memoryMiB: 4096);
+    Future<File> build(String name, int count,
+            {CancelToken? token, void Function(int, int)? progress}) =>
+        PdfBuilder.buildInWorker(
+            packPool: pack,
+            pagePool: pages,
+            concurrency: policy,
+            cancelToken: token,
+            onProgress: progress,
+            options: PdfBuildOptions(
+                imagePaths: List.filled(count, png.path),
+                outPath: '${dir.path}/$name.pdf',
+                cbzPath: '${dir.path}/$name.cbz'));
+    await Future.wait([build('first', 8), build('second', 8)]);
+    expect(started, 2);
+    final token = CancelToken();
+    final cancel = expectLater(
+        build('cancelled', 100, token: token, progress: (done, _) {
+          if (done == 1) token.cancel();
+        }),
+        throwsA(isA<IsolateTaskCancelled>()));
+    await Future.wait<Object?>([cancel, build('survivor', 15)]);
+    expect(_mediaBoxes('${dir.path}/survivor.pdf'), hasLength(15));
+    expect(File('${dir.path}/survivor.cbz').existsSync(), isTrue);
+    expect(File('${dir.path}/cancelled.pdf').existsSync(), isFalse);
+    expect(File('${dir.path}/cancelled.cbz').existsSync(), isFalse);
+    expect(dir.listSync().whereType<Directory>(), isEmpty);
+  });
+
+  test('folder tasks use Android pack slots from the queue through publication',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('mobile-packs-');
+    addTearDown(() => dir.delete(recursive: true));
+    final coordinator = Coordinator(
+        config: const Config(settings: AppSettings(packConcurrency: 12)),
+        persistJobs: false,
+        jobsDir: dir.path,
+        pdfConcurrency: PdfConcurrency.forDevice(
+            android: true, processors: 8, memoryMiB: 4096));
+    addTearDown(coordinator.dispose);
+    final image = img.encodePng(img.Image(width: 100, height: 150));
+    final folders = [
+      for (var i = 0; i < 4; i++) Directory('${dir.path}/book-$i')..createSync()
+    ];
+    for (final folder in folders) {
+      for (var j = 0; j < 4; j++) {
+        File('${folder.path}/$j.png').writeAsBytesSync(image);
+      }
+    }
+    final ready = Completer<void>(), finished = Completer<void>();
+    final states = <String, String>{};
+    var peak = 0;
+    final sub = coordinator.events.listen((event) {
+      if (event.data?['task'] case final Map task) {
+        states[task['id'] as String] = task['stage'] as String;
+        if (states.values.where((s) => s == 'review_pages').length ==
+                folders.length &&
+            !ready.isCompleted) ready.complete();
+        final active = states.values.where((s) => s == 'building').length;
+        if (active > peak) peak = active;
+        if (states.values.where((s) => s == 'done' || s == 'failed').length ==
+                folders.length &&
+            !finished.isCompleted) finished.complete();
+      }
+    });
+    addTearDown(sub.cancel);
+    final tasks = [
+      for (final folder in folders)
+        coordinator.submitFolder(
+            folder.path, ConvertOptions(cover: false, outputDir: dir.path))
+    ];
+    await ready.future.timeout(const Duration(seconds: 5));
+    for (final task in tasks) {
+      expect(coordinator.confirmPageOrder(task.id, [3, 1, 0, 2]), isTrue);
+    }
+    await finished.future.timeout(const Duration(seconds: 10));
+    expect(peak, 2);
+    for (final task in tasks) {
+      expect(task.state, TaskState.done);
+      expect(_mediaBoxes(task.outputPath!), hasLength(4));
+    }
   });
 
   test('buildInWorker:混合方向页序保持 + DCTDecode 直嵌(CBZ 并行)', () async {

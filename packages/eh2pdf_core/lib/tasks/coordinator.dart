@@ -341,7 +341,9 @@ class Coordinator {
     bool persistJobs = true,
     String? jobsDir,
     this.sourceDownload,
-  })  : config = config ?? Config.load(),
+    PdfConcurrency? pdfConcurrency,
+  })  : _pdfConcurrency = pdfConcurrency ?? PdfConcurrency.current,
+        config = config ?? Config.load(),
         _concurrencyOverride = maxConcurrency,
         _persistJobs = persistJobs {
     _jobsFile = File(p.join(jobsDir ?? Config.dataDirPath, 'jobs.json'));
@@ -383,10 +385,11 @@ class Coordinator {
   /// 一个画廊下载完成即释放下载槽,下一个排队画廊立刻开始下载,
   /// 封装在同段并行进行(参考 JHenTai 下载/归档分层,避免下载被
   /// 本地封装阻塞)。可从设置调整(pack_concurrency)。
+  final PdfConcurrency _pdfConcurrency;
   int get _buildConcurrency =>
-      effectivePdfPackConcurrency(config.settings.packConcurrency);
-  int _building = 0;
-  final _buildQueue = <({ConvertTask task, List<String> imagePaths})>[];
+      _pdfConcurrency.effectivePacks(config.settings.packConcurrency);
+  final _builds = <Future<void>>{};
+  final _buildQueue = Queue<({ConvertTask task, List<String> imagePaths})>();
   int _accountCursor = 0;
   int _seq = 0;
   DateTime _lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
@@ -397,7 +400,10 @@ class Coordinator {
   /// 避免阻塞协调器事件循环,多画廊真并行(大小 = pack_concurrency)。
   IsolatePool? _packPoolInst;
   IsolatePool get _packPool =>
-      _packPoolInst ??= IsolatePool(size: _buildConcurrency);
+      _packPoolInst ??= IsolatePool(size: _pdfConcurrency.maxPacks);
+  IsolatePool? _pagePoolInst;
+  IsolatePool get _pagePool =>
+      _pagePoolInst ??= IsolatePool(size: _pdfConcurrency.pageWorkers);
 
   /// 账号 id → 「我的标签」配置缓存(一次拉取,会话内复用)。
   final Map<String, MyTags?> _myTagsCache = {};
@@ -855,10 +861,6 @@ class Coordinator {
 
   void _pump() {
     if (_disposed) return;
-    if (_building == 0 && _packPoolInst?.size != _buildConcurrency) {
-      _packPoolInst?.dispose();
-      _packPoolInst = null;
-    }
     // 下载段:配额内的排队任务立即开始下载
     while (_active < _maxConcurrency) {
       ConvertTask? next;
@@ -914,15 +916,25 @@ class Coordinator {
       });
     }
     // 封装段:下载完成的画廊逐个组装 PDF/(CBZ),与下载并行
-    while (_building < _buildConcurrency && _buildQueue.isNotEmpty) {
-      final item = _buildQueue.removeAt(0);
-      _building++;
-      _postProcess(item.task, item.imagePaths).then((_) async {
-        _building--;
-        await _removeTaskAfterFinish(item.task);
+    while (_builds.length < _buildConcurrency && _buildQueue.isNotEmpty) {
+      final item = _buildQueue.removeFirst();
+      final build = _postProcess(item.task, item.imagePaths)
+          .whenComplete(() => _removeTaskAfterFinish(item.task));
+      _builds.add(build);
+      build.whenComplete(() {
+        _builds.remove(build);
         _pump();
       });
     }
+    // Release idle decoder heaps after the last mobile archive finishes.
+    if (_pdfConcurrency.mobile && _builds.isEmpty) _releasePools();
+  }
+
+  void _releasePools() {
+    _packPoolInst?.dispose();
+    _pagePoolInst?.dispose();
+    _packPoolInst = null;
+    _pagePoolInst = null;
   }
 
   /// 运行中任务被删除(removeTask 删除文件选项)后的收尾:
@@ -1345,6 +1357,8 @@ class Coordinator {
       reservation = key;
       await PdfBuilder.buildInWorker(
         packPool: _packPool,
+        pagePool: _pagePool,
+        concurrency: _pdfConcurrency,
         cancelToken: packToken,
         options: PdfBuildOptions(
           imagePaths: imagePaths,
@@ -1772,7 +1786,8 @@ class Coordinator {
     for (final token in [..._tokens.values, ..._packTokens.values]) {
       token.cancel('shutdown');
     }
-    _packPoolInst?.dispose();
+    await Future.wait(_builds);
+    _releasePools();
     await _events.close();
   }
 }
@@ -1802,7 +1817,9 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
   // Android 外部应用目录同属 isolate 本地静态量,必须显式传递
   final externalDir = init['android_external_dir'] as String?;
   if (externalDir != null) Config.androidExternalDir = externalDir;
-  final coord = Coordinator(sourceDownload: sourceDownload);
+  final coord = Coordinator(
+      sourceDownload: sourceDownload,
+      pdfConcurrency: init['pdf_concurrency'] as PdfConcurrency?);
   final cmdPort = ReceivePort();
   replyTo.send({
     'type': 'ready',

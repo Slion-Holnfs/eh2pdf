@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -20,8 +21,20 @@ Future<void> main() async {
   if (Platform.isAndroid) {
     // 前台服务 TaskHandler 与 UI 通信端口(必须在 runApp 前初始化)
     FlutterForegroundTask.initCommunicationPort();
-  }
-  if (Platform.isAndroid) {
+    try {
+      final memory = await const MethodChannel('org.slion.eh2pdf/device')
+          .invokeMapMethod<String, Object?>('memory');
+      PdfConcurrency.current = PdfConcurrency.forDevice(
+        android: true,
+        processors: Platform.numberOfProcessors,
+        memoryMiB: memory?['totalMiB'] as int?,
+        lowRam: memory?['lowRam'] == true,
+      );
+    } on PlatformException {
+      // Use the default mobile limits if the platform cannot report its memory.
+    } on MissingPluginException {
+      // A host without this channel uses the same conservative fallback.
+    }
     // Android 无 XDG/HOME 语义:配置/数据挂到 app 私有目录
     try {
       Config.dirOverride = (await getApplicationSupportDirectory()).path;

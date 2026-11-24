@@ -38,6 +38,7 @@ class CoordinatorHost {
       rp.sendPort,
       {
         'dir_override': Config.dirOverride,
+        'pdf_concurrency': PdfConcurrency.current,
         // 静态量不跨 isolate:Android 外部默认目录须显式传给 worker
         'android_external_dir': Config.androidExternalDir,
       },

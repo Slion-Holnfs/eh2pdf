@@ -37,15 +37,14 @@ void _workerMain(List<Object?> args) {
   final ready = args[0] as SendPort;
   final reply = args[1] as SendPort;
   final wid = args[2] as int;
-  // 封装 worker 被终止时，其转码子 worker 也必须退出，不能成为孤儿。
+  // The owner may exit without calling dispose. Its exit notification shares
+  // the command mailbox and is unregistered when this worker terminates.
   final owner = args[3] as Isolate;
-  final ownerExit = ReceivePort();
-  owner.addOnExitListener(ownerExit.sendPort);
-  ownerExit.listen((_) => Isolate.exit());
   final port = ReceivePort();
-  // 就绪握手:交回自己的命令端口(带 worker 身份)
-  ready.send([wid, port.sendPort]);
+  owner.addOnExitListener(port.sendPort);
+  ready.send(port.sendPort);
   port.listen((message) async {
+    if (message == null) Isolate.exit();
     final job = message as _TaskEnvelope;
     Object? result;
     var failed = false;
@@ -97,32 +96,9 @@ class IsolatePool {
   final _isolates = <int, Isolate>{};
   final _cancelled = <int>{};
 
-  late final ReceivePort _readyPort = () {
-    final p = ReceivePort();
-    p.listen((message) {
-      if (_disposed || message is! List || message.length != 2) return;
-      final wid = message[0] as int;
-      final cmd = message[1] as SendPort;
-      if (_ports.containsKey(wid)) return;
-      _ports[wid] = cmd;
-      if (_isolates.containsKey(wid)) _idle.add(wid);
-      _pump(); // 新 worker 就绪,继续喂队列
-    });
-    return p;
-  }();
-
   late final ReceivePort _replyPort = () {
     final p = ReceivePort();
     p.listen(_onReply);
-    return p;
-  }();
-
-  late final ReceivePort _exitPort = () {
-    final p = ReceivePort();
-    p.listen((message) {
-      if (_disposed || message is! int) return;
-      _onWorkerExit(message);
-    });
     return p;
   }();
 
@@ -171,9 +147,8 @@ class IsolatePool {
       iso.kill(priority: Isolate.immediate);
     }
     _isolates.clear();
-    _readyPort.close();
+    _cancelled.clear();
     _replyPort.close();
-    _exitPort.close();
   }
 
   void _pump() {
@@ -216,33 +191,47 @@ class IsolatePool {
     }
   }
 
-  void _spawnWorker() {
+  Future<void> _spawnWorker() async {
     _workers++;
     final wid = _nextWorkerId++;
-    Isolate.spawn<List<Object?>>(_workerMain,
-            [_readyPort.sendPort, _replyPort.sendPort, wid, Isolate.current],
-            errorsAreFatal: false)
-        .then((iso) {
+    final lifecycle = ReceivePort();
+    final Isolate iso;
+    try {
+      iso = await Isolate.spawn<List<Object?>>(_workerMain,
+          [lifecycle.sendPort, _replyPort.sendPort, wid, Isolate.current],
+          onExit: lifecycle.sendPort, errorsAreFatal: false);
+    } catch (_) {
+      lifecycle.close();
+      _spawnFailures++;
+      _onWorkerExit(wid);
+      return;
+    }
+
+    SendPort? command;
+    await for (final message in lifecycle) {
+      if (message == null) break;
+      command = message as SendPort;
       if (_disposed) {
         iso.kill(priority: Isolate.immediate);
-        return;
+        continue;
       }
       _spawnFailures = 0;
+      _ports[wid] = command;
       _isolates[wid] = iso;
-      // worker 异常退出时按身份清理(仅挂掉那个 worker 的在跑任务会失败)
-      iso.addOnExitListener(_exitPort.sendPort, response: wid);
       if (lifecyclePort != null) {
         iso.addOnExitListener(lifecyclePort!, response: ['exit', wid]);
         lifecyclePort!.send(['spawn', wid, iso]);
       }
-      // 确保回收信息先于任务执行发出，避免取消时漏掉子 worker。
-      if (_ports.containsKey(wid)) _idle.add(wid);
+      _idle.add(wid);
       _pump();
-    }).catchError((Object e) {
+    }
+    lifecycle.close();
+    if (command == null) {
       _spawnFailures++;
-      _workers--;
-      _pump(); // 触发「连续失败」兜底或重试
-    });
+    } else {
+      Isolate.current.removeOnExitListener(command);
+    }
+    _onWorkerExit(wid);
   }
 
   void _onReply(Object? message) {

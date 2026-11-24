@@ -26,12 +26,14 @@ import '../models.dart';
 import '../staged_files.dart';
 import '../tags/db.dart';
 import '../tasks/pools.dart';
+import 'concurrency.dart';
 import 'cover.dart';
 import 'file_writer.dart';
 import 'fonts.dart';
 
-int get _transcodeConcurrency =>
-    math.min(Platform.isAndroid ? 2 : 4, Platform.numberOfProcessors);
+export 'concurrency.dart';
+
+part 'page_workers.dart';
 
 /// PDF 规范允许的页面边长上限是 14,400pt；保留少量余量可兼容部分
 /// 移动端查看器。超大图片仍保持原比例，只缩小页面的物理尺寸。
@@ -96,7 +98,13 @@ Future<TransferableTypedData> _convertToJpeg(
   ImagePixelSize target,
 ) async {
   final bytes = await File(path).readAsBytes();
-  final decoded = img.decodeImage(bytes);
+  // A PDF page uses the first frame. Other formats (including animated WebP)
+  // may need the decoder to composite a partial frame onto the full canvas.
+  final decoded = switch (detectImageExt(bytes)) {
+    'gif' => img.decodeGif(bytes, frame: 0),
+    'png' => img.decodePng(bytes, frame: 0),
+    _ => img.decodeImage(bytes),
+  };
   if (decoded == null) throw StateError('图片解码失败');
   final orientation = decoded.exif.imageIfd.orientation;
   var normalized = orientation == null || orientation == 1
@@ -195,8 +203,8 @@ ImagePixelSize normalizedGalleryImageSize(
 
 // 单独作用域确保任务闭包只捕获可发送值。
 Future<Uint8List> _submitTranscode(
-    IsolatePool pool, String path, int quality, ImagePixelSize target) async {
-  final result = await pool.run(() => _convertToJpeg(path, quality, target));
+    _RunPageJob run, String path, int quality, ImagePixelSize target) async {
+  final result = await run(() => _convertToJpeg(path, quality, target));
   return result.materialize().asUint8List();
 }
 
@@ -214,6 +222,20 @@ Future<_ImageHeader> _readHeader(String path) async {
       final data = ByteData.sublistView(header);
       return (
         size: (width: data.getUint32(16), height: data.getUint32(20)),
+        jpeg: false
+      );
+    }
+    if (header.length >= 10 &&
+        (header[0] == 0x47 && header[1] == 0x49 && header[2] == 0x46) &&
+        (header[3] == 0x38 &&
+            (header[4] == 0x39 || header[4] == 0x37) &&
+            header[5] == 0x61)) {
+      final data = ByteData.sublistView(header);
+      return (
+        size: (
+          width: data.getUint16(6, Endian.little),
+          height: data.getUint16(8, Endian.little)
+        ),
         jpeg: false
       );
     }
@@ -244,8 +266,13 @@ Future<List<_ImageHeader>?> _scanImageSizes(
     List<String> paths, bool normalize, int maxTotalInputBytes) async {
   // 在解码图片头、启动 CBZ 或分配转码内存之前检查整库大小。
   var bytes = 0;
-  for (final path in paths) {
-    bytes += await File(path).length();
+  for (var i = 0; i < paths.length; i += 16) {
+    final lengths = await Future.wait(paths
+        .getRange(i, math.min(i + 16, paths.length))
+        .map((path) => File(path).length()));
+    for (final length in lengths) {
+      bytes += length;
+    }
     if (bytes > maxTotalInputBytes) {
       throw StateError('图像输入总量已超出限制（$maxTotalInputBytes 字节），请减少图片数量或拆分任务后重试。');
     }
@@ -271,14 +298,14 @@ ImagePixelSize _applyRasterSafety(ImagePixelSize size) {
 /// CBZ 并行打包桥(封装 worker 内使用);File 不可跨 isolate,闭包返回路径。
 /// [ns]/[tags] 为 EhTagTranslation 数据(空则 ComicInfo 标签不汉化)。
 Future<String> _runCbz(
-        IsolatePool pool,
+        _RunPageJob run,
         List<String> imagePaths,
         String outPath,
         GalleryMeta? meta,
         Map<String, String> ns,
         Map<String, String> tags,
         bool numberPages) =>
-    pool.run(() {
+    run(() {
       final tagDb = (ns.isEmpty && tags.isEmpty)
           ? null
           : TagDb(namespaces: ns, tags: tags, version: '');
@@ -291,9 +318,9 @@ Future<String> _runCbz(
           .then((_) => outPath);
     });
 
-Future<File> _submitPackWorker(
-        IsolatePool pool, PdfBuildOptions options, Future<void>? cancel) =>
-    pool.run(() => _packWorker(options), cancel: cancel);
+Future<File> _submitPackWorker(IsolatePool pool, PdfBuildOptions options,
+        SendPort jobs, PdfConcurrency limits, Future<void>? cancel) =>
+    pool.run(() => _packWorker(options, jobs, limits), cancel: cancel);
 
 class PdfBuilder {
   const PdfBuilder._();
@@ -321,13 +348,17 @@ class PdfBuilder {
   }) async {
     final sizes = await _scanImageSizes(
         imagePaths, normalizeImageSize, maxTotalInputBytes);
-    final transcoder = pool ?? IsolatePool(size: _transcodeConcurrency);
+    final transcoder =
+        pool ?? IsolatePool(size: PdfConcurrency.current.pageWindow);
     try {
-      return await _writePdf(imagePaths, outPath, sizes, transcoder, quality,
+      return await _writePdf(
+          imagePaths, outPath, sizes, transcoder.run, quality,
           coverPage: coverPage,
           meta: meta,
           compress: compress,
-          window: math.min(transcoder.size * 2, 8),
+          window: PdfConcurrency.current.mobile
+              ? math.min(PdfConcurrency.current.pageWindow, transcoder.size)
+              : math.min(transcoder.size * 2, 8),
           onProgress: onProgress);
     } finally {
       if (pool == null) transcoder.dispose();
@@ -341,12 +372,14 @@ class PdfBuilder {
   ///  - 整个封装(含逐页写入与 CBZ zip)在池 worker 内执行,
   ///    调用方(coordinator)事件循环不被 CPU 阻塞;
   ///  - 多画廊经 [packPool](size= pack_concurrency)真正并行封装;
-  ///  - 非 JPEG 转码复用每个封装任务的转码池，移动端 2 页、桌面端 4 页在途;
+  ///  - 传入 [pagePool] 时所有图集共用转码和 CBZ 的线程配额;
   ///  - 封面在 worker 内重建(字体经 [PdfBuildOptions] 的路径参数解析,
   ///    参数全部可跨 isolate 发送)。
   static Future<File> buildInWorker({
     required IsolatePool packPool,
     required PdfBuildOptions options,
+    IsolatePool? pagePool,
+    PdfConcurrency? concurrency,
     void Function(int done, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
@@ -355,39 +388,18 @@ class PdfBuilder {
     }
 
     checkCancelled();
+    if (identical(packPool, pagePool)) {
+      throw ArgumentError('封装与转码需要独立的线程池');
+    }
+    final limits = concurrency ?? PdfConcurrency.current;
+    final workers = pagePool ??
+        IsolatePool(
+            size: limits.pageWorkers, lifecyclePort: options.resourcePort);
+    final jobs = _ArchivePageJobs(workers);
     final progressPort = ReceivePort();
-    final resourcePort = ReceivePort();
-    final children = <int, Isolate>{};
-    final exits = <int, Completer<void>>{};
-    final exited = <int>{};
-    var closing = false;
-    final progressSub = progressPort.listen((message) {
-      if (!(cancelToken?.isCancelled ?? false) &&
-          message is List &&
-          message.length == 2) {
+    progressPort.listen((message) {
+      if (!(cancelToken?.isCancelled ?? false) && message is List) {
         onProgress?.call(message[0] as int, message[1] as int);
-      }
-    });
-    final resourceSub = resourcePort.listen((message) {
-      if (message is! List || message.length < 2) return;
-      final id = message[1] as int;
-      if (message[0] == 'spawn') {
-        final iso = message[2] as Isolate;
-        children[id] = iso;
-        final done = exits.putIfAbsent(id, () => Completer<void>());
-        if (exited.contains(id) && !done.isCompleted) done.complete();
-        if (closing || (cancelToken?.isCancelled ?? false)) {
-          iso.kill(priority: Isolate.immediate);
-        }
-      } else if (message[0] == 'exit') {
-        exited.add(id);
-        final done = exits[id];
-        if (done != null && !done.isCompleted) done.complete();
-      }
-    });
-    cancelToken?.whenCancel.then((_) {
-      for (final iso in children.values) {
-        iso.kill(priority: Isolate.immediate);
       }
     });
     Directory? staging;
@@ -409,13 +421,17 @@ class PdfBuilder {
       }
       checkCancelled();
       final workerOptions = options.withProgressPort(progressPort.sendPort,
-          resourcePort: resourcePort.sendPort,
+          tagTags: {
+            for (final raw in options.meta?.tags ?? const <String>[])
+              if (options.tagTags[raw] case final String translated)
+                raw: translated,
+          },
           outPath: '${staging.path}/output.pdf',
           cbzPath: options.cbzPath == null
               ? null
               : '${(cbzStaging ?? staging).path}/output.cbz');
-      await _submitPackWorker(
-          packPool, workerOptions, cancelToken?.whenCancel.then((_) {}));
+      await _submitPackWorker(packPool, workerOptions, jobs.requests.sendPort,
+          limits, cancelToken?.whenCancel);
       checkCancelled();
       // 发布前不触碰原文件；同步发布不留取消操作插入的窗口。
       publishStagedFiles([
@@ -425,29 +441,14 @@ class PdfBuilder {
       onProgress?.call(options.imagePaths.length, options.imagePaths.length);
       return File(options.outPath);
     } finally {
-      closing = true;
-      for (final iso in children.values) {
-        iso.kill(priority: Isolate.immediate);
-      }
-      // 根 worker 已退出/返回，接收其已发出的子 worker 注册消息，再清理文件。
-      await Future<void>.delayed(Duration.zero);
-      await Future.wait(exits.values.map((done) => done.future));
-      await progressSub.cancel();
-      await resourceSub.cancel();
+      await jobs.close();
+      if (pagePool == null) workers.dispose();
       progressPort.close();
-      resourcePort.close();
       for (final dir in [cbzStaging, staging].nonNulls) {
         if (await dir.exists()) await dir.delete(recursive: true);
       }
     }
   }
-}
-
-/// 封装并发策略。Android 上限制为单任务，避免多个大型 [pw.Document]
-/// 同时驻留内存并争抢闪存；桌面端继续使用用户配置的并发数。
-int effectivePdfPackConcurrency(int configured, {bool? android}) {
-  final bounded = configured.clamp(1, 16);
-  return (android ?? Platform.isAndroid) ? 1 : bounded;
 }
 
 /// 封装 worker 的任务参数(全部字段可跨 isolate 发送)。
@@ -500,7 +501,10 @@ class PdfBuildOptions {
   final SendPort? resourcePort;
 
   PdfBuildOptions withProgressPort(SendPort port,
-          {SendPort? resourcePort, String? outPath, String? cbzPath}) =>
+          {SendPort? resourcePort,
+          String? outPath,
+          String? cbzPath,
+          Map<String, String>? tagTags}) =>
       PdfBuildOptions(
         imagePaths: imagePaths,
         outPath: outPath ?? this.outPath,
@@ -515,7 +519,7 @@ class PdfBuildOptions {
         proxy: proxy,
         userAgent: userAgent,
         tagNamespaces: tagNamespaces,
-        tagTags: tagTags,
+        tagTags: tagTags ?? this.tagTags,
         maxTotalInputBytes: maxTotalInputBytes,
         progressPort: port,
         resourcePort: resourcePort ?? this.resourcePort,
@@ -523,18 +527,9 @@ class PdfBuildOptions {
 }
 
 /// 封装 worker 主体(顶层函数,供 isolate 执行)。
-Future<File> _packWorker(PdfBuildOptions o) async {
-  final pool =
-      IsolatePool(size: _transcodeConcurrency, lifecyclePort: o.resourcePort);
-  try {
-    return await _packWorkerBody(o, pool);
-  } finally {
-    pool.dispose();
-  }
-}
-
-Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
-  final mobileOptimized = Platform.isAndroid;
+Future<File> _packWorker(
+    PdfBuildOptions o, SendPort jobs, PdfConcurrency limits) async {
+  final transcoders = _RemotePageWorkers(jobs);
   final originalSizes = await _scanImageSizes(
       o.imagePaths, o.normalizeImageSize, o.maxTotalInputBytes);
   pw.Page? cover;
@@ -569,17 +564,17 @@ Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
     }
   }
 
-  Future<File> pdf() =>
-      _writePdf(o.imagePaths, o.outPath, originalSizes, transcoders, o.quality,
+  Future<File> pdf() => _writePdf(
+          o.imagePaths, o.outPath, originalSizes, transcoders.run, o.quality,
           meta: o.meta,
           coverPage: cover,
-          window: _transcodeConcurrency, onProgress: (done, total) {
+          window: limits.pageWindow, onProgress: (done, total) {
         if (done < total) o.progressPort?.send([done, total]);
       });
   if (o.cbzPath == null) return pdf();
-  Future<String> cbz() => _runCbz(transcoders, o.imagePaths, o.cbzPath!, o.meta,
-      o.tagNamespaces, o.tagTags, o.numberPages);
-  if (mobileOptimized) {
+  Future<String> cbz() => _runCbz(transcoders.run, o.imagePaths, o.cbzPath!,
+      o.meta, o.tagNamespaces, o.tagTags, o.numberPages);
+  if (limits.mobile) {
     final out = await pdf();
     await cbz();
     return out;
@@ -595,7 +590,7 @@ PdfPageFormat _coverFormat(Iterable<ImagePixelSize> sizes) {
 }
 
 Future<File> _writePdf(List<String> paths, String outPath,
-    List<_ImageHeader>? headers, IsolatePool pool, int quality,
+    List<_ImageHeader>? headers, _RunPageJob run, int quality,
     {required int window,
     pw.Page? coverPage,
     GalleryMeta? meta,
@@ -631,7 +626,7 @@ Future<File> _writePdf(List<String> paths, String outPath,
       }
     }
     return (
-      bytes: await _submitTranscode(pool, path, quality, target),
+      bytes: await _submitTranscode(run, path, quality, target),
       pageFormat: format
     );
   }

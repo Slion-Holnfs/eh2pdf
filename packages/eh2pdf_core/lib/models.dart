@@ -59,6 +59,7 @@ class GalleryMeta {
     required this.token,
     required this.site,
     required this.title,
+    this.sourceUrl,
     this.titleJpn,
     this.category,
     this.uploader,
@@ -73,6 +74,7 @@ class GalleryMeta {
   final String token;
   final EhSite site;
   final String title;
+  final String? sourceUrl;
   final String? titleJpn;
   final String? category;
   final String? uploader;
@@ -82,7 +84,7 @@ class GalleryMeta {
   final double? rating;
   final List<String> tags;
 
-  String get galleryUrl => 'https://${site.host}/g/$gid/$token/';
+  String get galleryUrl => sourceUrl ?? 'https://${site.host}/g/$gid/$token/';
 
   /// 从 gdata 响应条目构造。
   factory GalleryMeta.fromGdata(Map<String, dynamic> json, EhSite site) {
@@ -121,6 +123,7 @@ class GalleryMeta {
       token: token,
       site: site,
       title: jpn,
+      sourceUrl: sourceUrl,
       titleJpn: titleJpn,
       category: category,
       uploader: uploader,

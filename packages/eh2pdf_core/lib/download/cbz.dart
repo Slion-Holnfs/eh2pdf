@@ -123,8 +123,10 @@ String buildComicInfoXml({
   if (iso != null) b.writeln('  <LanguageISO>$iso</LanguageISO>');
   b
     ..writeln('  <Manga>$manga</Manga>')
-    ..writeln('  <PageCount>$pageCount</PageCount>')
-    ..writeln('  <Web>${escapeXml(meta.galleryUrl)}</Web>')
+    ..writeln('  <PageCount>$pageCount</PageCount>');
+  if (meta.galleryUrl.isNotEmpty)
+    b.writeln('  <Web>${escapeXml(meta.galleryUrl)}</Web>');
+  b
     ..writeln('  <Tags>${escapeXml(tagsText)}</Tags>')
     ..writeln('</ComicInfo>');
   return b.toString();
@@ -142,6 +144,7 @@ class CbzExporter {
     required String outPath,
     GalleryMeta? meta,
     TagDb? tagDb,
+    bool numberPages = false,
   }) async {
     final out = File(outPath);
     await out.parent.create(recursive: true);
@@ -160,7 +163,7 @@ class CbzExporter {
         final names = imagePaths.map(p.basename).toList();
         final unique = {if (meta != null) 'comicinfo.xml'};
         final needsNumbers =
-            names.any((name) => !unique.add(name.toLowerCase()));
+            numberPages || names.any((name) => !unique.add(name.toLowerCase()));
         for (var i = 0; i < imagePaths.length; i++) {
           final name = needsNumbers
               ? '${(i + 1).toString().padLeft(imagePaths.length.toString().length, '0')}${p.extension(names[i])}'

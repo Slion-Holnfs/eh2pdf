@@ -34,6 +34,7 @@ import '../pdf/build.dart';
 import '../pdf/cover.dart';
 import '../tags/db.dart';
 import '../tags/translate.dart';
+import 'page_input.dart';
 import 'pools.dart';
 
 /// 将搜索页的轻量条目标题替换为 gdata 返回的日语原题。收藏夹不调用
@@ -80,6 +81,7 @@ class ConvertOptions {
     this.cover = true,
     this.cbz = false,
     this.requireConfirm = true,
+    this.reviewPages = false,
     this.outputDir,
     this.accountName,
     this.imageSize = 'resample',
@@ -105,6 +107,7 @@ class ConvertOptions {
 
   /// true 时元数据解析完成后进入 awaitingConfirm,等待 UI 确认(转前预览)。
   final bool requireConfirm;
+  final bool reviewPages;
 
   final String? outputDir;
   final String? accountName;
@@ -121,6 +124,7 @@ class ConvertOptions {
         'cover': cover,
         'cbz': cbz,
         'require_confirm': requireConfirm,
+        'review_pages': reviewPages,
         'output_dir': outputDir,
         'account_name': accountName,
         'image_size': imageSize,
@@ -133,6 +137,7 @@ class ConvertOptions {
         quality: (json['quality'] as num?)?.toInt() ?? 95,
         cover: json['cover'] as bool? ?? true,
         cbz: json['cbz'] as bool? ?? false,
+        reviewPages: json['review_pages'] == true,
         requireConfirm: json['require_confirm'] as bool? ?? true,
         outputDir: json['output_dir'] as String?,
         accountName: json['account_name'] as String?,
@@ -142,7 +147,24 @@ class ConvertOptions {
 
 /// 任务快照(可 JSON 序列化,跨 isolate 传输)。
 class ConvertTask {
-  ConvertTask({required this.id, required this.url, required this.options});
+  ConvertTask(
+      {required this.id,
+      required this.url,
+      required this.options,
+      this.localFolder,
+      this.sourceRequest});
+  final String? localFolder;
+  final SourceRequest? sourceRequest;
+  List<String> _pages = const [];
+  bool _orderApproved = false;
+  List<String> get reviewPages => List.unmodifiable(_pages);
+  String get displayTitle =>
+      meta?.title ??
+      sourceRequest?.title ??
+      (localFolder != null ? p.basename(localFolder!) : url);
+  String? get _inputKey => localFolder == null && sourceRequest == null
+      ? (parsed == null ? null : 'eh:${parsed!.gid}')
+      : url;
 
   final String id;
   final String url;
@@ -181,7 +203,12 @@ class ConvertTask {
 
   double get progress => frac ?? (pageTotal <= 0 ? 0.0 : pageDone / pageTotal);
 
-  Map<String, Object?> toJson() => {
+  Map<String, Object?> toJson({bool persist = false}) => {
+        if (localFolder != null) 'local_folder': localFolder,
+        if (sourceRequest != null) 'source_request': sourceRequest!.toJson(),
+        if (_pages.isNotEmpty && (persist || stage == 'review_pages'))
+          'page_files': _pages,
+        if (_orderApproved) 'order_approved': true,
         'id': id,
         'url': url,
         'options': options.toJson(),
@@ -202,6 +229,7 @@ class ConvertTask {
         'created_at': createdAt.toIso8601String(),
         'updated_at': updatedAt.toIso8601String(),
         if (meta != null) ...{
+          if (meta!.sourceUrl != null) 'source_url': meta!.sourceUrl,
           'title': meta!.title,
           'title_jpn': meta!.titleJpn,
           'gid': meta!.gid,
@@ -219,6 +247,10 @@ class ConvertTask {
   factory ConvertTask.fromJson(Map<String, dynamic> json,
       {bool resetActive = false}) {
     final t = ConvertTask(
+      localFolder: json['local_folder'] as String?,
+      sourceRequest: json['source_request'] is Map
+          ? SourceRequest.fromJson(json['source_request'] as Map)
+          : null,
       id: json['id'] as String,
       url: json['url'] as String,
       options: ConvertOptions.fromJson(
@@ -229,6 +261,8 @@ class ConvertTask {
         : TaskState.values.firstWhere((s) => s.name == json['state'],
             orElse: () => TaskState.queued);
     t.stage = json['stage'] as String? ?? 'queued';
+    t._pages = (json['page_files'] as List? ?? const []).cast<String>();
+    t._orderApproved = json['order_approved'] == true;
     t.confirmed = json['confirmed'] as bool? ?? false;
     t.pageDone = (json['page_done'] as num?)?.toInt() ?? 0;
     t.pageTotal = (json['page_total'] as num?)?.toInt() ?? 0;
@@ -249,6 +283,7 @@ class ConvertTask {
     // 恢复轻量元数据(标题/页数等,供 UI 展示;下载阶段会重新拉全量)
     if (json['title'] != null) {
       t.meta = GalleryMeta(
+        sourceUrl: json['source_url'] as String?,
         gid: json['gid'] as int? ?? parsed?.gid ?? 0,
         token: json['gallery_token'] as String? ?? parsed?.token ?? '',
         posted: (json['posted'] as num?)?.toInt(),
@@ -304,6 +339,7 @@ class Coordinator {
     int? maxConcurrency,
     bool persistJobs = true,
     String? jobsDir,
+    this.sourceDownload,
   })  : config = config ?? Config.load(),
         _concurrencyOverride = maxConcurrency,
         _persistJobs = persistJobs {
@@ -313,6 +349,7 @@ class Coordinator {
   }
 
   Config config;
+  final SourceDownload? sourceDownload;
   final int? _concurrencyOverride;
   int get _maxConcurrency => (_concurrencyOverride ?? 0) > 0
       ? _concurrencyOverride!
@@ -321,6 +358,7 @@ class Coordinator {
   late final File _jobsFile;
 
   final List<ConvertTask> _tasks = [];
+  final _reservedOutputs = <String>{};
   final _events = StreamController<CoordinatorEvent>.broadcast();
   final _pending = <String, Completer<bool>>{};
   final _busyAccounts = <String>{};
@@ -425,10 +463,69 @@ class Coordinator {
     return results;
   }
 
+  ConvertTask submitFolder(String folder, ConvertOptions options) {
+    final path = p.normalize(p.absolute(folder));
+    return _submitInput(ConvertTask(
+        id: _newId(),
+        url: Uri.directory(path).toString(),
+        localFolder: path,
+        options: options));
+  }
+
+  ConvertTask submitSource(SourceRequest request, ConvertOptions options) =>
+      _submitInput(ConvertTask(
+          id: _newId(),
+          url: Uri(scheme: 'venera', pathSegments: [
+            '',
+            request.scriptUrl,
+            request.comicId,
+            request.chapterId ?? ''
+          ]).toString(),
+          sourceRequest: request,
+          options: options));
+
+  ConvertTask _submitInput(ConvertTask task) {
+    for (final other in _tasks) {
+      if (_isActive(other) && other._inputKey == task._inputKey) return other;
+    }
+    _tasks.add(task);
+    _emit(task);
+    _persist(force: true);
+    _pump();
+    return task;
+  }
+
+  bool confirmPageOrder(String id, List<int> order) {
+    final t = taskById(id);
+    if (t == null ||
+        t.state != TaskState.awaitingConfirm ||
+        t.stage != 'review_pages' ||
+        order.isEmpty ||
+        order.length != t._pages.length ||
+        order.toSet().length != order.length ||
+        order.any((i) => i < 0 || i >= order.length)) return false;
+    t._pages = [for (final i in order) t._pages[i]];
+    t._orderApproved = true;
+    _queueBuild(t, t._pages);
+    _persist(force: true);
+    _pump();
+    return true;
+  }
+
+  void _queueBuild(ConvertTask t, List<String> pages) {
+    t.state = TaskState.running;
+    t.stage = 'waiting_build';
+    t.message = '等待封装';
+    _buildQueue.add((task: t, imagePaths: pages));
+    _emit(t);
+  }
+
   /// 确认转前预览,继续执行。返回 false 表示任务不在待确认状态。
   bool confirm(String taskId) {
     final t = taskById(taskId);
-    if (t == null || t.state != TaskState.awaitingConfirm) return false;
+    if (t == null ||
+        t.state != TaskState.awaitingConfirm ||
+        t.stage == 'review_pages') return false;
     t.state = TaskState.running;
     t.confirmed = true; // 已确认:后续暂停/恢复不再要求二次确认
     t.updatedAt = DateTime.now();
@@ -493,6 +590,10 @@ class Coordinator {
         _pump();
         return true;
       case TaskState.awaitingConfirm:
+        if (t.stage == 'review_pages') {
+          _setPaused(t);
+          return true;
+        }
         _pauseRequested.add(taskId);
         _pending.remove(taskId)?.complete(false);
         t.message = '暂停中...';
@@ -538,8 +639,10 @@ class Coordinator {
         (t.state != TaskState.failed && t.state != TaskState.cancelled)) {
       return false;
     }
-    if (_tasks
-        .any((other) => _isActive(other) && _sameGallery(other, t.parsed))) {
+    if (_tasks.any((other) =>
+        _isActive(other) &&
+        other._inputKey != null &&
+        other._inputKey == t._inputKey)) {
       return false;
     }
     _cancelRequested.remove(taskId);
@@ -607,6 +710,7 @@ class Coordinator {
     _pauseRequested.remove(taskId);
     _pending.remove(taskId)?.complete(false);
     _tasks.remove(t);
+    unawaited(_releaseImport(t));
     _emitRemoved(taskId);
     _persist(force: true);
     _pump();
@@ -620,7 +724,10 @@ class Coordinator {
       final terminal = t.state == TaskState.done ||
           t.state == TaskState.failed ||
           t.state == TaskState.cancelled;
-      if (terminal) ids.add(t.id);
+      if (terminal) {
+        ids.add(t.id);
+        unawaited(_releaseImport(t));
+      }
       return terminal;
     });
     for (final id in ids) {
@@ -645,6 +752,7 @@ class Coordinator {
         draining++;
       } else {
         _tasks.remove(t);
+        unawaited(_releaseImport(t));
         _emitRemoved(t.id);
       }
     }
@@ -764,12 +872,26 @@ class Coordinator {
       _active++;
       _runDownload(task).then((imagePaths) async {
         _active--;
+        if (_disposed) return;
         if (imagePaths != null && _tasks.contains(task)) {
           // 下载完成 → 进入封装队列(独立槽位),下载槽立刻腾给下一画廊
-          task.stage = 'waiting_build';
-          task.message = '等待封装';
-          _buildQueue.add((task: task, imagePaths: imagePaths));
-          _emit(task);
+          if (_cancelRequested.contains(task.id)) {
+            _finishCancelled(task);
+            await _removeTaskAfterFinish(task);
+          } else if (_pauseRequested.remove(task.id)) {
+            _setPaused(task);
+          } else if ((task.options.reviewPages || task.localFolder != null) &&
+              !task._orderApproved) {
+            task._pages = imagePaths;
+            task.state = TaskState.awaitingConfirm;
+            task.stage = 'review_pages';
+            task.pageTotal = imagePaths.length;
+            task.message = '图片已就绪，等待确认页序';
+            _emit(task);
+            _persist(force: true);
+          } else {
+            _queueBuild(task, imagePaths);
+          }
         } else if (_removeRequested.containsKey(task.id)) {
           // 未进入封装的终态任务:移除清理在此收尾
           await _removeTaskAfterFinish(task);
@@ -796,6 +918,7 @@ class Coordinator {
     final deleteFiles = _removeRequested.remove(task.id) ?? false;
     if (deleteFiles) await _deleteTaskFiles(task);
     if (_tasks.remove(task)) {
+      await _releaseImport(task);
       _emitRemoved(task.id);
       _persist(force: true);
     }
@@ -823,6 +946,30 @@ class Coordinator {
       // 保留暂停时的进度，直到下载器从实际落盘缓存重新上报。
       _emit(t);
 
+      if (t._pages.isNotEmpty) return t._pages;
+      if (t.localFolder != null || t.sourceRequest != null) {
+        t.stage = t.localFolder != null ? 'scanning' : 'downloading';
+        _emit(t);
+        final pages = t.localFolder != null
+            ? await folderImages(t.localFolder!)
+            : await (sourceDownload ?? (throw StateError('此客户端未加载图源引擎')))(
+                t.sourceRequest!, _sourceCache(t), token, (done, total) {
+                t.pageDone = done;
+                t.pageTotal = total;
+                t.progressText = '$done / $total';
+                _emit(t);
+              });
+        if (pages.isEmpty) throw StateError('没有可合成的图片');
+        if (token.isCancelled) throw const DownloadInterrupt();
+        t.meta = GalleryMeta(
+            gid: 0,
+            token: '',
+            site: EhSite.ehentai,
+            sourceUrl: '',
+            title: t.displayTitle,
+            filecount: pages.length);
+        return pages;
+      }
       final site = t.parsed!.site;
       leased = await _leaseAccount(site, t.options.accountName,
           isActive: () =>
@@ -1119,6 +1266,7 @@ class Coordinator {
       _persist(force: true);
       return;
     }
+    String? reservation;
     final packToken = CancelToken();
     _packTokens[t.id] = packToken;
     if (_cancelRequested.contains(t.id)) packToken.cancel();
@@ -1140,25 +1288,45 @@ class Coordinator {
       _emit(t);
       // 封面只由首页/任务配置控制；设置页不再保留重复开关。
       final wantCover = t.options.cover;
-      final needTags = wantCover || t.options.cbz; // CBZ 的 ComicInfo 也汉化
+      final needTags = meta.tags.isNotEmpty &&
+          (wantCover || t.options.cbz); // CBZ 的 ComicInfo 也汉化
       final tagDb = needTags ? await cancellable(_tagDb()) : null;
       final outDir = t.options.outputDir ?? config.downloadDir;
       await Directory(outDir).create(recursive: true);
-      final outBase = galleryOutputBaseName(meta);
+      final title = galleryOutputBaseName(meta);
+      var outBase = title;
+      if (t.parsed == null) {
+        var suffix = 1;
+        while (_reservedOutputs
+                .contains(p.normalize(p.absolute(outDir, outBase))) ||
+            FileSystemEntity.typeSync(p.join(outDir, '$outBase.pdf'),
+                    followLinks: false) !=
+                FileSystemEntityType.notFound ||
+            (t.options.cbz &&
+                FileSystemEntity.typeSync(p.join(outDir, '$outBase.cbz'),
+                        followLinks: false) !=
+                    FileSystemEntityType.notFound)) {
+          outBase = '$title (${++suffix})';
+        }
+      }
       final outFile = p.join(outDir, '$outBase.pdf');
       final cbzFile = t.options.cbz ? p.join(outDir, '$outBase.cbz') : null;
       // 检测输出文件冲突(同名标题/同 gid 不同站点 → 同一目标文件):
       // 并发封装同一目标会互相覆盖,拒绝后一个
       final conflicting = _tasks.where((other) =>
           !identical(other, t) &&
+          t.parsed != null &&
+          other.parsed != null &&
           _isActive(other) &&
           other.meta != null &&
           p.normalize(p.join(other.options.outputDir ?? config.downloadDir,
                   '${galleryOutputBaseName(other.meta!)}.pdf')) ==
               p.normalize(outFile));
-      if (conflicting.isNotEmpty) {
+      final key = p.normalize(p.absolute(outDir, outBase));
+      if (conflicting.isNotEmpty || !_reservedOutputs.add(key)) {
         throw StateError('相同输出文件名的任务已在队列中,已拒绝并发封装: $outFile');
       }
+      reservation = key;
       await PdfBuilder.buildInWorker(
         packPool: _packPool,
         cancelToken: packToken,
@@ -1166,6 +1334,9 @@ class Coordinator {
           imagePaths: imagePaths,
           outPath: outFile,
           cbzPath: cbzFile,
+          numberPages: t.localFolder != null ||
+              t.sourceRequest != null ||
+              t._orderApproved,
           meta: meta,
           quality: t.options.quality,
           coverEnabled: wantCover,
@@ -1196,10 +1367,18 @@ class Coordinator {
       }
       // 封装阶段不接受暂停(产物生成中):清除悬空请求,任务按完成收尾
       _pauseRequested.remove(t.id);
+      t._pages = const [];
+      t._orderApproved = false;
       t.state = TaskState.done;
       t.stage = 'done';
       t.pageDone = t.pageTotal;
       t.message = '完成';
+      await _releaseImport(t);
+      if (config.settings.clearCacheOnExit && t.sourceRequest != null) {
+        try {
+          await _sourceCache(t).delete(recursive: true);
+        } on FileSystemException {/* Export is complete. */}
+      }
       if (config.settings.clearCacheOnExit && t.parsed != null) {
         final cache =
             Directory(p.join(config.cacheRootDir, '${t.parsed!.gid}'));
@@ -1232,6 +1411,7 @@ class Coordinator {
       _emit(t, type: 'failed');
       _persist(force: true);
     } finally {
+      _reservedOutputs.remove(reservation);
       _packTokens.remove(t.id);
     }
   }
@@ -1321,11 +1501,6 @@ class Coordinator {
       task.state == TaskState.running ||
       task.state == TaskState.awaitingConfirm ||
       task.state == TaskState.paused;
-
-  bool _sameGallery(ConvertTask task, ParsedUrl? parsed) {
-    final other = task.parsed ?? parseUrl(task.url);
-    return parsed != null && other?.gid == parsed.gid;
-  }
 
   /// 不删除活动同图廊任务即将写入的产物。缓存根目录按 gid 共享，
   /// 因此 [_deleteTaskFiles] 对它采用更保守的整目录跳过策略。
@@ -1432,8 +1607,28 @@ class Coordinator {
 
   /// 删除任务已下载文件:缓存图片目录 cache/{gid} 与 PDF/CBZ 产物
   /// (镜像 JHenTai deleteTaskAndImages)。失败静默,不阻塞队列。
+  Directory _sourceCache(ConvertTask t) => Directory(p.join(config.cacheRootDir,
+      'venera', Uri.encodeComponent(t.id).replaceAll('.', '_')));
+
+  // Only Android SAF imports are app-owned copies. Desktop folders are originals.
+  Future<void> _releaseImport(ConvertTask t) async {
+    final support = Config.dirOverride, folder = t.localFolder;
+    if (!Platform.isAndroid || support == null || folder == null) return;
+    final staging = Directory(folder).parent;
+    if (!p.equals(staging.parent.path, p.join(support, 'eh2pdf-imports')) ||
+        !RegExp(r'^[a-f0-9-]{36}$').hasMatch(p.basename(staging.path))) return;
+    if ([t.outputPath, t.cbzPath]
+        .whereType<String>()
+        .any((f) => p.isWithin(staging.path, f))) return;
+    try {
+      if (await staging.exists()) await staging.delete(recursive: true);
+    } on FileSystemException {
+      return;
+    }
+  }
+
   Future<void> _deleteTaskFiles(ConvertTask t) async {
-    final gid = t.meta?.gid ?? t.parsed?.gid;
+    final gid = t.parsed?.gid;
     try {
       final hasActivePeer = _tasks.any((other) =>
           !identical(other, t) &&
@@ -1443,6 +1638,8 @@ class Coordinator {
         final dir = Directory(p.join(config.cacheRootDir, '$gid'));
         await clearGalleryCache(dir);
       }
+      if (t.sourceRequest != null && await _sourceCache(t).exists())
+        await _sourceCache(t).delete(recursive: true);
       for (final f in [t.outputPath, t.cbzPath]) {
         if (f == null) continue;
         if (_outputUsedByActivePeer(t, f)) continue;
@@ -1489,7 +1686,7 @@ class Coordinator {
       _jobsFile.parent.createSync(recursive: true);
       final tmp = File('${_jobsFile.path}.tmp');
       tmp.writeAsStringSync(jsonEncode({
-        'tasks': [for (final t in _tasks) t.toJson()],
+        'tasks': [for (final t in _tasks) t.toJson(persist: true)],
       }));
       tmp.renameSync(_jobsFile.path);
     } catch (_) {
@@ -1505,19 +1702,24 @@ class Coordinator {
       final list = (json['tasks'] as List? ?? const [])
           .whereType<Map>()
           .cast<Map<String, dynamic>>();
-      final activeGids = <int>{};
+      final activeInputs = <String>{};
       for (final m in list) {
         final stateName = m['state'] ?? 'queued';
         final active = stateName == 'queued' ||
             stateName == 'running' ||
-            stateName == 'awaitingConfirm';
+            (stateName == 'awaitingConfirm' &&
+                (m['stage'] != 'review_pages' ||
+                    (m['page_files'] as List?)?.isNotEmpty != true));
         final ConvertTask t;
         try {
           t = ConvertTask.fromJson(m, resetActive: active);
         } on TypeError {
           continue;
         }
-        if (t.parsed == null && active) {
+        if (t.parsed == null &&
+            t.localFolder == null &&
+            t.sourceRequest == null &&
+            active) {
           t.state = TaskState.failed;
           t.stage = 'failed';
           t.error = '无法识别的 URL: ${t.url}';
@@ -1527,8 +1729,8 @@ class Coordinator {
           t.stage = 'queued';
         }
         // 旧版本可能已写入重复的活动任务；恢复时同样保持图廊排他。
-        final gid = t.parsed?.gid;
-        if (_isActive(t) && gid != null && !activeGids.add(gid)) {
+        final key = t._inputKey;
+        if (_isActive(t) && key != null && !activeInputs.add(key)) {
           continue;
         }
         if (_isActive(t) && m['gallery_token'] == null) {
@@ -1573,7 +1775,8 @@ class Coordinator {
 ///    | {'cmd':'clear_finished'} | {'cmd':'clear_all'}
 ///    | {'cmd':'browse','kind':'favorites'|'search','term','page','site',
 ///    'account_name'} | {'cmd':'shutdown'}。
-Future<void> coordinatorWorkerEntry(List<Object?> args) async {
+Future<void> coordinatorWorkerEntry(List<Object?> args,
+    {SourceDownload? sourceDownload}) async {
   final replyTo = args[0] as SendPort;
   final init = (args.length > 1 && args[1] is Map)
       ? (args[1] as Map).cast<String, dynamic>()
@@ -1583,7 +1786,7 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
   // Android 外部应用目录同属 isolate 本地静态量,必须显式传递
   final externalDir = init['android_external_dir'] as String?;
   if (externalDir != null) Config.androidExternalDir = externalDir;
-  final coord = Coordinator();
+  final coord = Coordinator(sourceDownload: sourceDownload);
   final cmdPort = ReceivePort();
   replyTo.send({
     'type': 'ready',
@@ -1606,6 +1809,17 @@ Future<void> coordinatorWorkerEntry(List<Object?> args) async {
           coord.submitBatch(urls, ConvertOptions.fromJson(options));
         } catch (e) {
           replyTo.send({'type': 'error', 'message': '$e'});
+        }
+      case 'submit_folder':
+        coord.submitFolder(msg['folder'] as String,
+            ConvertOptions.fromJson((msg['options'] as Map).cast()));
+      case 'submit_source':
+        coord.submitSource(SourceRequest.fromJson(msg['source'] as Map),
+            ConvertOptions.fromJson((msg['options'] as Map).cast()));
+      case 'page_order':
+        if (!coord.confirmPageOrder(
+            msg['task_id'] as String, (msg['order'] as List).cast<int>())) {
+          replyTo.send({'type': 'error', 'message': '页序已发生变化，请重新打开预览'});
         }
       case 'cancel':
         coord.cancel(msg['task_id'] as String);

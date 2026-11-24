@@ -276,7 +276,8 @@ Future<String> _runCbz(
         String outPath,
         GalleryMeta? meta,
         Map<String, String> ns,
-        Map<String, String> tags) =>
+        Map<String, String> tags,
+        bool numberPages) =>
     pool.run(() {
       final tagDb = (ns.isEmpty && tags.isEmpty)
           ? null
@@ -285,6 +286,7 @@ Future<String> _runCbz(
               imagePaths: imagePaths,
               outPath: outPath,
               meta: meta,
+              numberPages: numberPages,
               tagDb: tagDb)
           .then((_) => outPath);
     });
@@ -454,6 +456,7 @@ class PdfBuildOptions {
     required this.imagePaths,
     required this.outPath,
     this.cbzPath,
+    this.numberPages = false,
     this.meta,
     this.quality = 95,
     this.coverEnabled = false,
@@ -475,6 +478,7 @@ class PdfBuildOptions {
 
   /// 非空时同时打包 CBZ(与 PDF 并行)。
   final String? cbzPath;
+  final bool numberPages;
   final GalleryMeta? meta;
   final int quality;
 
@@ -501,6 +505,7 @@ class PdfBuildOptions {
         imagePaths: imagePaths,
         outPath: outPath ?? this.outPath,
         cbzPath: cbzPath ?? this.cbzPath,
+        numberPages: numberPages,
         meta: meta,
         quality: quality,
         coverEnabled: coverEnabled,
@@ -573,7 +578,7 @@ Future<File> _packWorkerBody(PdfBuildOptions o, IsolatePool transcoders) async {
       });
   if (o.cbzPath == null) return pdf();
   Future<String> cbz() => _runCbz(transcoders, o.imagePaths, o.cbzPath!, o.meta,
-      o.tagNamespaces, o.tagTags);
+      o.tagNamespaces, o.tagTags, o.numberPages);
   if (mobileOptimized) {
     final out = await pdf();
     await cbz();

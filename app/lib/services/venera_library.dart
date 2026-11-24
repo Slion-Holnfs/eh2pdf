@@ -133,16 +133,26 @@ Uri repositoryIndex(String value) {
   return u.replace(path: p.url.join(u.path, 'index.json'));
 }
 
-(String?, String?) _networkSettings() {
+typedef _NetworkSettings = ({
+  String? proxy,
+  String? userAgent,
+  int pageConcurrency,
+});
+
+_NetworkSettings _networkSettings() {
   final s = Config.load().settings;
-  return (s.globalProxy, s.userAgent);
+  return (
+    proxy: s.globalProxy,
+    userAgent: s.userAgent,
+    pageConcurrency: s.directConcurrency.clamp(1, 16),
+  );
 }
 
-HttpClient _client((String?, String?) settings) {
+HttpClient _client(_NetworkSettings settings) {
   final http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 20)
-    ..userAgent = settings.$2 ?? EhSession.defaultUserAgent;
-  final proxy = settings.$1;
+    ..userAgent = settings.userAgent ?? EhSession.defaultUserAgent;
+  final proxy = settings.proxy;
   if (proxy != null) {
     final directive = EhClient.proxyDirective(proxy);
     if (directive != null) http.findProxy = (_) => directive;
@@ -632,10 +642,11 @@ Future<dynamic> _runSource(
 
 Future<void> _sourceWorker(List request) async {
   final port = request[4] as SendPort;
+  final network = request[5] as _NetworkSettings;
   final runtime = _Runtime(
     Directory(request[0]),
     request[1],
-    request[5],
+    network,
     Directory(request[6]),
     request[7],
     request[8],
@@ -656,6 +667,7 @@ Future<void> _sourceWorker(List request) async {
         a[0],
         a[1],
         Directory(a[2]),
+        network.pageConcurrency,
         (i, n) => port.send(['progress', i, n]),
       );
     }

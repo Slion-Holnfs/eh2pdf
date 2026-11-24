@@ -271,6 +271,111 @@ class Fixture extends ComicSource {
     expect((await library.capabilities(web)).loggedIn, isTrue);
   }, skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false);
 
+  for (final mode in ['plain', 'hook', 'customFetch', 'failure']) {
+    test(
+      'image scheduling preserves order, cookies and concurrency: $mode',
+      () async {
+        await seedSdk();
+        await Config(
+          settings: AppSettings(directConcurrency: mode == 'failure' ? 1 : 2),
+        ).save();
+        final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final base = 'http://127.0.0.1:${origin.port}';
+        final release = Completer<void>(), reached = Completer<void>();
+        final started = <int>[];
+        var active = 0, peak = 0;
+        final images = [
+          for (var i = 0; i < 5; i++)
+            img.encodePng(img.Image(width: 2 + i, height: 3)),
+        ];
+        origin.listen((request) async {
+          final res = request.response;
+          if (request.uri.path == '/source.js') {
+            final hook = mode == 'hook'
+                ? ",onImageLoad:()=>({headers:{'x-sequence':String(this.sequence)},onResponse:bytes=>{this.sequence++;return bytes;}})"
+                : '';
+            final customFetch = mode == 'customFetch'
+                ? '''
+            const original = Network.fetchBytes;
+            Network.fetchBytes = async (method,url,headers,data) => {
+              const reply = await original(method,url,{...headers,'x-sequence':String(counter)},data);
+              counter++; return reply;
+            }; let counter = 0;
+          '''
+                : '';
+            res.write('''
+            $customFetch
+            class TestSource extends ComicSource {
+              key='sched'; sequence=0;
+              comic={loadEp:async()=>{
+                await Network.get('$base/auth');
+                return {images:[0,1,2,3,4].map(i=>'$base/page/'+i)};
+              }$hook};
+            }
+          ''');
+          } else if (request.uri.path == '/auth') {
+            res.cookies.add(Cookie('session', 'fixture')..path = '/');
+          } else {
+            final i = int.parse(request.uri.pathSegments.last);
+            started.add(i);
+            active++;
+            if (active > peak) peak = active;
+            if (mode == 'plain' && i == 0) await release.future;
+            if (mode == 'plain' && i == 4) reached.complete();
+            if (!request.cookies.any((c) => c.name == 'session') ||
+                (['hook', 'customFetch'].contains(mode) &&
+                    request.headers.value('x-sequence') != '$i')) {
+              res.statusCode = 403;
+            } else if (mode == 'failure' && i == 0) {
+              res.statusCode = 500;
+            } else {
+              res.add(images[i]);
+            }
+            await res.close();
+            active--;
+            return;
+          }
+          await res.close();
+        });
+        try {
+          final progress = <int>[];
+          final download = library.download(
+            SourceRequest(
+              key: 'sched',
+              scriptUrl: '$base/source.js',
+              version: '1',
+              comicId: 'work',
+              title: 'test',
+            ),
+            Directory(p.join(temp.path, 'ordered')),
+            CancelToken(),
+            (done, total) => progress.add(done),
+          );
+          if (mode == 'failure') {
+            await expectLater(download, throwsA(isA<StateError>()));
+            expect(started, [0]);
+            return;
+          }
+          if (mode == 'plain') {
+            // All other pages finish behind the slow first page, with just two slots.
+            await reached.future.timeout(const Duration(seconds: 5));
+            release.complete();
+          }
+          final files = await download;
+          expect(peak, mode == 'plain' ? 2 : 1);
+          expect(progress, [0, 1, 2, 3, 4, 5]);
+          for (var i = 0; i < files.length; i++) {
+            expect(await File(files[i]).readAsBytes(), images[i]);
+          }
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await origin.close(force: true);
+        }
+      },
+      skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false,
+    );
+  }
+
   test(
     'QuickJS runs a real plugin from search through chapter download and resume',
     () async {

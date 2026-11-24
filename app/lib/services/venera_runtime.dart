@@ -4,7 +4,7 @@ class _Runtime {
   _Runtime(
     this.root,
     this.source,
-    (String?, String?) settings,
+    _NetworkSettings settings,
     Directory session,
     bool trackSession,
     Map<String, Object?> taskSettings,
@@ -83,12 +83,37 @@ class _Runtime {
     String id,
     String? chapter,
     Directory dir,
+    int concurrency,
     void Function(int, int) progress,
   ) async {
     final urls = (await call('pages', [id, chapter]) as List).cast<String>();
     if (urls.isEmpty) throw StateError('图源返回空章节');
     dir.createSync(recursive: true);
     _atomic(File(p.join(dir.path, sourceCacheMarker)), [1]);
+    // Scripts that supply their own transport or image hook may share state.
+    final plainUrls =
+        vm.evaluate(
+          "typeof __source.comic.onImageLoad !== 'function' && "
+          "Network.fetchBytes === sdkFetchBytes && globalThis.sendMessage === sdkSendMessage",
+        ) ==
+        true;
+    Future<dynamic> load(int i) async {
+      if (!plainUrls) {
+        return vm.evaluate('readPage(${jsonEncode([urls[i], id, chapter])})');
+      }
+      // Same cookie jar, redirects, cancellation and byte limits as the SDK.
+      // Avoid copying a complete image into QuickJS and back for an ordinary GET.
+      final response = await host.message({
+        'method': 'http',
+        'http_method': 'GET',
+        'url': urls[i],
+        'bytes': true,
+      }) as Map;
+      final status = response['status'] as int;
+      if (status < 200 || status >= 300) throw HttpException('HTTP $status');
+      return response['body'];
+    }
+
     Future<String> retrieve(int i) async {
       if (host.stopped) throw StateError('已取消');
       // Match the URL as well as the index in case the chapter changed after a pause.
@@ -102,9 +127,7 @@ class _Runtime {
           File('$base.$ext').existsSync()) {
         return '$base.$ext';
       } else {
-        final data = await vm.evaluate(
-          'readPage(${jsonEncode([urls[i], id, chapter])})',
-        );
+        final data = await load(i);
         if (data is! Uint8List || !isImageMagic(data)) {
           throw FormatException('第 ${i + 1} 页未返回图片');
         }
@@ -116,23 +139,25 @@ class _Runtime {
       }
     }
 
-    // Hooks may keep mutable chapter state or transform images in-place.
-    // Plain image URLs can be fetched concurrently without reordering output.
-    final parallel =
-        vm.evaluate("typeof __source.comic.onImageLoad === 'function'") == true
-        ? 1
-        : 3;
-    final files = <String>[];
-    progress(0, urls.length);
-    for (var start = 0; start < urls.length; start += parallel) {
-      files.addAll(
-        await Future.wait([
-          for (var i = start; i < min(start + parallel, urls.length); i++)
-            retrieve(i),
-        ]),
-      );
-      progress(files.length, urls.length);
+    final files = List<String>.filled(urls.length, '');
+    var next = 0, done = 0;
+    var failed = false;
+    Future<void> worker() async {
+      try {
+        while (!failed && next < urls.length) {
+          final index = next++;
+          files[index] = await retrieve(index);
+          progress(++done, urls.length);
+        }
+      } catch (_) {
+        failed = true;
+        rethrow;
+      }
     }
+
+    progress(0, urls.length);
+    final workers = plainUrls ? min(concurrency, urls.length) : 1;
+    await Future.wait(List.generate(workers, (_) => worker()));
     return files;
   }
 
@@ -144,6 +169,7 @@ class _Runtime {
 }
 
 const _bridge = r'''
+const sdkFetchBytes = Network.fetchBytes, sdkSendMessage = globalThis.sendMessage;
 const storedSetting = ComicSource.prototype.loadSetting;
 ComicSource.prototype.loadSetting = function(key) {
   return storedSetting.call(this, key) ?? this.settings?.[key]?.default;

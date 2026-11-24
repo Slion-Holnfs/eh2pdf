@@ -14,7 +14,8 @@ import 'package:pdf/widgets.dart' as pw;
 class GalleryPdfWriter {
   GalleryPdfWriter(this.doc, RandomAccessFile file)
       : _stream = _PdfFileStream(file) {
-    _stream.putString('%PDF-1.5\n');
+    _stream.putString(
+        doc.document.encryption == null ? '%PDF-1.5\n' : '%PDF-2.0\n');
     _stream.putBytes(const [0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]);
   }
 
@@ -77,6 +78,8 @@ class GalleryPdfWriter {
     final id =
         pdf.documentID.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     table.write('trailer\n<</Size $size /Root ${pdf.catalog.objser} 0 R');
+    if (pdf.encryption case final encryption?)
+      table.write(' /Encrypt ${encryption.objser} 0 R');
     if (info != null) table.write(' /Info $info 0 R');
     table.write(' /ID [<$id><$id>]>>\nstartxref\n$start\n%%EOF\n');
     _stream.putString(table.toString());

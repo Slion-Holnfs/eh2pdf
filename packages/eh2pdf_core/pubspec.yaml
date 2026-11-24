@@ -10,6 +10,7 @@ dependencies:
   crypto: ^3.0.7
   dio: ^5.7.0
   ffi: ^2.2.0
+  saslprep: ^1.0.3
   pointycastle: ^4.0.0
   html: ^0.15.4
   image: ^4.2.0

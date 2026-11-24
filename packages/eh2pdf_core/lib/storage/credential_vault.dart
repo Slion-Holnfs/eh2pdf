@@ -76,7 +76,12 @@ Future<bool> _hasEncryptedRecords(Directory config, Directory? data) async {
 
   if (sealed(File(p.join(config.path, 'config.json')))) return true;
   if (data == null) return false;
-  for (final name in ['jobs.json', 'search_history.json', 'eh2pdf.log']) {
+  for (final name in [
+    'jobs.json',
+    'search_history.json',
+    'eh2pdf.log',
+    'pdf_passwords.json'
+  ]) {
     if (sealed(File(p.join(data.path, name)))) return true;
   }
   final sources = Directory(p.join(data.path, 'venera'));

@@ -29,6 +29,7 @@ import '../tasks/pools.dart';
 import 'concurrency.dart';
 import 'cover.dart';
 import 'file_writer.dart';
+import 'encryption.dart';
 import 'fonts.dart';
 
 export 'concurrency.dart';
@@ -337,6 +338,7 @@ class PdfBuilder {
   static Future<File> build({
     required List<String> imagePaths,
     required String outPath,
+    String? password,
     pw.Page? coverPage,
     GalleryMeta? meta,
     int quality = 95,
@@ -353,6 +355,7 @@ class PdfBuilder {
     try {
       return await _writePdf(
           imagePaths, outPath, sizes, transcoder.run, quality,
+          password: password,
           coverPage: coverPage,
           meta: meta,
           compress: compress,
@@ -457,6 +460,7 @@ class PdfBuildOptions {
     required this.imagePaths,
     required this.outPath,
     this.cbzPath,
+    this.password,
     this.numberPages = false,
     this.meta,
     this.quality = 95,
@@ -479,6 +483,7 @@ class PdfBuildOptions {
 
   /// 非空时同时打包 CBZ(与 PDF 并行)。
   final String? cbzPath;
+  final String? password;
   final bool numberPages;
   final GalleryMeta? meta;
   final int quality;
@@ -509,6 +514,7 @@ class PdfBuildOptions {
         imagePaths: imagePaths,
         outPath: outPath ?? this.outPath,
         cbzPath: cbzPath ?? this.cbzPath,
+        password: password,
         numberPages: numberPages,
         meta: meta,
         quality: quality,
@@ -567,6 +573,7 @@ Future<File> _packWorker(
   Future<File> pdf() => _writePdf(
           o.imagePaths, o.outPath, originalSizes, transcoders.run, o.quality,
           meta: o.meta,
+          password: o.password,
           coverPage: cover,
           window: limits.pageWindow, onProgress: (done, total) {
         if (done < total) o.progressPort?.send([done, total]);
@@ -592,6 +599,7 @@ PdfPageFormat _coverFormat(Iterable<ImagePixelSize> sizes) {
 Future<File> _writePdf(List<String> paths, String outPath,
     List<_ImageHeader>? headers, _RunPageJob run, int quality,
     {required int window,
+    String? password,
     pw.Page? coverPage,
     GalleryMeta? meta,
     bool compress = false,
@@ -605,6 +613,8 @@ Future<File> _writePdf(List<String> paths, String outPath,
       subject: meta == null || meta.tags.isEmpty ? null : meta.tags.join(', '),
       creator: 'eh2pdf',
       compress: compress);
+  if (password != null)
+    doc.document.encryption = GalleryPdfEncryption(doc.document, password);
   if (coverPage != null) doc.addPage(coverPage);
 
   Future<_PreparedPdfPage> prepare(int index) async {

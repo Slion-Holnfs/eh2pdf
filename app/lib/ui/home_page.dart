@@ -520,12 +520,14 @@ class _HomePageState extends State<HomePage> {
 
   void _openEhBrowse({String initialKind = 'favorites'}) {
     final accountName = _resolveEhAccount(_enabledAccounts);
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      constraints: const BoxConstraints(maxWidth: 980),
-      builder: (_) =>
-          BrowseSheet(initialKind: initialKind, initialAccount: accountName),
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BrowseSheet(
+          initialKind: initialKind,
+          initialAccount: accountName,
+          asPage: true,
+        ),
+      ),
     );
   }
 

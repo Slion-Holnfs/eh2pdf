@@ -308,6 +308,28 @@ class Fixture extends ComicSource {
     expect(library.isSignedIn(account), isFalse);
   }, skip: sdk == null);
 
+  test('external browser imports use the provider’s cookie validator and preserve optional fields', () async {
+    await seedSdk();
+    final source = seedSource('manual', '''
+      account={loginWithWebview:{url:'$root/login',checkStatus:()=>false},
+        loginWithCookies:{fields:['session','optional'],validate:([value,extra])=>{
+          if(value!=='a=b'||extra!=='') return false;
+          this.saveData('stored',value);return true;
+        }}
+      };
+      comic={loadInfo:id=>({title:this.loadData('stored')})};
+    ''');
+    expect(await library.webLoginFields(source), ['session', 'optional']);
+    await expectLater(
+      library.loginWebSession(source, {'session': 'bad'}),
+      throwsStateError,
+    );
+    expect(library.isSignedIn(source), isFalse);
+    await library.loginWebSession(source, {'session': 'a=b'});
+    expect(library.isSignedIn(source), isTrue);
+    expect((await library.detailsById(source, '1')).title, 'a=b');
+  }, skip: sdk == null);
+
   test('isolates profile sessions and rejects invalid imports without replacing a valid account', () async {
     await seedSdk();
     final sources = await library.catalog('$root/catalog');

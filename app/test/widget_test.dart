@@ -4,6 +4,7 @@ import 'package:eh2pdf_app/main.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
 import 'package:eh2pdf_app/state.dart';
 import 'package:eh2pdf_app/ui/choice_field.dart';
+import 'package:eh2pdf_app/ui/workspace_page.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,6 +37,30 @@ void main() {
     await tapVisible(tester, find.byKey(const ValueKey('native')));
     await tapVisible(tester, find.text('确定'));
   }
+
+  testWidgets('home opens native search as a full workspace page', (
+    tester,
+  ) async {
+    File('${Config.dataDirPath}/tagdb.json')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('{"version":"local","data":[]}');
+    await tester.pumpWidget(const Eh2pdfApp());
+    await tester.pumpAndSettle();
+    await chooseNative(tester);
+    final button = find.byKey(const ValueKey('ehBrowseSearchButton'));
+    await tapVisible(tester, button);
+    final route = find.byType(WorkspacePage);
+    expect(route, findsOneWidget);
+    expect(ModalRoute.of(tester.element(route)), isA<PageRoute>());
+    expect(
+      find.descendant(of: route, matching: find.text('搜索 · E-Hentai')),
+      findsOneWidget,
+    );
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(button, findsOneWidget);
+  });
 
   for (final size in [
     const Size(360, 800),

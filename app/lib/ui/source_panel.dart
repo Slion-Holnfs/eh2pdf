@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../services/venera_library.dart';
 import '../state.dart';
 import 'choice_field.dart';
+import 'workspace_page.dart';
 
+import 'login_sheet.dart';
+import 'source_tag_search.dart';
 part 'source_accounts_page.dart';
 
 enum _EntryTab { id, link }
@@ -559,9 +561,8 @@ class _SourcePanelState extends State<SourcePanel> {
   Future<void> _openSettings() async {
     final source = _activeSource;
     final sGen = _sessionGen;
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (_) => _SettingsDialog(source: source),
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(builder: (_) => _SettingsDialog(source: source)),
     );
     if (!mounted || sGen != _sessionGen || saved != true) return;
     _showSnack('设置已保存');
@@ -1058,102 +1059,68 @@ class _SourcePanelState extends State<SourcePanel> {
   }
 
   Widget _buildBrowseScaffold(ThemeData theme) {
-    final cs = theme.colorScheme;
     final caps = _caps;
     final busy = _capsLoading || _qualityBusy;
     final title = _isSearch ? '搜索' : '收藏夹';
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
+    final hasDetails =
+        _detailsLoading || _detailsError != null || _details != null;
+    return WorkspacePage(
+      title: '$title · ${widget.source.name}',
+      maxWidth: hasDetails ? 1120 : 840,
+      actions: [
+        IconButton(
+          tooltip: '刷新',
+          onPressed: busy ? null : _refreshStatus,
+          icon: const Icon(Icons.refresh),
+        ),
+      ],
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth >= 880;
+          return SizedBox(
+            width: constraints.hasBoundedWidth ? constraints.maxWidth : null,
+            height: constraints.hasBoundedHeight ? constraints.maxHeight : null,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildBrowseContextBar(theme, busy),
+                  const SizedBox(height: 12),
+                  if (_capsLoading && caps == null)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 32),
+                      child: Center(
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                    )
+                  else if (_capsError != null && caps == null)
+                    _buildErrorBox(theme, _capsError!, onRetry: _refreshStatus)
+                  else if (caps != null)
+                    _buildBrowseContent(
+                      theme,
+                      caps,
+                      isWide: isWide,
+                      hasDetails: hasDetails,
+                    ),
+                ],
               ),
             ),
-            Text(
-              widget.source.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cs.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: '刷新',
-            onPressed: busy ? null : _refreshStatus,
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final isWide = constraints.maxWidth >= 880;
-            final hasDetails =
-                _detailsLoading || _detailsError != null || _details != null;
-            return SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: isWide ? 1120 : 840),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildBrowseContextBar(theme, caps, busy),
-                      const SizedBox(height: 12),
-                      if (_capsLoading && caps == null)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 32),
-                          child: Center(
-                            child: CircularProgressIndicator(strokeWidth: 2.5),
-                          ),
-                        )
-                      else if (_capsError != null && caps == null)
-                        _buildErrorBox(
-                          theme,
-                          _capsError!,
-                          onRetry: _refreshStatus,
-                        )
-                      else if (caps != null)
-                        _buildBrowseContent(
-                          theme,
-                          caps,
-                          isWide: isWide,
-                          hasDetails: hasDetails,
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
+          );
+        },
       ),
     );
   }
 
-  Widget _buildBrowseContextBar(
-    ThemeData theme,
-    VeneraCapabilities? caps,
-    bool busy,
-  ) {
+  Widget _buildBrowseContextBar(ThemeData theme, bool busy) {
     final cs = theme.colorScheme;
     final enabled = _enabledAccounts;
     final hasLogin = _showAccountsEntry;
     final showSwitcher = enabled.isNotEmpty && (hasLogin || enabled.length > 1);
     final dropdownValue = _currentAccount?.id ?? VeneraLibrary.guestProfileId;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: cs.surfaceContainerLow,
         borderRadius: BorderRadius.circular(12),
@@ -1211,7 +1178,7 @@ class _SourcePanelState extends State<SourcePanel> {
             _buildAccountStatusChip(theme, showLoginState: false),
           if (hasLogin && !_isGuest)
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
                 color: _isSignedIn
                     ? cs.primaryContainer
@@ -1221,6 +1188,7 @@ class _SourcePanelState extends State<SourcePanel> {
               child: Text(
                 _isSignedIn ? '已登录' : '未登录',
                 style: theme.textTheme.labelSmall?.copyWith(
+                  fontWeight: FontWeight.w500,
                   color: _isSignedIn
                       ? cs.onPrimaryContainer
                       : cs.onSurfaceVariant,
@@ -1234,10 +1202,6 @@ class _SourcePanelState extends State<SourcePanel> {
               label: const Text('账号管理'),
               style: _compactBtnStyle,
             ),
-          if (caps != null &&
-              caps.quality != null &&
-              caps.quality!.options.isNotEmpty)
-            _buildQualityControl(theme, caps.quality!, busy),
         ],
       ),
     );
@@ -1478,21 +1442,18 @@ class _SourcePanelState extends State<SourcePanel> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _searchCtrl,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (_) => _runSearch(page: 1),
-                decoration: const InputDecoration(
-                  isDense: true,
-                  border: OutlineInputBorder(),
-                  hintText: '输入关键词搜索',
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
+        SourceTagSearchField(
+          controller: _searchCtrl,
+          source: _activeSource,
+          enabled: _caps?.tagSuggestions == true,
+          dismissToken: (_sessionGen, _searchGen),
+          onSubmitted: (_) => _runSearch(page: 1),
+          decoration: const InputDecoration(
+            isDense: true,
+            border: OutlineInputBorder(),
+            hintText: '输入关键词搜索',
+          ),
+          actions: [
             FilledButton(
               onPressed: _searchLoading ? null : () => _runSearch(page: 1),
               child: const Text('搜索'),
@@ -2397,318 +2358,15 @@ class _LoginDialogState extends State<_LoginDialog> {
   }
 }
 
-class _WebLoginDialog extends StatefulWidget {
+class _WebLoginDialog extends StatelessWidget {
   const _WebLoginDialog({required this.source, this.accountLabel});
 
   final VeneraSource source;
   final String? accountLabel;
 
   @override
-  State<_WebLoginDialog> createState() => _WebLoginDialogState();
-}
-
-class _WebLoginDialogState extends State<_WebLoginDialog> {
-  String _url = '';
-  List<String> _fields = const [];
-  final Map<String, TextEditingController> _ctrls = {};
-  final Map<String, bool> _obscure = {};
-  bool _loading = true;
-  bool _submitting = false;
-  String? _error;
-  int _loadEpoch = 0;
-
-  bool get _isGuest => widget.source.profileId == VeneraLibrary.guestProfileId;
-
-  @override
-  void initState() {
-    super.initState();
-    if (_isGuest) {
-      _loading = false;
-      _error = '访客模式不支持登录，请先启用或新建账号。';
-    } else {
-      _load(initial: true);
-    }
-  }
-
-  @override
-  void dispose() {
-    for (final c in _ctrls.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  void _disposeControllersLater(List<TextEditingController> ctrls) {
-    if (ctrls.isEmpty) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      for (final c in ctrls) {
-        c.dispose();
-      }
-    });
-  }
-
-  Uri? get _validUri {
-    final uri = Uri.tryParse(_url.trim());
-    if (uri == null || uri.host.isEmpty) return null;
-    if (uri.scheme != 'http' && uri.scheme != 'https') return null;
-    return uri;
-  }
-
-  Future<void> _load({bool initial = false}) async {
-    final epoch = ++_loadEpoch;
-    if (!initial) {
-      final oldCtrls = List<TextEditingController>.from(_ctrls.values);
-      if (!mounted) return;
-      setState(() {
-        _loading = true;
-        _error = null;
-        _url = '';
-        _fields = const [];
-        _ctrls.clear();
-        _obscure.clear();
-      });
-      _disposeControllersLater(oldCtrls);
-    }
-    try {
-      final fieldsFuture = VeneraLibrary.instance.webLoginFields(widget.source);
-      final urlFuture = VeneraLibrary.instance
-          .webLoginUrl(widget.source)
-          .catchError((_) => '');
-      final rawFields = await fieldsFuture;
-      final rawUrl = (await urlFuture).trim();
-      if (!mounted || epoch != _loadEpoch) return;
-      final seen = <String>{};
-      final fields = [
-        for (final f in rawFields)
-          if (f.trim().isNotEmpty && seen.add(f.trim())) f.trim(),
-      ];
-      for (final f in fields) {
-        _ctrls[f] = TextEditingController();
-      }
-      setState(() {
-        _url = rawUrl;
-        _fields = fields;
-        _loading = false;
-        _error = null;
-      });
-    } catch (e) {
-      if (!mounted || epoch != _loadEpoch) return;
-      setState(() {
-        _loading = false;
-        _error = _errorText(e);
-      });
-    }
-  }
-
-  Future<void> _openBrowser() async {
-    final uri = _validUri;
-    if (uri == null) return;
-    try {
-      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (!ok && mounted) {
-        setState(() => _error = '无法打开系统浏览器，请手动访问：$_url');
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = _errorText(e));
-    }
-  }
-
-  Future<void> _submit() async {
-    if (_submitting || _fields.isEmpty || _isGuest) return;
-    final values = <String, String>{};
-    for (final f in _fields) {
-      final v = _ctrls[f]!.text.trim();
-      if (v.isNotEmpty) values[f] = v;
-    }
-    if (values.isEmpty) {
-      setState(() => _error = '请至少填写一项会话字段');
-      return;
-    }
-    setState(() {
-      _submitting = true;
-      _error = null;
-    });
-    try {
-      await VeneraLibrary.instance.loginWebSession(widget.source, values);
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _submitting = false;
-        _error = _errorText(e);
-      });
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final accountLabel = widget.accountLabel?.trim();
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          '网页登录 · ${widget.source.name}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (accountLabel != null && accountLabel.isNotEmpty) ...[
-                    _LoginAccountBanner(label: accountLabel),
-                    const SizedBox(height: 16),
-                  ],
-                  if (_loading)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 40),
-                      child: Column(
-                        children: [
-                          const CircularProgressIndicator(strokeWidth: 2.5),
-                          const SizedBox(height: 12),
-                          Text(
-                            '正在读取网页会话字段...',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (_fields.isEmpty) ...[
-                    if (_error != null)
-                      _LoginErrorBanner(
-                        message: _error!,
-                        onRetry: _isGuest ? null : _load,
-                      )
-                    else
-                      Text(
-                        '此图源未提供可用的网页会话字段，网页登录暂不可用。',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: cs.onSurfaceVariant,
-                          height: 1.45,
-                        ),
-                      ),
-                    const SizedBox(height: 16),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('返回'),
-                      ),
-                    ),
-                  ] else ...[
-                    Text(
-                      '请先在浏览器中打开原站并完成登录，再将下方要求的会话字段填入此处保存。',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: cs.onSurfaceVariant,
-                        height: 1.45,
-                      ),
-                    ),
-                    if (_validUri != null) ...[
-                      const SizedBox(height: 12),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: OutlinedButton.icon(
-                          onPressed: _submitting ? null : _openBrowser,
-                          icon: const Icon(Icons.open_in_new, size: 17),
-                          label: const Text('在浏览器中打开原站'),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 16),
-                    for (var i = 0; i < _fields.length; i++) ...[
-                      if (i > 0) const SizedBox(height: 14),
-                      TextField(
-                        controller: _ctrls[_fields[i]],
-                        enabled: !_submitting,
-                        obscureText: _obscure[_fields[i]] ?? true,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        maxLines: 1,
-                        textInputAction: i == _fields.length - 1
-                            ? TextInputAction.done
-                            : TextInputAction.next,
-                        onSubmitted: i == _fields.length - 1
-                            ? (_) => _submit()
-                            : null,
-                        decoration: InputDecoration(
-                          border: const OutlineInputBorder(),
-                          labelText: _fields[i],
-                          suffixIcon: IconButton(
-                            onPressed: _submitting
-                                ? null
-                                : () => setState(() {
-                                    final key = _fields[i];
-                                    _obscure[key] = !(_obscure[key] ?? true);
-                                  }),
-                            tooltip: (_obscure[_fields[i]] ?? true)
-                                ? '显示'
-                                : '隐藏',
-                            icon: Icon(
-                              (_obscure[_fields[i]] ?? true)
-                                  ? Icons.visibility_outlined
-                                  : Icons.visibility_off_outlined,
-                              size: 18,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (_error != null) ...[
-                      const SizedBox(height: 14),
-                      _LoginErrorBanner(message: _error!),
-                    ],
-                    const SizedBox(height: 20),
-                    Row(
-                      children: [
-                        OutlinedButton(
-                          onPressed: _submitting
-                              ? null
-                              : () => Navigator.of(context).pop(),
-                          child: const Text('取消'),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: _submitting ? null : _submit,
-                            child: _submitting
-                                ? const Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      ),
-                                      SizedBox(width: 8),
-                                      Text('提交中...'),
-                                    ],
-                                  )
-                                : const Text('保存会话'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+    return LoginSheet.source(source, accountLabel: accountLabel);
   }
 }
 
@@ -2882,13 +2540,28 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   }
 
   Future<void> _load() async {
+    if (!_loading || _error != null) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
-      final raw = await VeneraLibrary.instance.settings(widget.source);
+      final raw = await VeneraLibrary.instance.sourceSettings(widget.source);
       if (!mounted) return;
+      final prev = _entries;
       setState(() {
         _entries = _parse(raw);
         _loading = false;
+        _error = null;
       });
+      if (prev.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          for (final e in prev) {
+            e.controller?.dispose();
+          }
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -2928,48 +2601,194 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return AlertDialog(
-      title: Text('图源设置 · ${widget.source.name}'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_loading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
-                  child: Center(
-                    child: CircularProgressIndicator(strokeWidth: 2.5),
-                  ),
-                )
-              else if (_entries.isEmpty && _error == null)
-                const Text('该图源暂无可配置项。')
-              else
-                for (var i = 0; i < _entries.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 10),
-                  _buildEntry(theme, _entries[i]),
-                ],
-              if (_error != null) ...[
-                const SizedBox(height: 10),
-                Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
-              ],
-            ],
-          ),
-        ),
-      ),
+    final cs = theme.colorScheme;
+    final canSave = !_loading && _entries.isNotEmpty;
+    return WorkspacePage(
+      title: '图源设置 · ${widget.source.name}',
       actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+        IconButton(
+          tooltip: '刷新',
+          onPressed: (_loading || _saving) ? null : _load,
+          icon: const Icon(Icons.refresh),
         ),
-        if (!_loading && _entries.isNotEmpty)
-          FilledButton(
-            onPressed: _saving ? null : _save,
-            child: Text(_saving ? '保存中...' : '保存'),
-          ),
       ],
+      bottomNavigationBar: canSave
+          ? DecoratedBox(
+              decoration: BoxDecoration(
+                color: cs.surface,
+                border: Border(top: BorderSide(color: cs.outlineVariant)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Center(
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 840),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            TextButton(
+                              onPressed: _saving
+                                  ? null
+                                  : () => Navigator.of(context).pop(),
+                              child: const Text('取消'),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton(
+                              onPressed: _saving ? null : _save,
+                              child: Text(_saving ? '保存中...' : '保存'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : null,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          return SizedBox(
+            width: constraints.hasBoundedWidth ? constraints.maxWidth : null,
+            height: constraints.hasBoundedHeight ? constraints.maxHeight : null,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_loading)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 48),
+                      child: Center(
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                    )
+                  else if (_error != null && _entries.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: cs.errorContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.error_outline,
+                                size: 18,
+                                color: cs.onErrorContainer,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _error!,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: cs.onErrorContainer,
+                                    height: 1.45,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: OutlinedButton.icon(
+                              onPressed: _load,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: cs.onErrorContainer,
+                                side: BorderSide(
+                                  color: cs.onErrorContainer.withAlpha(120),
+                                ),
+                              ),
+                              icon: const Icon(Icons.refresh, size: 16),
+                              label: const Text('重试'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (_entries.isEmpty)
+                    WorkspaceSection(
+                      title: '配置项',
+                      children: [
+                        Text(
+                          '该图源暂无可配置项。',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: cs.onSurfaceVariant,
+                            height: 1.45,
+                          ),
+                        ),
+                      ],
+                    )
+                  else ...[
+                    if (_error != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: cs.errorContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.error_outline,
+                              size: 18,
+                              color: cs.onErrorContainer,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _error!,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: cs.onErrorContainer,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            TextButton(
+                              onPressed: _saving ? null : _save,
+                              style: TextButton.styleFrom(
+                                foregroundColor: cs.onErrorContainer,
+                              ),
+                              child: const Text('重试'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    WorkspaceSection(
+                      title: '配置项',
+                      children: [
+                        for (var i = 0; i < _entries.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 12),
+                          _buildEntry(theme, _entries[i]),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 

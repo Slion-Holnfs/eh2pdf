@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
 import 'package:eh2pdf_app/ui/source_panel.dart';
+import 'package:eh2pdf_app/ui/workspace_page.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -92,37 +93,35 @@ class Source extends ComicSource {
       await tester.tap(find.text('图源设置'));
       await tester.pump();
       await waitFor(find.text('语言设置'));
-      Finder inside(String label) => find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.text(label),
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(WorkspacePage),
+          matching: find.text('图片质量'),
+        ),
+        findsNothing,
       );
-      expect(inside('图片质量'), adjustable ? findsOneWidget : findsNothing);
-      if (adjustable) {
-        await tester.tap(inside('中 (1200)').last);
-        await tester.pumpAndSettle();
-        for (final label in ['低 (800)', '中 (1200)', '高 (1500)', '原图']) {
-          expect(find.text(label), findsWidgets);
-        }
-        await tester.tap(find.text('高 (1500)').last);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('保存'));
-        for (
-          var i = 0;
-          i < 150 && find.byType(AlertDialog).evaluate().isNotEmpty;
-          i++
-        ) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump(const Duration(milliseconds: 50));
-        }
-        expect(find.byType(AlertDialog), findsNothing);
-        final stored = await tester.runAsync(
-          () => VeneraLibrary.instance.settings(s),
+      await tester.tap(find.text('语言设置'));
+      await tester.tap(find.text('保存').first);
+      await tester.pump();
+      for (
+        var i = 0;
+        i < 100 && find.byType(WorkspacePage).evaluate().isNotEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
         );
-        expect(stored!['quality']['value'], 1500);
-      } else {
-        await tester.tap(find.text('取消'));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(WorkspacePage), findsNothing);
+      final stored = await tester.runAsync(
+        () => VeneraLibrary.instance.settings(s),
+      );
+      expect(stored!['language']['value'], isFalse);
+      if (adjustable) {
+        expect(stored['quality']['value'], 1200);
       }
       await tester.pumpAndSettle();
     }

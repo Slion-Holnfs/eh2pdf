@@ -436,7 +436,10 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       margin: EdgeInsets.zero,
       elevation: 0,
       color: cs.secondaryContainer,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: cs.outlineVariant.withAlpha(110)),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -490,7 +493,10 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       margin: EdgeInsets.zero,
       elevation: 0,
       color: cs.errorContainer,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: cs.error.withAlpha(90)),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -527,13 +533,7 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
   Widget _buildEmptyState(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    return Card(
-      margin: EdgeInsets.zero,
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: cs.outlineVariant),
-      ),
+    return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
         child: Column(
@@ -575,120 +575,119 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final isWide = MediaQuery.of(context).size.width >= 600;
+    final isWide = MediaQuery.sizeOf(context).width >= 600;
+    final horizontalPadding = isWide ? 24.0 : 16.0;
     final showNoLoginHint =
         !_loadingCaps &&
         _capsError == null &&
         _capabilities != null &&
         !_supportsAnyLogin;
+    final currentIndex = _accounts.indexWhere(
+      (a) => a.enabled && _activeSource.profileId == a.id,
+    );
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('账号管理'),
-            Text(
-              widget.source.name,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cs.onSurfaceVariant,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
+    return WorkspacePage(
+      title: '账号管理',
+      actions: [
+        IconButton(
+          onPressed: _loadingCaps || _busy ? null : _refreshAll,
+          tooltip: '刷新',
+          icon: const Icon(Icons.refresh, size: 20),
         ),
-        actions: [
-          IconButton(
-            onPressed: _loadingCaps || _busy ? null : _refreshAll,
-            tooltip: '刷新',
-            icon: const Icon(Icons.refresh, size: 20),
-          ),
-          if (isWide)
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: FilledButton.tonalIcon(
-                onPressed: _busy ? null : _openCreateDialog,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('新建账号'),
-              ),
-            )
-          else
-            IconButton(
+        if (isWide)
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton.tonalIcon(
               onPressed: _busy ? null : _openCreateDialog,
-              tooltip: '新建账号',
-              icon: const Icon(Icons.add),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('新建账号'),
             ),
-        ],
-        bottom: _loadingCaps || _mutating
-            ? const PreferredSize(
-                preferredSize: Size.fromHeight(2),
-                child: LinearProgressIndicator(minHeight: 2),
-              )
-            : null,
-      ),
-      body: SafeArea(
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: ListView(
-              padding: EdgeInsets.symmetric(
-                horizontal: isWide ? 24 : 16,
-                vertical: 16,
-              ),
-              children: [
-                if (_isGuestActive) ...[
-                  _buildGuestBanner(context),
-                  const SizedBox(height: 12),
-                ],
-                if (_capsError != null) ...[
-                  _buildCapsErrorBanner(context),
-                  const SizedBox(height: 12),
-                ] else if (showNoLoginHint) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Text(
-                      '该图源无需登录，仍可按需管理与切换多账号档案。',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: cs.onSurfaceVariant,
-                        height: 1.4,
-                      ),
-                    ),
-                  ),
-                ],
-                if (_accounts.isEmpty)
-                  _buildEmptyState(context)
-                else
-                  for (var i = 0; i < _accounts.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 12),
-                    _AccountCard(
-                      account: _accounts[i],
-                      displayName: _displayName(_accounts[i]),
-                      isCurrent:
-                          _accounts[i].enabled &&
-                          _activeSource.profileId == _accounts[i].id,
-                      signedIn: _signedInMap[_accounts[i].id] ?? false,
-                      loadingCaps: _loadingCaps && _capabilities == null,
-                      canFormLogin: _canFormLogin,
-                      canWebLogin: _canWebLogin,
-                      busy: _busy,
-                      onSelect: () => _selectAccount(_accounts[i]),
-                      onToggleEnabled: (enabled) =>
-                          _toggleAccountEnabled(_accounts[i], enabled),
-                      onFormLogin: () =>
-                          _openLoginPage(_accounts[i], web: false),
-                      onWebLogin: () => _openLoginPage(_accounts[i], web: true),
-                      onLogout: () => _confirmLogout(_accounts[i]),
-                      onRename: () => _openRenameDialog(_accounts[i]),
-                      onRemove: () => _confirmRemove(_accounts[i]),
-                    ),
-                  ],
+          )
+        else
+          IconButton(
+            onPressed: _busy ? null : _openCreateDialog,
+            tooltip: '新建账号',
+            icon: const Icon(Icons.add),
+          ),
+      ],
+      body: Stack(
+        children: [
+          ListView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.fromLTRB(
+              horizontalPadding,
+              16,
+              horizontalPadding,
+              24,
+            ),
+            children: [
+              if (_isGuestActive) ...[
+                _buildGuestBanner(context),
                 const SizedBox(height: 12),
               ],
-            ),
+              if (_capsError != null) ...[
+                _buildCapsErrorBanner(context),
+                const SizedBox(height: 12),
+              ] else if (showNoLoginHint) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+                  child: Text(
+                    '该图源无需登录，仍可按需管理与切换多账号档案。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+              ],
+              WorkspaceSection(
+                title: widget.source.name,
+                children: _accounts.isEmpty
+                    ? [_buildEmptyState(context)]
+                    : [
+                        for (var i = 0; i < _accounts.length; i++) ...[
+                          if (i > 0)
+                            (i == currentIndex || i - 1 == currentIndex)
+                                ? const SizedBox(height: 6)
+                                : Divider(
+                                    height: 1,
+                                    indent: 12,
+                                    endIndent: 12,
+                                    color: cs.outlineVariant.withAlpha(140),
+                                  ),
+                          _AccountCard(
+                            account: _accounts[i],
+                            displayName: _displayName(_accounts[i]),
+                            isCurrent: i == currentIndex,
+                            signedIn: _signedInMap[_accounts[i].id] ?? false,
+                            loadingCaps: _loadingCaps && _capabilities == null,
+                            canFormLogin: _canFormLogin,
+                            canWebLogin: _canWebLogin,
+                            busy: _busy,
+                            onSelect: () => _selectAccount(_accounts[i]),
+                            onToggleEnabled: (enabled) =>
+                                _toggleAccountEnabled(_accounts[i], enabled),
+                            onFormLogin: () =>
+                                _openLoginPage(_accounts[i], web: false),
+                            onWebLogin: () =>
+                                _openLoginPage(_accounts[i], web: true),
+                            onLogout: () => _confirmLogout(_accounts[i]),
+                            onRename: () => _openRenameDialog(_accounts[i]),
+                            onRemove: () => _confirmRemove(_accounts[i]),
+                          ),
+                        ],
+                      ],
+              ),
+            ],
           ),
-        ),
+          if (_loadingCaps || _mutating)
+            const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
+        ],
       ),
     );
   }
@@ -734,157 +733,167 @@ class _AccountCard extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final bothLoginModes = canFormLogin && canWebLogin;
+    final trimmedName = displayName.trim();
+    final initial = trimmedName.isEmpty
+        ? '?'
+        : trimmedName.characters.first.toUpperCase();
 
-    return Card(
-      margin: EdgeInsets.zero,
-      elevation: 0,
-      shape: RoundedRectangleBorder(
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      decoration: BoxDecoration(
+        color: isCurrent ? cs.primaryContainer.withAlpha(56) : null,
         borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: isCurrent ? cs.primary : cs.outlineVariant,
-          width: isCurrent ? 1.5 : 1,
-        ),
+        border: isCurrent
+            ? Border.all(color: cs.primary.withAlpha(140), width: 1.2)
+            : null,
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        displayName,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: account.enabled
-                              ? cs.onSurface
-                              : cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          if (isCurrent)
-                            _StatusBadge(
-                              label: '当前使用',
-                              icon: Icons.check_circle,
-                              backgroundColor: cs.primaryContainer,
-                              foregroundColor: cs.onPrimaryContainer,
-                            ),
-                          _StatusBadge(
-                            label: account.enabled ? '已启用' : '已停用',
-                            backgroundColor: cs.surface,
-                            foregroundColor: account.enabled
-                                ? cs.onSurface
-                                : cs.onSurfaceVariant,
-                            borderColor: cs.outlineVariant,
-                          ),
-                          _StatusBadge(
-                            label: signedIn ? '已登录' : '未登录',
-                            icon: signedIn
-                                ? Icons.verified_user_outlined
-                                : null,
-                            backgroundColor: signedIn
-                                ? cs.secondaryContainer
-                                : cs.surface,
-                            foregroundColor: signedIn
-                                ? cs.onSecondaryContainer
-                                : cs.onSurfaceVariant,
-                            borderColor: signedIn ? null : cs.outlineVariant,
-                          ),
-                        ],
-                      ),
-                    ],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              CircleAvatar(
+                radius: 18,
+                backgroundColor: account.enabled
+                    ? cs.primaryContainer
+                    : cs.surfaceContainerHighest,
+                foregroundColor: account.enabled
+                    ? cs.onPrimaryContainer
+                    : cs.onSurfaceVariant,
+                child: Text(
+                  initial,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: account.enabled
+                        ? cs.onPrimaryContainer
+                        : cs.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(width: 8),
-                Tooltip(
-                  message: account.enabled ? '停用账号' : '启用账号',
-                  child: Switch(
-                    value: account.enabled,
-                    onChanged: busy ? null : onToggleEnabled,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  displayName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: account.enabled ? cs.onSurface : cs.onSurfaceVariant,
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            const Divider(height: 1),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (account.enabled && !isCurrent)
-                  FilledButton.tonalIcon(
-                    onPressed: busy ? null : onSelect,
-                    icon: const Icon(Icons.check_circle_outline, size: 17),
-                    label: const Text('设为当前'),
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message: account.enabled ? '停用账号' : '启用账号',
+                child: Switch(
+                  value: account.enabled,
+                  onChanged: busy ? null : onToggleEnabled,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (isCurrent)
+                _StatusBadge(
+                  label: '当前使用',
+                  icon: Icons.check_circle,
+                  backgroundColor: cs.primaryContainer,
+                  foregroundColor: cs.onPrimaryContainer,
+                ),
+              _StatusBadge(
+                label: account.enabled ? '已启用' : '已停用',
+                backgroundColor: cs.surface,
+                foregroundColor: account.enabled
+                    ? cs.onSurface
+                    : cs.onSurfaceVariant,
+                borderColor: cs.outlineVariant,
+              ),
+              _StatusBadge(
+                label: signedIn ? '已登录' : '未登录',
+                icon: signedIn ? Icons.verified_user_outlined : null,
+                backgroundColor: signedIn ? cs.secondaryContainer : cs.surface,
+                foregroundColor: signedIn
+                    ? cs.onSecondaryContainer
+                    : cs.onSurfaceVariant,
+                borderColor: signedIn ? null : cs.outlineVariant,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Divider(height: 1, color: cs.outlineVariant.withAlpha(110)),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (account.enabled && !isCurrent)
+                FilledButton.tonalIcon(
+                  onPressed: busy ? null : onSelect,
+                  icon: const Icon(Icons.check_circle_outline, size: 17),
+                  label: const Text('设为当前'),
+                ),
+              if (account.enabled && canFormLogin)
+                OutlinedButton.icon(
+                  onPressed: busy ? null : onFormLogin,
+                  icon: const Icon(Icons.login, size: 17),
+                  label: Text(
+                    bothLoginModes
+                        ? (signedIn ? '重新登录' : '账号登录')
+                        : (signedIn ? '重新登录' : '登录'),
                   ),
-                if (account.enabled && canFormLogin)
-                  OutlinedButton.icon(
-                    onPressed: busy ? null : onFormLogin,
-                    icon: const Icon(Icons.login, size: 17),
-                    label: Text(
-                      bothLoginModes
-                          ? (signedIn ? '重新登录' : '账号登录')
-                          : (signedIn ? '重新登录' : '登录'),
+                ),
+              if (account.enabled && canWebLogin)
+                OutlinedButton.icon(
+                  onPressed: busy ? null : onWebLogin,
+                  icon: const Icon(Icons.public, size: 17),
+                  label: Text(
+                    bothLoginModes
+                        ? (signedIn ? '网页重登' : '网页登录')
+                        : (signedIn ? '重新登录' : '网页登录'),
+                  ),
+                ),
+              if (account.enabled &&
+                  loadingCaps &&
+                  !canFormLogin &&
+                  !canWebLogin)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 6,
+                  ),
+                  child: Text(
+                    '正在读取登录方式...',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
                     ),
                   ),
-                if (account.enabled && canWebLogin)
-                  OutlinedButton.icon(
-                    onPressed: busy ? null : onWebLogin,
-                    icon: const Icon(Icons.public, size: 17),
-                    label: Text(
-                      bothLoginModes
-                          ? (signedIn ? '网页重登' : '网页登录')
-                          : (signedIn ? '重新登录' : '网页登录'),
-                    ),
-                  ),
-                if (account.enabled &&
-                    loadingCaps &&
-                    !canFormLogin &&
-                    !canWebLogin)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 6,
-                    ),
-                    child: Text(
-                      '正在读取登录方式...',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                if (signedIn)
-                  TextButton.icon(
-                    onPressed: busy ? null : onLogout,
-                    icon: const Icon(Icons.logout, size: 17),
-                    label: const Text('退出登录'),
-                  ),
+                ),
+              if (signedIn)
                 TextButton.icon(
-                  onPressed: busy ? null : onRename,
-                  icon: const Icon(Icons.edit_outlined, size: 17),
-                  label: const Text('改名'),
+                  onPressed: busy ? null : onLogout,
+                  icon: const Icon(Icons.logout, size: 17),
+                  label: const Text('退出登录'),
                 ),
-                TextButton.icon(
-                  style: TextButton.styleFrom(foregroundColor: cs.error),
-                  onPressed: busy ? null : onRemove,
-                  icon: const Icon(Icons.delete_outline, size: 17),
-                  label: const Text('删除'),
-                ),
-              ],
-            ),
-          ],
-        ),
+              TextButton.icon(
+                onPressed: busy ? null : onRename,
+                icon: const Icon(Icons.edit_outlined, size: 17),
+                label: const Text('改名'),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: cs.error),
+                onPressed: busy ? null : onRemove,
+                icon: const Icon(Icons.delete_outline, size: 17),
+                label: const Text('删除'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

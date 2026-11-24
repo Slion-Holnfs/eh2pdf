@@ -356,9 +356,9 @@ class _SettingsPageState extends State<SettingsPage> {
     final colorScheme = Theme.of(context).colorScheme;
     final defaults = Config();
     final packCap = effectivePdfPackConcurrency(16).clamp(1, 16).toInt();
-    final packVal = effectivePdfPackConcurrency(
-      _packConcurrency,
-    ).clamp(1, packCap).toInt();
+    final packVal = effectivePdfPackConcurrency(_packConcurrency)
+        .clamp(1, packCap)
+        .toInt();
     final canEditPack = packCap > 1;
     final sectionDivider = Divider(
       height: 20,
@@ -679,10 +679,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 if (constraints.maxWidth < 480) {
                   return SizedBox(width: double.infinity, child: button);
                 }
-                return Align(
-                  alignment: Alignment.centerRight,
-                  child: button,
-                );
+                return Align(alignment: Alignment.centerRight, child: button);
               },
             ),
           ),

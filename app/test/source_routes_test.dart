@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
+import 'package:eh2pdf_app/ui/login_sheet.dart';
+import 'package:flutter/services.dart';
 import 'package:eh2pdf_app/ui/source_panel.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +12,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  testWidgets(
+    'browser login tries the embedded window first and exposes an explicit external route',
+    (tester) async {
+      const channel = MethodChannel('org.slion.eh2pdf/login_browser');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var resets = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'reset') resets++;
+        throw PlatformException(code: 'unavailable');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(const MaterialApp(home: LoginSheet()));
+      await tester.pumpAndSettle();
+      expect(resets, greaterThan(0));
+      expect(find.text('应用内浏览器不可用'), findsOneWidget);
+      expect(find.text('打开外部浏览器登录'), findsNothing);
+      await tester.tap(find.text('改用外部浏览器').first);
+      await tester.pumpAndSettle();
+      expect(find.text('打开外部浏览器登录'), findsOneWidget);
+      expect(find.text('返回应用内浏览器'), findsOneWidget);
+    },
+  );
+
   final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK'];
   testWidgets('source search, favorites, accounts and login use own routes', (
     tester,
@@ -40,13 +66,28 @@ void main() {
       '1',
       'https://source.invalid/route_demo.js',
     );
+    File(p.join(Config.dataDirPath, 'tagdb.json')).writeAsStringSync(
+      jsonEncode({
+        'version': 'fixture',
+        'data': [
+          {
+            'namespace': 'artist',
+            'frontMatters': {'name': '作者'},
+            'data': {
+              'two words': {'name': '双词作者'},
+            },
+          },
+        ],
+      }),
+    );
     entry(s.scriptUrl, s.version).writeAsStringSync(r"""
 class Source extends ComicSource {
   key='route_demo';
+  settings={quality:{type:'select',title:'图片质量',default:'normal',options:['normal','high']}};
   _who(){const a=this.loadData('account');return Array.isArray(a)?a[0]:(a??'guest');}
   account={login:async()=>true};
   comic={loadInfo:async id=>({title:id})};
-  search={load:async kw=>({comics:[{id:'s1',title:'Search:'+kw+':'+this._who()}],maxPage:1})};
+  search={enableTagsSuggestions:true,onTagSuggestionSelected:(ns,tag)=>ns+'='+tag.replace(/ /g,'_'),load:async kw=>({comics:[{id:'s1',title:'Search:'+kw+':'+this._who()}],maxPage:1})};
   favorites={loadComics:async()=>({comics:[{id:'f1',title:'Fav:'+this._who()}],maxPage:1})};
 }""");
 
@@ -94,7 +135,8 @@ class Source extends ComicSource {
 
     Future<void> checkFavorites(String want, String notWant) async {
       await go(enabledBtn(find.text('收藏夹')));
-      expect(barText('收藏夹'), findsOneWidget);
+      expect(barText('收藏夹 · ${s.name}'), findsOneWidget);
+      expect(find.text('图片质量'), findsNothing);
       await waitFor(find.text(want));
       expect(find.text(notWant), findsNothing);
       await go(find.byType(BackButton));
@@ -114,10 +156,25 @@ class Source extends ComicSource {
     expect(find.byType(AppBar), findsNothing);
     expect(find.text('账号A · 已登录'), findsOneWidget);
 
+    expect(find.text('图片质量'), findsOneWidget);
     await go(enabledBtn(find.text('搜索')));
     await waitFor(searchField);
-    expect(barText('搜索'), findsOneWidget);
-    expect(barText(s.name), findsOneWidget);
+    expect(barText('搜索 · ${s.name}'), findsOneWidget);
+    expect(find.text('图片质量'), findsNothing);
+    await tester.enterText(searchField, 'lead -双 tail');
+    final controller = tester.widget<TextField>(searchField).controller!;
+    controller.selection = const TextSelection.collapsed(offset: 7);
+    await waitFor(find.textContaining('双词作者'));
+    await go(find.textContaining('双词作者').first);
+    await waitFor(
+      find.byWidgetPredicate(
+        (w) =>
+            w is EditableText &&
+            w.controller.text == 'lead -artist=two_words tail',
+      ),
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await waitFor(find.text('Search:lead -artist=two_words tail:alice'));
     await tester.enterText(searchField, 'neko');
     await tester.pump();
     await tester.tap(enabledBtn(find.text('搜索')));
@@ -152,7 +209,12 @@ class Source extends ComicSource {
     expect(barText('账号管理'), findsOneWidget);
 
     final bobCard = find
-        .ancestor(of: find.text('账号B'), matching: find.byType(Card))
+        .ancestor(
+          of: find.text('账号B'),
+          matching: find.byWidgetPredicate(
+            (w) => w is Container && w.child is Column,
+          ),
+        )
         .first;
     await go(find.descendant(of: bobCard, matching: find.text('设为当前')));
     expect(lib.activeSource(s).profileId, accB);

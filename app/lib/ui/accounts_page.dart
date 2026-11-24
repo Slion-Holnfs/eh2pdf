@@ -3,17 +3,16 @@
 /// Cookie)、空白名称默认值、登录校验与 EX 权限探测。
 library;
 
-import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../workers/coordinator_host.dart';
-import 'browser_import_sheet.dart';
 import 'confirm_dialog.dart';
 import 'adaptive.dart';
 import 'login_sheet.dart';
+import 'workspace_page.dart';
 
 class AccountsPage extends StatefulWidget {
   const AccountsPage({super.key, this.checkAccount, this.initialAccounts});
@@ -316,29 +315,17 @@ class _AccountsPageState extends State<AccountsPage> {
     _snack('已从剪切板导入 Cookie');
   }
 
-  /// 浏览器登录:Android 应用内 WebView(参考 JHenTai);
-  /// 桌面端扫描已安装浏览器 Cookie 库或打开系统浏览器。
+  /// 浏览器登录：Android / Linux / Windows 统一进入应用内浏览器登录页，
+  /// 需要时可在登录页内显式切换到外部浏览器或导入。
   Future<void> _browserLogin(
     TextEditingController idCtrl,
     TextEditingController hashCtrl,
     TextEditingController igneousCtrl,
     StateSetter setSt,
   ) async {
-    final EhCookie? cookie;
-    if (Platform.isAndroid) {
-      // 参考 JHenTai 移动端 WebView 登录(toRoute(Routes.webview) 整页):
-      // 全屏路由 + Scaffold/AppBar 承接系统状态栏 inset;
-      // 此前用 isScrollControlled 全高底部弹层承载 Scaffold,弹层
-      // 收不到状态栏 padding,页面最上方与安卓状态栏重叠。
-      cookie = await Navigator.of(context).push<EhCookie>(
-        MaterialPageRoute<EhCookie>(builder: (_) => const LoginSheet()),
-      );
-    } else {
-      cookie = await showModalBottomSheet<EhCookie>(
-        context: context,
-        builder: (_) => const BrowserImportSheet(),
-      );
-    }
+    final cookie = await Navigator.of(context).push<EhCookie>(
+      MaterialPageRoute<EhCookie>(builder: (_) => const LoginSheet()),
+    );
     if (cookie == null || !mounted) return;
     idCtrl.text = cookie.ipbMemberId;
     if (cookie.ipbPassHash != null) hashCtrl.text = cookie.ipbPassHash!;
@@ -349,85 +336,127 @@ class _AccountsPageState extends State<AccountsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('账号管理'),
-        actions: [
-          IconButton(
-            tooltip: '刷新全部余额',
-            icon: const Icon(Icons.refresh),
-            onPressed: _accounts.isEmpty ? null : _refreshBalances,
-          ),
-        ],
-      ),
-      floatingActionButton: _accounts.isEmpty
-          ? null
-          : FloatingActionButton.extended(
+    final cs = Theme.of(context).colorScheme;
+    final isWide = MediaQuery.sizeOf(context).width >= 600;
+    final horizontalPadding = isWide ? 24.0 : 16.0;
+
+    Widget buildCard(Account a) => _AccountCard(
+      account: a,
+      balance: _balanceLine(a),
+      onToggle: (v) => _save([
+        for (final x in _accounts)
+          if (x.id == a.id)
+            Account(
+              id: a.id,
+              name: a.name,
+              ipbMemberId: a.ipbMemberId,
+              ipbPassHash: a.ipbPassHash,
+              igneous: a.igneous,
+              rawCookie: a.rawCookie,
+              proxy: a.proxy,
+              throttleSeconds: a.throttleSeconds,
+              enabled: v,
+              exhentaiOk: a.exhentaiOk,
+            )
+          else
+            x,
+      ]),
+      onRefreshBalance: () => _fetchBalance(a),
+      onVerify: () => _test(a),
+      onEdit: () => _edit(a),
+      onDelete: () async {
+        final ok = await showEhConfirm(
+          context,
+          title: '删除账号 ${a.name}？',
+          content: '该账号将不再用于下载。',
+          okText: '删除',
+          danger: true,
+        );
+        if (ok) {
+          await _save(_accounts.where((x) => x.id != a.id).toList());
+        }
+      },
+    );
+
+    return WorkspacePage(
+      title: '账号管理',
+      actions: [
+        IconButton(
+          tooltip: '刷新全部余额',
+          icon: const Icon(Icons.refresh),
+          onPressed: _accounts.isEmpty ? null : _refreshBalances,
+        ),
+        if (_accounts.isNotEmpty && isWide)
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton.tonalIcon(
               onPressed: () => _edit(),
-              icon: const Icon(Icons.person_add_alt_1_rounded),
+              icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
               label: const Text('添加账号'),
             ),
+          )
+        else if (_accounts.isNotEmpty)
+          IconButton(
+            tooltip: '添加账号',
+            icon: const Icon(Icons.person_add_alt_1_rounded),
+            onPressed: () => _edit(),
+          ),
+      ],
       body: _accounts.isEmpty
-          ? AppEmptyState(
-              icon: Icons.person_add_alt_1_rounded,
-              title: '暂无账号',
-              message: '导入 Cookie 或手动填写。账号仅保存在本机。',
-              action: FilledButton.icon(
-                onPressed: () => _edit(),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('添加账号'),
-              ),
-            )
-          : Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
-                child: ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-                  itemCount: _accounts.length,
-                  itemBuilder: (_, i) {
-                    final a = _accounts[i];
-                    return _AccountCard(
-                      account: a,
-                      balance: _balanceLine(a),
-                      onToggle: (v) => _save([
-                        for (final x in _accounts)
-                          if (x.id == a.id)
-                            Account(
-                              id: a.id,
-                              name: a.name,
-                              ipbMemberId: a.ipbMemberId,
-                              ipbPassHash: a.ipbPassHash,
-                              igneous: a.igneous,
-                              rawCookie: a.rawCookie,
-                              proxy: a.proxy,
-                              throttleSeconds: a.throttleSeconds,
-                              enabled: v,
-                              exhentaiOk: a.exhentaiOk,
-                            )
-                          else
-                            x,
-                      ]),
-                      onRefreshBalance: () => _fetchBalance(a),
-                      onVerify: () => _test(a),
-                      onEdit: () => _edit(a),
-                      onDelete: () async {
-                        final ok = await showEhConfirm(
-                          context,
-                          title: '删除账号 ${a.name}？',
-                          content: '该账号将不再用于下载。',
-                          okText: '删除',
-                          danger: true,
-                        );
-                        if (ok) {
-                          await _save(
-                            _accounts.where((x) => x.id != a.id).toList(),
-                          );
-                        }
-                      },
-                    );
-                  },
+          ? LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                padding: EdgeInsets.symmetric(
+                  horizontal: horizontalPadding,
+                  vertical: 16,
+                ),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight:
+                        constraints.hasBoundedHeight &&
+                            constraints.maxHeight > 32
+                        ? constraints.maxHeight - 32
+                        : 0.0,
+                  ),
+                  child: Center(
+                    child: AppEmptyState(
+                      icon: Icons.person_add_alt_1_rounded,
+                      title: '暂无账号',
+                      message: '导入 Cookie 或手动填写。账号仅保存在本机。',
+                      action: FilledButton.icon(
+                        onPressed: () => _edit(),
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('添加账号'),
+                      ),
+                    ),
+                  ),
                 ),
               ),
+            )
+          : ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.fromLTRB(
+                horizontalPadding,
+                16,
+                horizontalPadding,
+                24,
+              ),
+              children: [
+                WorkspaceSection(
+                  title: 'E-Hentai',
+                  children: [
+                    for (var i = 0; i < _accounts.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 1,
+                          indent: 12,
+                          endIndent: 12,
+                          color: cs.outlineVariant.withAlpha(140),
+                        ),
+                      buildCard(_accounts[i]),
+                    ],
+                  ],
+                ),
+              ],
             ),
     );
   }
@@ -524,7 +553,7 @@ class _AccountCheckDialogState extends State<_AccountCheckDialog> {
   );
 }
 
-/// 单个账号卡片:头像 + 名称/元信息/余额 + 启用开关 + 更多操作。
+/// 单个账号卡片:头像 + 名称/状态徽章/余额 + 启用开关 + 更多操作。
 class _AccountCard extends StatelessWidget {
   const _AccountCard({
     required this.account,
@@ -547,130 +576,203 @@ class _AccountCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     final a = account;
-    final siteFlags = [
-      if (a.exhentaiOk == true) 'EX ✓',
-      if (a.exhentaiOk == false) 'EX ✗',
-      if (a.igneous != null) '含 igneous',
-      if (a.proxy != null) '代理',
-    ];
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 4),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
-        child: Row(
-          children: [
-            CircleAvatar(
-              radius: 20,
-              backgroundColor: theme.colorScheme.primaryContainer,
-              child: Text(
-                a.name.isEmpty ? '?' : a.name.characters.first.toUpperCase(),
-                style: TextStyle(
-                  color: theme.colorScheme.onPrimaryContainer,
-                  fontWeight: FontWeight.w600,
+    final trimmedName = a.name.trim();
+    final initial = trimmedName.isEmpty
+        ? '?'
+        : trimmedName.characters.first.toUpperCase();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              CircleAvatar(
+                radius: 18,
+                backgroundColor: a.enabled
+                    ? cs.primaryContainer
+                    : cs.surfaceContainerHighest,
+                foregroundColor: a.enabled
+                    ? cs.onPrimaryContainer
+                    : cs.onSurfaceVariant,
+                child: Text(
+                  initial,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: a.enabled
+                        ? cs.onPrimaryContainer
+                        : cs.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          a.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      if (!a.enabled) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text('未启用', style: theme.textTheme.labelSmall),
-                        ),
-                      ],
-                    ],
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  a.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: a.enabled ? cs.onSurface : cs.onSurfaceVariant,
                   ),
-                  const SizedBox(height: 6),
-                  if (siteFlags.isNotEmpty) ...[
-                    Text(
-                      siteFlags.join(' · '),
-                      style: theme.textTheme.bodySmall,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Tooltip(
+                message: a.enabled ? '停用账号' : '启用账号',
+                child: Switch(value: a.enabled, onChanged: onToggle),
+              ),
+              PopupMenuButton<String>(
+                tooltip: '更多操作',
+                onSelected: (v) => switch (v) {
+                  'refresh' => onRefreshBalance(),
+                  'verify' => onVerify(),
+                  'edit' => onEdit(),
+                  _ => onDelete(),
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem<String>(
+                    value: 'refresh',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.refresh),
+                      title: Text('刷新余额'),
                     ),
-                    const SizedBox(height: 4),
-                  ],
-                  Text(
-                    balance,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.outline,
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'verify',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.fact_check_outlined),
+                      title: Text('校验'),
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'edit',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.edit_outlined),
+                      title: Text('编辑'),
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'delete',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.delete_outline, color: cs.error),
+                      title: Text('删除', style: TextStyle(color: cs.error)),
                     ),
                   ),
                 ],
               ),
-            ),
-            Switch(value: a.enabled, onChanged: onToggle),
-            PopupMenuButton<String>(
-              tooltip: '更多操作',
-              onSelected: (v) => switch (v) {
-                'refresh' => onRefreshBalance(),
-                'verify' => onVerify(),
-                'edit' => onEdit(),
-                _ => onDelete(),
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'refresh',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.refresh),
-                    title: Text('刷新余额'),
-                  ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _AccountBadge(
+                label: a.enabled ? '已启用' : '未启用',
+                backgroundColor: cs.surface,
+                foregroundColor: a.enabled ? cs.onSurface : cs.onSurfaceVariant,
+                borderColor: cs.outlineVariant,
+              ),
+              if (a.exhentaiOk == true)
+                _AccountBadge(
+                  label: 'EX ✓',
+                  icon: Icons.verified_user_outlined,
+                  backgroundColor: cs.secondaryContainer,
+                  foregroundColor: cs.onSecondaryContainer,
                 ),
-                PopupMenuItem(
-                  value: 'verify',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.fact_check_outlined),
-                    title: Text('校验'),
-                  ),
+              if (a.exhentaiOk == false)
+                _AccountBadge(
+                  label: 'EX ✗',
+                  icon: Icons.error_outline,
+                  backgroundColor: cs.errorContainer,
+                  foregroundColor: cs.onErrorContainer,
                 ),
-                PopupMenuItem(
-                  value: 'edit',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.edit_outlined),
-                    title: Text('编辑'),
-                  ),
+              if (a.igneous != null)
+                _AccountBadge(
+                  label: '含 igneous',
+                  backgroundColor: cs.surface,
+                  foregroundColor: cs.onSurfaceVariant,
+                  borderColor: cs.outlineVariant,
                 ),
-                PopupMenuItem(
-                  value: 'delete',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.delete_outline),
-                    title: Text('删除'),
-                  ),
+              if (a.proxy != null)
+                _AccountBadge(
+                  label: '代理',
+                  backgroundColor: cs.surface,
+                  foregroundColor: cs.onSurfaceVariant,
+                  borderColor: cs.outlineVariant,
                 ),
-              ],
+            ],
+          ),
+          if (balance.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              balance,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: cs.onSurfaceVariant,
+                height: 1.4,
+              ),
             ),
           ],
-        ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AccountBadge extends StatelessWidget {
+  const _AccountBadge({
+    required this.label,
+    required this.backgroundColor,
+    required this.foregroundColor,
+    this.borderColor,
+    this.icon,
+  });
+
+  final String label;
+  final Color backgroundColor;
+  final Color foregroundColor;
+  final Color? borderColor;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(999),
+        border: borderColor != null ? Border.all(color: borderColor!) : null,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 13, color: foregroundColor),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: foregroundColor,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
       ),
     );
   }

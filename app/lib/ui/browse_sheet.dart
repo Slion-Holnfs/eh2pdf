@@ -11,9 +11,11 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
 import '../services/search_history.dart';
+import '../services/search_tags.dart';
 import '../state.dart';
 import 'choice_field.dart';
 import 'cover_image.dart';
+import 'workspace_page.dart';
 
 List<GalleryEntry> appendUniqueGalleryEntries(
   Iterable<GalleryEntry> existing,
@@ -39,10 +41,12 @@ class BrowseSheet extends StatefulWidget {
     super.key,
     this.initialKind = 'favorites',
     this.initialAccount,
+    this.asPage,
   });
 
   final String initialKind;
   final String? initialAccount;
+  final bool? asPage;
 
   @override
   State<BrowseSheet> createState() => _BrowseSheetState();
@@ -96,7 +100,11 @@ class _BrowseSheetState extends State<BrowseSheet> {
     } else {
       _account = accounts.isEmpty ? null : accounts.first.name;
     }
-    _fetch(reset: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _fetch(reset: true);
+      }
+    });
     _loadTagDb();
     _loadSearchHistory();
   }
@@ -182,13 +190,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
   /// 载入 EhTagTranslation 汉化库(标签翻译 + 联想);缺失时后台下载。
   Future<void> _loadTagDb() async {
     try {
-      final s = Config.load().settings;
-      var db = await TagDb.loadOrNull(Config.dataDirPath);
-      db ??= await TagDb.fetch(
-        Config.dataDirPath,
-        proxy: s.globalProxy,
-        userAgent: s.userAgent,
-      );
+      final db = await SearchTags.load();
       if (mounted) setState(() => _tagDb = db);
     } catch (_) {
       // 无网络时仅无汉化/联想,列表仍可用
@@ -430,319 +432,508 @@ class _BrowseSheetState extends State<BrowseSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     final state = AppState.instance;
     final accounts = _accounts;
     final selectedAccount = _resolveAccount(accounts);
     if (selectedAccount != _account) {
       _account = selectedAccount;
     }
-    final screenHeight = MediaQuery.of(context).size.height;
-    final shortWindow = screenHeight < 480;
-    return SafeArea(
-      child: SizedBox(
-        height: screenHeight * (shortWindow ? 0.92 : 0.86),
-        child: Column(
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(16, shortWindow ? 4 : 8, 12, 6),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      '从站点导入',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w600,
-                      ),
+    final media = MediaQuery.of(context);
+    final screenHeight = media.size.height;
+    final rawAvailable = screenHeight - media.viewInsets.bottom;
+    final availableHeight = rawAvailable < 240.0
+        ? (screenHeight < 240.0 ? screenHeight : 240.0)
+        : rawAvailable;
+    final shortWindow = availableHeight < 480;
+    final route = ModalRoute.of(context);
+    final hasScaffold = Scaffold.maybeOf(context) != null;
+    final isModalSheet = route is PopupRoute;
+    final asPage = widget.asPage ?? (!hasScaffold && !isModalSheet);
+
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!asPage)
+          Padding(
+            padding: EdgeInsets.fromLTRB(16, shortWindow ? 6 : 10, 8, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '从站点导入',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                  if (accounts.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    ChoiceField<String>(
-                      compact: true,
-                      isExpanded: false,
-                      isDense: true,
-                      value: selectedAccount,
-                      items: [
-                        for (final a in accounts)
-                          DropdownMenuItem(
-                            value: a.name,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 150),
-                              child: Text(
-                                a.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                      ],
-                      onChanged: state.browseLoading
-                          ? null
-                          : (v) {
-                              setState(() => _account = v);
-                              _fetch(reset: true);
-                            },
+                ),
+                IconButton(
+                  tooltip: '刷新',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.refresh),
+                  onPressed: state.browseLoading || accounts.isEmpty
+                      ? null
+                      : () => _fetch(reset: true),
+                ),
+                IconButton(
+                  tooltip: '关闭',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            asPage ? (shortWindow ? 8 : 12) : 4,
+            16,
+            shortWindow ? 4 : 6,
+          ),
+          child: _buildControlsBar(
+            theme,
+            state,
+            accounts,
+            selectedAccount,
+            shortWindow: shortWindow,
+          ),
+        ),
+        if (_suggestions.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+            child: Container(
+              constraints: BoxConstraints(maxHeight: shortWindow ? 120 : 200),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: cs.outlineVariant),
+              ),
+              child: ListView.builder(
+                shrinkWrap: true,
+                padding: EdgeInsets.zero,
+                itemCount: _suggestions.length,
+                itemBuilder: (_, i) {
+                  final s = _suggestions[i];
+                  final nsText = s.nsZh == s.namespace ? s.namespace : s.nsZh;
+                  return ListTile(
+                    dense: true,
+                    minVerticalPadding: 6,
+                    leading: const Icon(Icons.sell_outlined, size: 18),
+                    title: Padding(
+                      padding: EdgeInsets.only(bottom: s.zh == s.key ? 0 : 2),
+                      child: Text(
+                        '$nsText · ${s.key}',
+                        style: const TextStyle(fontSize: 13, height: 1.35),
+                      ),
                     ),
-                  ],
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.of(context).pop(),
+                    subtitle: s.zh == s.key
+                        ? null
+                        : Text(s.zh, style: const TextStyle(fontSize: 12)),
+                    onTap: () => _applySuggestion(s),
+                  );
+                },
+              ),
+            ),
+          ),
+        if (_kind == 'search' &&
+            _suggestions.isEmpty &&
+            _termController.text.trim().isEmpty &&
+            _searchHistory.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 6, 8, 10),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: cs.outlineVariant),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Text('最近搜索', style: theme.textTheme.labelLarge),
+                      const Spacer(),
+                      TextButton.icon(
+                        onPressed: _clearSearchHistory,
+                        icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                        label: const Text('清空'),
+                      ),
+                    ],
+                  ),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: shortWindow ? 84 : 136,
+                    ),
+                    child: SingleChildScrollView(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final term in _searchHistory)
+                            ActionChip(
+                              avatar: const Icon(
+                                Icons.history_rounded,
+                                size: 15,
+                              ),
+                              label: Text(term),
+                              onPressed: () => _useHistory(term),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 560;
-                  final mode = SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'favorites', label: Text('收藏夹')),
-                      ButtonSegment(value: 'search', label: Text('搜索')),
-                    ],
-                    selected: {_kind},
-                    showSelectedIcon: false,
-                    onSelectionChanged: (s) {
-                      setState(() {
-                        _kind = s.first;
-                        _suggestions = const [];
-                      });
-                      _fetch(reset: true);
-                    },
-                  );
-                  final search = TextField(
-                    controller: _termController,
-                    focusNode: _searchFocus,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: '搜索关键词或标签',
-                      suffixIcon: IconButton(
-                        tooltip: '搜索',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.search_rounded),
-                        onPressed: _search,
-                      ),
-                    ),
-                    onChanged: _onSearchChanged,
-                    onSubmitted: (_) => _search(),
-                  );
-                  if (_kind != 'search') {
-                    return Align(alignment: Alignment.centerLeft, child: mode);
-                  }
-                  if (compact) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Align(alignment: Alignment.centerLeft, child: mode),
-                        const SizedBox(height: 8),
-                        search,
-                      ],
-                    );
-                  }
-                  return Row(
-                    children: [
-                      mode,
-                      const SizedBox(width: 10),
-                      Expanded(child: search),
-                    ],
-                  );
-                },
+          ),
+        if (accounts.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: cs.errorContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                '请先添加并启用账号',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: cs.onErrorContainer,
+                ),
               ),
             ),
-            if (_suggestions.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                child: Container(
-                  constraints: BoxConstraints(
-                    maxHeight: shortWindow ? 120 : 200,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: Theme.of(context).colorScheme.outlineVariant,
+          ),
+        Expanded(
+          child: state.browseLoading && _entries.isEmpty
+              ? const Center(child: CircularProgressIndicator(strokeWidth: 2.5))
+              : _loadError != null && _entries.isEmpty
+              ? Center(child: _loadErrorView(context, compact: false))
+              : _entries.isEmpty
+              ? Center(
+                  child: Text(
+                    _kind == 'search' && _termController.text.trim().isEmpty
+                        ? '输入关键词开始搜索'
+                        : '没有结果',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: cs.onSurfaceVariant,
                     ),
                   ),
+                )
+              : NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification is ScrollUpdateNotification ||
+                        notification is OverscrollNotification) {
+                      _fetchNearEnd();
+                    }
+                    return false;
+                  },
                   child: ListView.builder(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    itemCount: _suggestions.length,
+                    controller: _scrollController,
+                    padding: const EdgeInsets.only(bottom: 12),
+                    itemCount:
+                        _entries.length +
+                        (_hasMore || state.browseLoading || _loadError != null
+                            ? 1
+                            : 0),
                     itemBuilder: (_, i) {
-                      final s = _suggestions[i];
-                      final nsText = s.nsZh == s.namespace
-                          ? s.namespace
-                          : s.nsZh;
-                      return ListTile(
-                        dense: true,
-                        minVerticalPadding: 6,
-                        leading: const Icon(Icons.sell_outlined, size: 18),
-                        title: Padding(
-                          padding: EdgeInsets.only(
-                            bottom: s.zh == s.key ? 0 : 2,
-                          ),
-                          child: Text(
-                            '$nsText · ${s.key}',
-                            style: const TextStyle(fontSize: 13, height: 1.35),
-                          ),
+                      if (i < _entries.length) {
+                        return _entryTile(_entries[i]);
+                      }
+                      if (_loadError != null) {
+                        return _loadErrorView(context, compact: true);
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Center(
+                          child: state.browseLoading || _awaitingPage != null
+                              ? const CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                )
+                              : Text(
+                                  '继续滑动加载',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
                         ),
-                        subtitle: s.zh == s.key
-                            ? null
-                            : Text(s.zh, style: const TextStyle(fontSize: 12)),
-                        onTap: () => _applySuggestion(s),
                       );
                     },
                   ),
                 ),
+        ),
+        if (!asPage)
+          _buildBottomBar(
+            theme,
+            selectedAccount,
+            asPage: false,
+            shortWindow: shortWindow,
+          ),
+      ],
+    );
+
+    if (asPage) {
+      return WorkspacePage(
+        title: _kind == 'search' ? '搜索 · E-Hentai' : '收藏夹 · E-Hentai',
+        actions: [
+          IconButton(
+            tooltip: '刷新',
+            onPressed: state.browseLoading || accounts.isEmpty
+                ? null
+                : () => _fetch(reset: true),
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+        bottomNavigationBar: _buildBottomBar(
+          theme,
+          selectedAccount,
+          asPage: true,
+          shortWindow: shortWindow,
+        ),
+        body: content,
+      );
+    }
+
+    if (isModalSheet) {
+      return Padding(
+        padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+        child: SafeArea(
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 840),
+              child: SizedBox(
+                width: double.infinity,
+                height: availableHeight * (shortWindow ? 0.92 : 0.86),
+                child: content,
               ),
-            if (_kind == 'search' &&
-                _suggestions.isEmpty &&
-                _termController.text.trim().isEmpty &&
-                _searchHistory.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Text(
-                          '最近搜索',
-                          style: Theme.of(context).textTheme.labelLarge,
-                        ),
-                        const Spacer(),
-                        TextButton.icon(
-                          onPressed: _clearSearchHistory,
-                          icon: const Icon(
-                            Icons.delete_sweep_outlined,
-                            size: 16,
-                          ),
-                          label: const Text('清空'),
-                        ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      children: [
-                        for (final term in _searchHistory)
-                          ActionChip(
-                            avatar: const Icon(Icons.history_rounded, size: 15),
-                            label: Text(term),
-                            onPressed: () => _useHistory(term),
-                          ),
-                      ],
-                    ),
-                  ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final boundedHeight = constraints.hasBoundedHeight
+              ? constraints.maxHeight
+              : availableHeight * (shortWindow ? 0.92 : 0.86);
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 840),
+              child: SizedBox(
+                width: double.infinity,
+                height: boundedHeight,
+                child: content,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildControlsBar(
+    ThemeData theme,
+    AppState state,
+    List<Account> accounts,
+    String? selectedAccount, {
+    required bool shortWindow,
+  }) {
+    final cs = theme.colorScheme;
+    final mode = SegmentedButton<String>(
+      segments: const [
+        ButtonSegment(value: 'favorites', label: Text('收藏夹')),
+        ButtonSegment(value: 'search', label: Text('搜索')),
+      ],
+      selected: {_kind},
+      showSelectedIcon: false,
+      onSelectionChanged: (s) {
+        setState(() {
+          _kind = s.first;
+          _suggestions = const [];
+        });
+        _fetch(reset: true);
+      },
+    );
+    final accountPicker = accounts.isEmpty
+        ? null
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '账号',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: cs.onSurfaceVariant,
                 ),
               ),
-            if (_accounts.isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(10),
-                child: Text(
-                  '请先添加并启用账号',
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ),
-            Expanded(
-              child: state.browseLoading && _entries.isEmpty
-                  ? const Center(child: CircularProgressIndicator())
-                  : _loadError != null && _entries.isEmpty
-                  ? Center(child: _loadErrorView(context, compact: false))
-                  : _entries.isEmpty
-                  ? Center(
-                      child: Text(
-                        _kind == 'search' && _termController.text.trim().isEmpty
-                            ? '输入关键词开始搜索'
-                            : '没有结果',
+              const SizedBox(width: 6),
+              ChoiceField<String>(
+                compact: true,
+                isExpanded: false,
+                isDense: true,
+                value: selectedAccount,
+                items: [
+                  for (final a in accounts)
+                    DropdownMenuItem(
+                      value: a.name,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 150),
+                        child: Text(
+                          a.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    )
-                  : NotificationListener<ScrollNotification>(
-                      onNotification: (notification) {
-                        if (notification is ScrollUpdateNotification ||
-                            notification is OverscrollNotification) {
-                          _fetchNearEnd();
-                        }
-                        return false;
+                    ),
+                ],
+                onChanged: state.browseLoading
+                    ? null
+                    : (v) {
+                        setState(() => _account = v);
+                        _fetch(reset: true);
                       },
-                      child: ListView.builder(
-                        controller: _scrollController,
-                        itemCount:
-                            _entries.length +
-                            (_hasMore ||
-                                    state.browseLoading ||
-                                    _loadError != null
-                                ? 1
-                                : 0),
-                        itemBuilder: (_, i) {
-                          if (i < _entries.length) {
-                            return _entryTile(_entries[i]);
-                          }
-                          if (_loadError != null) {
-                            return _loadErrorView(context, compact: true);
-                          }
-                          return Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Center(
-                              child:
-                                  state.browseLoading || _awaitingPage != null
-                                  ? const CircularProgressIndicator()
-                                  : const Text('继续滑动加载'),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                border: Border(
-                  top: BorderSide(
-                    color: Theme.of(context).colorScheme.outlineVariant,
-                  ),
-                ),
               ),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 520;
-                  final add = FilledButton.icon(
-                    onPressed: _selected.isEmpty ? null : _enqueueSelected,
-                    icon: const Icon(Icons.playlist_add, size: 18),
-                    label: Text('加入所选（${_selected.length}）'),
-                  );
-                  final summary = Text(
-                    '使用首页配置：${AppState.instance.homeSettings.label}'
-                    '${selectedAccount != null ? ' · $selectedAccount' : ''}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  );
-                  if (compact) {
-                    return Row(
-                      children: [
-                        Expanded(child: summary),
-                        const SizedBox(width: 8),
-                        add,
-                      ],
-                    );
-                  }
-                  return Row(
-                    children: [
-                      Expanded(child: summary),
-                      add,
-                    ],
-                  );
-                },
-              ),
-            ),
-          ],
+            ],
+          );
+    final search = TextField(
+      controller: _termController,
+      focusNode: _searchFocus,
+      textInputAction: TextInputAction.search,
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: '搜索关键词或标签',
+        suffixIcon: IconButton(
+          tooltip: '搜索',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.search_rounded),
+          onPressed: _search,
         ),
       ),
+      onChanged: _onSearchChanged,
+      onSubmitted: (_) => _search(),
+    );
+
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: 14,
+        vertical: shortWindow ? 8 : 10,
+      ),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: cs.outlineVariant),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wideSearch = _kind == 'search' && constraints.maxWidth >= 680;
+          if (wideSearch) {
+            return Row(
+              children: [
+                mode,
+                const SizedBox(width: 10),
+                Expanded(child: search),
+                if (accountPicker != null) ...[
+                  const SizedBox(width: 10),
+                  accountPicker,
+                ],
+              ],
+            );
+          }
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [mode, ?accountPicker],
+              ),
+              if (_kind == 'search') ...[
+                SizedBox(height: shortWindow ? 6 : 10),
+                search,
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildBottomBar(
+    ThemeData theme,
+    String? selectedAccount, {
+    required bool asPage,
+    required bool shortWindow,
+  }) {
+    final cs = theme.colorScheme;
+    final bar = Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: 16,
+        vertical: shortWindow ? 6 : 10,
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final summary = Text(
+            '使用首页配置：${AppState.instance.homeSettings.label}'
+            '${selectedAccount != null ? ' · $selectedAccount' : ''}',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: cs.onSurfaceVariant,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          );
+          final add = FilledButton.icon(
+            onPressed: _selected.isEmpty ? null : _enqueueSelected,
+            icon: const Icon(Icons.playlist_add, size: 18),
+            label: Text('加入所选（${_selected.length}）'),
+          );
+          if (constraints.maxWidth < 320) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                summary,
+                const SizedBox(height: 6),
+                Align(alignment: Alignment.centerRight, child: add),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: summary),
+              const SizedBox(width: 12),
+              add,
+            ],
+          );
+        },
+      ),
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: cs.surface,
+        border: Border(top: BorderSide(color: cs.outlineVariant)),
+      ),
+      child: asPage
+          ? SafeArea(
+              top: false,
+              child: Center(
+                heightFactor: 1,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 840),
+                  child: SizedBox(width: double.infinity, child: bar),
+                ),
+              ),
+            )
+          : bar,
     );
   }
 

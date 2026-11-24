@@ -73,23 +73,30 @@ class Unpacker {
     // isolate 再复制一份，并防止解包阻塞任务协调/界面事件。
     final transfer = TransferableTypedData.fromList([zipBytes]);
     return Isolate.run(() => _unpackArchive(
-          transfer.materialize().asUint8List(),
-          gid,
-          cacheRoot,
-          expectCount,
-          maxTotalBytes,
-        ));
+        ar.ZipDecoder().decodeBytes(transfer.materialize().asUint8List()),
+        Directory(p.join(cacheRoot, '$gid')),
+        gid,
+        expectCount,
+        maxTotalBytes));
+  }
+
+  /// Reads a source archive from disk and writes only generated image names.
+  Future<List<String>> unpackSourceFile(File zip, Directory directory) {
+    final limit = maxTotalBytes;
+    return Isolate.run(() async {
+      final stream = ar.InputFileStream(zip.path);
+      try {
+        return await _unpackArchive(
+            ar.ZipDecoder().decodeStream(stream), directory, null, null, limit);
+      } finally {
+        stream.closeSync();
+      }
+    });
   }
 }
 
-Future<List<String>> _unpackArchive(
-  Uint8List zipBytes,
-  int gid,
-  String cacheRoot,
-  int? expectCount,
-  int maxTotalBytes,
-) async {
-  final archive = ar.ZipDecoder().decodeBytes(zipBytes);
+Future<List<String>> _unpackArchive(ar.Archive archive, Directory dir, int? gid,
+    int? expectCount, int maxTotalBytes) async {
   final entries = <({int index, int? page, ar.ArchiveFile file})>[];
   var declaredTotal = 0;
   for (final file in archive.files.where((f) => f.isFile)) {
@@ -117,7 +124,6 @@ Future<List<String>> _unpackArchive(
     return an == null ? 1 : -1;
   });
 
-  final dir = Directory(p.join(cacheRoot, '$gid'));
   await dir.create(recursive: true);
   final staging = await dir.createTemp('.eh2pdf-unpack-');
   final files = <(String, String)>[];
@@ -149,8 +155,11 @@ Future<List<String>> _unpackArchive(
           }
           if (!imageExtensions.contains(p.extension(file.name).toLowerCase()) ||
               !isImageMagic(bytes)) return;
-          final name =
-              '${(files.length + 1).toString().padLeft(3, '0')}.${detectImageExt(bytes)}';
+          final n = files.length + 1;
+          final stem = gid == null
+              ? 'archive-${n.toString().padLeft(6, '0')}'
+              : n.toString().padLeft(3, '0');
+          final name = '$stem.${detectImageExt(bytes)}';
           final staged = p.join(staging.path, name);
           files.add((staged, p.join(dir.path, name)));
           await File(staged).writeAsBytes(bytes);

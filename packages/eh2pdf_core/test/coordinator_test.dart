@@ -1,3 +1,4 @@
+import 'vault_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -7,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
+  useTestVault();
   test('搜索结果标题使用 gdata 日语原题，缺失时保留列表标题', () {
     const entries = [
       GalleryEntry(
@@ -44,9 +46,8 @@ void main() {
     ], const ConvertOptions());
     expect(submitted[0], same(submitted[2]));
     expect(submitted[1].state, TaskState.failed);
-    final saved = jsonDecode(
-            File(p.join(dir.path, 'jobs.json')).readAsStringSync())['tasks']
-        as List;
+    final saved = CredentialVault.readJson(
+        File(p.join(dir.path, 'jobs.json')), 'jobs')['tasks'] as List;
     expect(saved.map((row) => row['id']), [submitted[0].id, submitted[1].id]);
     await pumpEventQueue();
     await core.dispose();
@@ -282,7 +283,7 @@ void main() {
 
       // 持久化文件里 q1 已为 cancelled
       final saved =
-          jsonDecode(File(p.join(tmp.path, 'jobs.json')).readAsStringSync())
+          CredentialVault.readJson(File(p.join(tmp.path, 'jobs.json')), 'jobs')
               as Map<String, dynamic>;
       final qs = (saved['tasks'] as List)
           .cast<Map<String, dynamic>>()
@@ -329,7 +330,7 @@ void main() {
       await pumpEventQueue();
       expect(removed, ['r2']);
       final saved =
-          jsonDecode(File(p.join(tmp.path, 'jobs.json')).readAsStringSync())
+          CredentialVault.readJson(File(p.join(tmp.path, 'jobs.json')), 'jobs')
               as Map<String, dynamic>;
       final ids = (saved['tasks'] as List)
           .cast<Map<String, dynamic>>()
@@ -374,7 +375,7 @@ void main() {
       expect(c.taskById('r2')!.state, TaskState.paused);
       // 持久化:r2 为 paused
       final saved =
-          jsonDecode(File(p.join(tmp.path, 'jobs.json')).readAsStringSync())
+          CredentialVault.readJson(File(p.join(tmp.path, 'jobs.json')), 'jobs')
               as Map<String, dynamic>;
       final r2 = (saved['tasks'] as List)
           .cast<Map<String, dynamic>>()

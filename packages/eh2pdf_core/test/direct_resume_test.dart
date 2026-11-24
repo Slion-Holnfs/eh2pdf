@@ -1,3 +1,4 @@
+import 'vault_fixture.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -112,6 +113,7 @@ ParsedUrl get _url =>
     ParsedUrl(site: EhSite.ehentai, gid: 123456, token: 'token12345');
 
 void main() {
+  useTestVault();
   test('原图配额回退会从头下载显示图，单次尝试也能完成', () async {
     final tmp = await Directory.systemTemp.createTemp('eh2pdf_fallback_');
     addTearDown(() => tmp.delete(recursive: true));

@@ -36,3 +36,6 @@ export 'pdf/build.dart';
 export 'tasks/pools.dart';
 export 'tasks/coordinator.dart';
 export 'tasks/page_input.dart';
+export 'venera_repository.dart';
+export 'storage/credential_vault.dart';
+export 'storage/migrate.dart';

@@ -5,8 +5,9 @@
 /// 无需依赖 JHenTai 私有 HMAC 服务器。
 library;
 
-import 'dart:convert';
+import '../storage/credential_vault.dart';
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -94,7 +95,8 @@ class GalleryManifest {
     final f = File(pathFor(cacheRoot, gid));
     if (!f.existsSync()) return GalleryManifest(gid: gid, token: token ?? '');
     try {
-      final j = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      final j = CredentialVault.readJson(f, 'gallery-manifest/$gid')
+          as Map<String, dynamic>;
       final storedToken = j['token'] as String? ?? '';
       if (token != null && storedToken != token) {
         // 同一 gid 的 token 变化表示画廊内容已漂移；旧页不能静默复用。
@@ -110,6 +112,8 @@ class GalleryManifest {
                   ManifestPage.fromJson(e.cast<String, dynamic>()),
         },
       );
+    } on VaultException {
+      rethrow;
     } catch (_) {
       return GalleryManifest(gid: gid, token: token ?? '');
     }
@@ -122,11 +126,13 @@ class GalleryManifest {
       // 唯一临时名 + rename:崩溃残留不会覆盖未来新清单,rename 保证原子
       final tmp =
           File('${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
-      tmp.writeAsStringSync(jsonEncode({
-        'gid': gid,
-        'token': token,
-        'pages': [for (final e in pages.values) e.toJson()],
-      }));
+      tmp.writeAsStringSync(CredentialVault.encrypt(
+          jsonEncode({
+            'gid': gid,
+            'token': token,
+            'pages': [for (final e in pages.values) e.toJson()],
+          }),
+          'gallery-manifest/$gid'));
       tmp.renameSync(f.path);
     } catch (_) {
       // 清单写入失败不致命(仅失去增量复用)

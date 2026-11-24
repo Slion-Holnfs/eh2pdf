@@ -9,6 +9,8 @@ dependencies:
   archive: ^4.0.0
   crypto: ^3.0.7
   dio: ^5.7.0
+  ffi: ^2.2.0
+  pointycastle: ^4.0.0
   html: ^0.15.4
   image: ^4.2.0
   path: ^1.9.0

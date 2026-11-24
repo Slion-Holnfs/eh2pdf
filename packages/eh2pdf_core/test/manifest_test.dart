@@ -1,3 +1,4 @@
+import 'vault_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
+  useTestVault();
   group('GalleryManifest(本地图片哈希清单,等价 JHenTai 服务端哈希特性)', () {
     late Directory tmp;
 

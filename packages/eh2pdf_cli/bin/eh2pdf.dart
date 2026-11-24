@@ -18,6 +18,11 @@ Future<void> main(List<String> args) async {
     ..addCommand(KeysCommand())
     ..addCommand(TagsCommand());
   try {
+    if (args.isNotEmpty &&
+        !args.any((v) => v == '--help' || v == '-h' || v == 'help')) {
+      await _unlockCredentials();
+      await migrateCredentials();
+    }
     await runner.run(args);
   } on UsageException catch (e) {
     stderr.writeln(e);
@@ -28,6 +33,35 @@ Future<void> main(List<String> args) async {
       stderr.writeln(st);
     }
     exit(1);
+  }
+}
+
+Future<void> _unlockCredentials() async {
+  final dir = Directory(Config.configDirPath);
+  try {
+    await CredentialVault.unlock(dir,
+        passphrase: Platform.environment['EH2PDF_VAULT_PASSPHRASE']);
+  } on VaultPasswordRequired catch (e) {
+    if (!stdin.hasTerminal)
+      throw const VaultException(
+          '请使用交互式终端解锁凭据库，或通过进程环境提供 EH2PDF_VAULT_PASSPHRASE');
+    final echo = stdin.echoMode;
+    try {
+      stdin.echoMode = false;
+      stderr.write(e.creating ? '设置主密码（至少 10 个字符）: ' : '主密码: ');
+      final pass = stdin.readLineSync();
+      stderr.writeln();
+      if (pass == null) throw const VaultException('已取消解锁');
+      if (e.creating) {
+        stderr.write('再次输入主密码: ');
+        final again = stdin.readLineSync();
+        stderr.writeln();
+        if (again != pass) throw const VaultException('两次密码不一致');
+      }
+      await CredentialVault.unlock(dir, passphrase: pass);
+    } finally {
+      stdin.echoMode = echo;
+    }
   }
 }
 
@@ -384,9 +418,25 @@ class KeysAddCommand extends Command<void> {
   @override
   Future<void> run() async {
     final label = argResults!['label'] as String?;
-    final key = argResults!['key'] as String?;
+    var key = argResults!['key'] as String?;
     if (label == null || label.isEmpty) usageException('需要 --label');
-    if (key == null || key.isEmpty) usageException('需要 --key');
+    if (key == null) {
+      final terminal = stdin.hasTerminal;
+      final echo = terminal ? stdin.echoMode : false;
+      try {
+        if (terminal) {
+          stdin.echoMode = false;
+          stderr.write('AAH API Key: ');
+        }
+        key = stdin.readLineSync()?.trim();
+      } finally {
+        if (terminal) {
+          stdin.echoMode = echo;
+          stderr.writeln();
+        }
+      }
+    }
+    if (key == null || key.isEmpty) usageException('缺少 API Key');
     final config = Config.load();
     final updated = Config(
       accounts: config.accounts,

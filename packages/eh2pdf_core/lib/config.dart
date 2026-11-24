@@ -1,12 +1,12 @@
 /// 配置加载/保存:CLI 与 Web 同源(~/.config/eh2pdf/config.json)。
 library;
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
 import 'models.dart';
+import 'storage/credential_vault.dart';
 
 class Config {
   const Config({
@@ -95,7 +95,8 @@ class Config {
       return const Config();
     }
     try {
-      final json = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      final json =
+          CredentialVault.readJson(f, 'config') as Map<String, dynamic>;
       var accountWarn = 0, keyWarn = 0;
       final accounts = <Account>[];
       for (final e
@@ -127,6 +128,8 @@ class Config {
             '$keyWarn 条密钥数据损坏,已跳过(可在界面重新编辑保存)');
       }
       return Config(accounts: accounts, aahKeys: aahKeys, settings: settings);
+    } on VaultException {
+      rethrow;
     } catch (_) {
       stderr.writeln('[警告] config.json 无法解析(可能被其他进程写坏),'
           '已按空配置处理;重新保存前请检查文件内容');
@@ -142,27 +145,13 @@ class Config {
     final dir = Directory(configDirPath);
     await dir.create(recursive: true);
     final f = File(p.join(dir.path, 'config.json'));
-    final tmp =
-        File('${f.path}.tmp.${pid}.${DateTime.now().microsecondsSinceEpoch}');
-    try {
-      await tmp.create();
-      if (!Platform.isWindows) {
-        final result = await Process.run('chmod', ['600', tmp.path]);
-        if (result.exitCode != 0) {
-          throw StateError('无法将配置文件权限设为 600');
-        }
-      }
-      await tmp.writeAsString(
-          jsonEncode({
-            'accounts': accounts.map((e) => e.toJson()).toList(),
-            'aah_keys': aahKeys.map((e) => e.toJson()).toList(),
-            'settings': settings.toJson(),
-          }),
-          flush: true);
-      await tmp.rename(f.path);
-    } catch (_) {
-      if (tmp.existsSync()) await tmp.delete();
-      rethrow;
-    }
+    CredentialVault.writeJson(
+        f,
+        {
+          'accounts': accounts.map((e) => e.toJson()).toList(),
+          'aah_keys': aahKeys.map((e) => e.toJson()).toList(),
+          'settings': settings.toJson(),
+        },
+        'config');
   }
 }

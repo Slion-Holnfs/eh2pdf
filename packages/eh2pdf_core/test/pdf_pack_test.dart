@@ -1,3 +1,4 @@
+import 'vault_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -25,6 +26,7 @@ List<(double, double)> _mediaBoxes(String pdfPath) {
 }
 
 void main() {
+  useTestVault();
   test('封装中取消：终止转码和 CBZ，清理临时文件，保留旧产物与图片', () async {
     final dir = await Directory.systemTemp.createTemp('pdf_cancel_');
     addTearDown(() => dir.delete(recursive: true));

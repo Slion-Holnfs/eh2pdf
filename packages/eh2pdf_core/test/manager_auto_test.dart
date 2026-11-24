@@ -1,3 +1,4 @@
+import 'vault_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -51,6 +52,7 @@ Uint8List _zipOf(String name, Uint8List bytes) {
 }
 
 void main() {
+  useTestVault();
   final (jpgBytes, jpgSha1) = _jpg();
   final zip = _zipOf('01_cover.jpg', jpgBytes);
 

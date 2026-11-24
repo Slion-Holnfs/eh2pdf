@@ -6,7 +6,7 @@
 /// aah=仅密钥池,official=官方归档(需显式选择)。
 library;
 
-import 'dart:convert';
+import '../storage/credential_vault.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -403,13 +403,16 @@ class DownloadManager {
       final file = File(path);
       if (!await file.exists()) return null;
       final json =
-          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+          CredentialVault.readJson(file, 'archive-resume/${p.basename(path)}')
+              as Map<String, dynamic>;
       if (json['gid'] != u.gid || json['token'] != meta.token) return null;
       final url = json['url'] as String?;
       final uri = url == null ? null : Uri.tryParse(url);
       return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty
           ? url
           : null;
+    } on VaultException {
+      rethrow;
     } catch (_) {
       return null;
     }
@@ -419,13 +422,10 @@ class DownloadManager {
       String path, ParsedUrl u, GalleryMeta meta, String url) async {
     final file = File(path);
     await file.parent.create(recursive: true);
-    await file.writeAsString(
-        jsonEncode({
-          'gid': u.gid,
-          'token': meta.token,
-          'url': url,
-        }),
-        flush: true);
+    CredentialVault.writeJson(
+        file,
+        {'gid': u.gid, 'token': meta.token, 'url': url},
+        'archive-resume/${p.basename(path)}');
   }
 
   void _cleanupFile(String path) {

@@ -1,3 +1,4 @@
+import 'vault_fixture.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:archive/archive.dart';
@@ -17,6 +18,78 @@ Future<void> waitFor(ConvertTask t, TaskState state) async {
 }
 
 void main() {
+  useTestVault();
+  test(
+      'a provider confirmation releases its slot and survives restart before any archive request',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('archive-confirm-');
+    addTearDown(() => dir.delete(recursive: true));
+    var calls = 0;
+    Future<List<String>> dispatch(SourceRequest req, Directory dest,
+        dynamic cancel, void Function(int, int) progress) async {
+      expect(req.archiveId, 'remote');
+      calls++;
+      return [];
+    }
+
+    final config =
+        Config(settings: AppSettings(maxConcurrency: 1, cacheDir: dir.path));
+    var coord = Coordinator(
+        config: config, jobsDir: dir.path, sourceDownload: dispatch);
+    const options = ConvertOptions();
+    const request = SourceRequest(
+        scriptUrl: officialGalleryScript,
+        key: 'ehentai',
+        version: '1',
+        comicId: 'test',
+        title: 'Book',
+        sourceName: 'EH',
+        archiveId: 'remote');
+    final task = coord.submitSource(request, options);
+    await waitFor(task, TaskState.awaitingConfirm);
+    final alias = SourceRequest.fromJson({
+      ...request.toJson(),
+      'script': veneraStorageUrl(officialGalleryScript)
+    });
+    expect(coord.submitSource(alias, options), same(task));
+    expect(calls, 0);
+    await coord.dispose();
+    coord = Coordinator(
+        config: config, jobsDir: dir.path, sourceDownload: dispatch);
+    final restored = coord.taskById(task.id)!;
+    await waitFor(restored, TaskState.awaitingConfirm);
+    expect(calls, 0);
+    expect(coord.confirm(task.id), isTrue);
+    await waitFor(restored, TaskState.done);
+    expect(restored.outputPath, isNull);
+    expect(calls, 1);
+    await coord.dispose();
+  });
+
+  test(
+      'enhanced gallery jobs resolve the pinned Venera profile and never fall back to CLI accounts',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('gallery-profile-');
+    addTearDown(() => dir.delete(recursive: true));
+    final captured = <(String, EhSite)>[];
+    final coord = Coordinator(
+        jobsDir: dir.path,
+        persistJobs: false,
+        config: Config(accounts: [const Account(id: 'old', name: 'old')]),
+        galleryAccount: (id, site) {
+          captured.add((id, site));
+          throw StateError('profile unavailable');
+        });
+    final options = const ConvertOptions().forGalleryProfile('specific');
+    final t = coord.submit('https://exhentai.org/g/42/1234567890/', options);
+    await waitFor(t, TaskState.failed);
+    expect(captured, [('specific', EhSite.exhentai)]);
+    expect(t.error, contains('profile unavailable'));
+    expect(
+        ConvertTask.fromJson(t.toJson()).options.galleryProfileId, 'specific');
+    await coord.dispose();
+  });
+
   test(
       'source tasks and duplicate detection retain the selected profile after restart',
       () async {

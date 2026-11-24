@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'dart:convert';
+
+import '../venera_repository.dart';
 
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
@@ -13,14 +16,35 @@ class SourceRequest {
       required this.comicId,
       this.chapterId,
       this.profileId = 'default',
+      this.archiveId,
+      this.sourceName,
       this.qualityKey,
       this.qualityValue,
       required this.title});
   final String scriptUrl, key, version, comicId, title, profileId;
-  final String? chapterId, qualityKey;
+  final String? chapterId, qualityKey, archiveId, sourceName;
+  Uri get taskUri {
+    final params = {
+      if (profileId != 'default') 'profile': profileId,
+      if (qualityKey != null) 'quality': jsonEncode([qualityKey, qualityValue]),
+      if (archiveId != null) 'archive': archiveId!,
+    };
+    return Uri(
+        scheme: 'venera',
+        pathSegments: [
+          '',
+          veneraStorageUrl(scriptUrl),
+          comicId,
+          chapterId ?? ''
+        ],
+        queryParameters: params.isEmpty ? null : params);
+  }
+
   final Object? qualityValue;
   Map<String, dynamic> toJson() => {
         'script': scriptUrl,
+        if (archiveId != null) 'archive': archiveId,
+        if (sourceName != null) 'source_name': sourceName,
         'key': key,
         'version': version,
         'comic': comicId,
@@ -32,6 +56,8 @@ class SourceRequest {
       };
   factory SourceRequest.fromJson(Map json) => SourceRequest(
       scriptUrl: json['script'] as String,
+      archiveId: json['archive'] as String?,
+      sourceName: json['source_name'] as String?,
       key: json['key'] as String,
       version: json['version'] as String,
       comicId: json['comic'] as String,
@@ -104,6 +130,9 @@ const sourceCacheMarker = '.eh2pdf-venera-pages';
 final _sourcePageFile = RegExp(
     r'^\d{6,}-[0-9a-f]{16}\.(?:jpg|png|gif|bmp|webp|avif|tiff|json)(?:\.[a-f0-9-]{36}\.tmp)?$');
 
+final _archiveFile = RegExp(
+    r'^(?:archive-\d{6,}\.(?:jpg|png|gif|bmp|webp|avif|tiff)|\.venera-archive\.(?:json|zip|part))$');
+
 Future<int?> clearSourcePages(Directory directory) async {
   if (p.basename(directory.parent.path) != 'venera' ||
       !RegExp(r'^\d+-\d+$').hasMatch(p.basename(directory.path)) ||
@@ -116,7 +145,9 @@ Future<int?> clearSourcePages(Directory directory) async {
       (await marker.readAsBytes()).single != 1) return null;
   var bytes = 0;
   await for (final file in directory.list(followLinks: false)) {
-    if (file is File && _sourcePageFile.hasMatch(p.basename(file.path))) {
+    if (file is File &&
+        (_sourcePageFile.hasMatch(p.basename(file.path)) ||
+            _archiveFile.hasMatch(p.basename(file.path)))) {
       bytes += await file.length();
       await file.delete();
     }

@@ -12,6 +12,7 @@ library;
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import '../storage/credential_vault.dart';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -85,6 +86,7 @@ class ConvertOptions {
     this.reviewPages = false,
     this.outputDir,
     this.accountName,
+    this.galleryProfileId,
     this.imageSize = 'resample',
   });
 
@@ -112,6 +114,11 @@ class ConvertOptions {
 
   final String? outputDir;
   final String? accountName;
+  // Present only for gallery jobs explicitly submitted through the official JS source.
+  // Credentials are resolved from this profile at execution and never enter jobs.json.
+  final String? galleryProfileId;
+  ConvertOptions forGalleryProfile(String id) =>
+      ConvertOptions.fromJson({...toJson(), 'gallery_profile': id});
 
   /// 直下图片尺寸:resample(默认,1280x 重采样,与 JHenTai 默认行为一致)
   /// | original(原图,GP/高峰画廊自动降级重采样)。
@@ -128,6 +135,7 @@ class ConvertOptions {
         'review_pages': reviewPages,
         'output_dir': outputDir,
         'account_name': accountName,
+        if (galleryProfileId != null) 'gallery_profile': galleryProfileId,
         'image_size': imageSize,
       };
 
@@ -142,6 +150,7 @@ class ConvertOptions {
         requireConfirm: json['require_confirm'] as bool? ?? true,
         outputDir: json['output_dir'] as String?,
         accountName: json['account_name'] as String?,
+        galleryProfileId: json['gallery_profile'] as String?,
         imageSize: json['image_size'] as String? ?? 'resample',
       );
 }
@@ -163,9 +172,23 @@ class ConvertTask {
       meta?.title ??
       sourceRequest?.title ??
       (localFolder != null ? p.basename(localFolder!) : url);
-  String? get _inputKey => localFolder == null && sourceRequest == null
-      ? (parsed == null ? null : 'eh:${parsed!.gid}')
-      : url;
+  String? get _inputKey {
+    if (sourceRequest != null) return sourceRequest!.taskUri.toString();
+    if (localFolder != null) return url;
+    final gallery = parsed;
+    if (gallery == null) return null;
+    final profile = options.galleryProfileId;
+    if (profile == null) return 'eh:${gallery.gid}';
+    return jsonEncode([
+      'gallery',
+      profile,
+      gallery.site.name,
+      gallery.gid,
+      options.mode,
+      if (options.mode == 'archive') ...[options.source, options.dltype] else
+        options.imageSize
+    ]);
+  }
 
   final String id;
   final String url;
@@ -341,6 +364,7 @@ class Coordinator {
     bool persistJobs = true,
     String? jobsDir,
     this.sourceDownload,
+    this.galleryAccount,
     PdfConcurrency? pdfConcurrency,
   })  : _pdfConcurrency = pdfConcurrency ?? PdfConcurrency.current,
         config = config ?? Config.load(),
@@ -353,6 +377,7 @@ class Coordinator {
 
   Config config;
   final SourceDownload? sourceDownload;
+  final Account Function(String, EhSite)? galleryAccount;
   final int? _concurrencyOverride;
   int get _maxConcurrency => (_concurrencyOverride ?? 0) > 0
       ? _concurrencyOverride!
@@ -435,21 +460,21 @@ class Coordinator {
       submitBatch([url], options).single;
 
   List<ConvertTask> submitBatch(List<String> urls, ConvertOptions options) {
-    final active = <int, ConvertTask>{
+    final active = <String, ConvertTask>{
       for (final task in _tasks)
-        if (_isActive(task) && task.parsed != null) task.parsed!.gid: task,
+        if (_isActive(task) && task.parsed != null) task._inputKey!: task,
     };
     final results = <ConvertTask>[];
     final initialCount = _tasks.length;
     for (final url in urls) {
       final parsed = parseUrl(url);
-      final existing = active[parsed?.gid];
+      final task = ConvertTask(id: _newId(), url: url, options: options)
+        ..parsed = parsed;
+      final existing = active[task._inputKey];
       if (existing != null) {
         results.add(existing);
         continue;
       }
-      final task = ConvertTask(id: _newId(), url: url, options: options)
-        ..parsed = parsed;
       _tasks.add(task);
       results.add(task);
       if (parsed == null) {
@@ -459,7 +484,7 @@ class Coordinator {
         task.message = task.error;
         _emit(task, type: 'failed');
       } else {
-        active[parsed.gid] = task;
+        active[task._inputKey!] = task;
         _emit(task);
       }
     }
@@ -482,25 +507,7 @@ class Coordinator {
   ConvertTask submitSource(SourceRequest request, ConvertOptions options) =>
       _submitInput(ConvertTask(
           id: _newId(),
-          url: Uri(
-                  scheme: 'venera',
-                  pathSegments: [
-                    '',
-                    request.scriptUrl,
-                    request.comicId,
-                    request.chapterId ?? ''
-                  ],
-                  queryParameters: request.profileId == 'default' &&
-                          request.qualityKey == null
-                      ? null
-                      : {
-                          if (request.profileId != 'default')
-                            'profile': request.profileId,
-                          if (request.qualityKey != null)
-                            'quality': jsonEncode(
-                                [request.qualityKey, request.qualityValue]),
-                        })
-              .toString(),
+          url: request.taskUri.toString(),
           sourceRequest: request,
           options: options));
 
@@ -546,6 +553,15 @@ class Coordinator {
     if (t == null ||
         t.state != TaskState.awaitingConfirm ||
         t.stage == 'review_pages') return false;
+    if (t.sourceRequest?.sourceName != null) {
+      t.confirmed = true;
+      t.state = TaskState.queued;
+      t.stage = 'queued';
+      _emit(t);
+      _persist(force: true);
+      _pump();
+      return true;
+    }
     t.state = TaskState.running;
     t.confirmed = true; // 已确认:后续暂停/恢复不再要求二次确认
     t.updatedAt = DateTime.now();
@@ -874,6 +890,12 @@ class Coordinator {
           next = t;
           break;
         }
+        final profile = t.options.galleryProfileId;
+        if (profile != null) {
+          if (_busyAccounts.contains('venera:ehentai:$profile')) continue;
+          next = t;
+          break;
+        }
         final cands = _accountCandidates(parsed.site, t.options.accountName);
         if (cands.isEmpty) {
           next = t; // 无可用账号 → 启动并快速失败给出明确错误
@@ -973,6 +995,16 @@ class Coordinator {
       _emit(t);
 
       if (t._pages.isNotEmpty) return t._pages;
+      if (t.sourceRequest?.sourceName != null &&
+          t.options.requireConfirm &&
+          !t.confirmed) {
+        t.state = TaskState.awaitingConfirm;
+        t.stage = 'preview';
+        t.message = '等待确认下载';
+        _emit(t);
+        _persist(force: true);
+        return null;
+      }
       if (t.localFolder != null || t.sourceRequest != null) {
         t.stage = t.localFolder != null ? 'scanning' : 'downloading';
         _emit(t);
@@ -985,6 +1017,14 @@ class Coordinator {
                 t.progressText = '$done / $total';
                 _emit(t);
               });
+        if (pages.isEmpty && t.sourceRequest?.archiveId != null) {
+          t.state = TaskState.done;
+          t.stage = 'done';
+          t.message = '归档请求已由图源处理';
+          _emit(t, type: 'done');
+          _persist(force: true);
+          return null;
+        }
         if (pages.isEmpty) throw StateError('没有可合成的图片');
         if (token.isCancelled) throw const DownloadInterrupt();
         t.meta = GalleryMeta(
@@ -997,10 +1037,25 @@ class Coordinator {
         return pages;
       }
       final site = t.parsed!.site;
-      leased = await _leaseAccount(site, t.options.accountName,
-          isActive: () =>
-              !_cancelRequested.contains(t.id) &&
-              !_pauseRequested.contains(t.id));
+      final galleryProfile = t.options.galleryProfileId;
+      if (galleryProfile != null) {
+        final resolve = galleryAccount ?? (throw StateError('此客户端未加载图源账号'));
+        leased = resolve(galleryProfile, site);
+        if ((site == EhSite.exhentai ||
+                (t.options.mode == 'archive' &&
+                    t.options.source == 'official')) &&
+            (leased.cookieHeader?.isNotEmpty != true ||
+                (site == EhSite.exhentai &&
+                    leased.igneous?.isNotEmpty != true))) {
+          throw StateError('当前图源账号缺少访问该站点或归档的登录凭据');
+        }
+        _busyAccounts.add(leased.id);
+      } else {
+        leased = await _leaseAccount(site, t.options.accountName,
+            isActive: () =>
+                !_cancelRequested.contains(t.id) &&
+                !_pauseRequested.contains(t.id));
+      }
       final session = EhSession(
         account: leased,
         proxy: leased.proxy ?? config.settings.globalProxy,
@@ -1152,7 +1207,7 @@ class Coordinator {
       final result = await manager.download(
         u: t.parsed!,
         meta: meta,
-        cacheRoot: config.cacheRootDir,
+        cacheRoot: _galleryCacheRoot(t),
         mode: DownloadMode.values.firstWhere((m) => m.name == t.options.mode,
             orElse: () => DownloadMode.auto),
         source: t.options.source,
@@ -1411,11 +1466,12 @@ class Coordinator {
       }
       if (config.settings.clearCacheOnExit && t.parsed != null) {
         final cache =
-            Directory(p.join(config.cacheRootDir, '${t.parsed!.gid}'));
-        final cacheInUse = _tasks.any((other) =>
-            !identical(other, t) &&
-            _isActive(other) &&
-            (other.parsed ?? parseUrl(other.url))?.gid == t.parsed!.gid);
+            Directory(p.join(_galleryCacheRoot(t), '${t.parsed!.gid}'));
+        final cacheInUse = t.options.galleryProfileId == null &&
+            _tasks.any((other) =>
+                !identical(other, t) &&
+                _isActive(other) &&
+                (other.parsed ?? parseUrl(other.url))?.gid == t.parsed!.gid);
         // 保留其他未完成任务共享的缓存，以及自定义输出所在目录。
         if (!cacheInUse &&
             !p.isWithin(cache.path, outFile) &&
@@ -1637,6 +1693,11 @@ class Coordinator {
 
   /// 删除任务已下载文件:缓存图片目录 cache/{gid} 与 PDF/CBZ 产物
   /// (镜像 JHenTai deleteTaskAndImages)。失败静默,不阻塞队列。
+  String _galleryCacheRoot(ConvertTask task) =>
+      task.options.galleryProfileId == null
+          ? config.cacheRootDir
+          : _sourceCache(task).path;
+
   Directory _sourceCache(ConvertTask t) => Directory(p.join(config.cacheRootDir,
       'venera', Uri.encodeComponent(t.id).replaceAll('.', '_')));
 
@@ -1660,12 +1721,13 @@ class Coordinator {
   Future<void> _deleteTaskFiles(ConvertTask t) async {
     final gid = t.parsed?.gid;
     try {
-      final hasActivePeer = _tasks.any((other) =>
-          !identical(other, t) &&
-          _isActive(other) &&
-          (other.meta?.gid ?? other.parsed?.gid) == gid);
+      final hasActivePeer = t.options.galleryProfileId == null &&
+          _tasks.any((other) =>
+              !identical(other, t) &&
+              _isActive(other) &&
+              (other.meta?.gid ?? other.parsed?.gid) == gid);
       if (gid != null && !hasActivePeer) {
-        final dir = Directory(p.join(config.cacheRootDir, '$gid'));
+        final dir = Directory(p.join(_galleryCacheRoot(t), '$gid'));
         await clearGalleryCache(dir);
       }
       if (t.sourceRequest != null && await _sourceCache(t).exists())
@@ -1714,11 +1776,14 @@ class Coordinator {
     _lastPersist = now;
     try {
       _jobsFile.parent.createSync(recursive: true);
-      final tmp = File('${_jobsFile.path}.tmp');
-      tmp.writeAsStringSync(jsonEncode({
-        'tasks': [for (final t in _tasks) t.toJson(persist: true)],
-      }));
-      tmp.renameSync(_jobsFile.path);
+      CredentialVault.writeJson(
+          _jobsFile,
+          {
+            'tasks': [for (final t in _tasks) t.toJson(persist: true)]
+          },
+          'jobs');
+    } on VaultException {
+      rethrow;
     } catch (_) {
       // 持久化失败不致命
     }
@@ -1728,7 +1793,7 @@ class Coordinator {
     if (!_jobsFile.existsSync()) return;
     try {
       final json =
-          jsonDecode(_jobsFile.readAsStringSync()) as Map<String, dynamic>;
+          CredentialVault.readJson(_jobsFile, 'jobs') as Map<String, dynamic>;
       final list = (json['tasks'] as List? ?? const [])
           .whereType<Map>()
           .cast<Map<String, dynamic>>();
@@ -1769,6 +1834,8 @@ class Coordinator {
         }
         _tasks.add(t); // 保持 [旧→新] 顺序,与 submit 一致(FIFO 调度)
       }
+    } on VaultException {
+      rethrow;
     } catch (_) {
       // 损坏的 jobs.json 忽略
     }
@@ -1807,7 +1874,8 @@ class Coordinator {
 ///    | {'cmd':'browse','kind':'favorites'|'search','term','page','site',
 ///    'account_name'} | {'cmd':'shutdown'}。
 Future<void> coordinatorWorkerEntry(List<Object?> args,
-    {SourceDownload? sourceDownload}) async {
+    {SourceDownload? sourceDownload,
+    Account Function(String, EhSite)? galleryAccount}) async {
   final replyTo = args[0] as SendPort;
   final init = (args.length > 1 && args[1] is Map)
       ? (args[1] as Map).cast<String, dynamic>()
@@ -1817,8 +1885,10 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
   // Android 外部应用目录同属 isolate 本地静态量,必须显式传递
   final externalDir = init['android_external_dir'] as String?;
   if (externalDir != null) Config.androidExternalDir = externalDir;
+  if (init['vault_key'] != null) CredentialVault.attach(init['vault_key']);
   final coord = Coordinator(
       sourceDownload: sourceDownload,
+      galleryAccount: galleryAccount,
       pdfConcurrency: init['pdf_concurrency'] as PdfConcurrency?);
   final cmdPort = ReceivePort();
   replyTo.send({

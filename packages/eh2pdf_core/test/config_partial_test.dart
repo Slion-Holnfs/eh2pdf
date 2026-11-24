@@ -1,3 +1,4 @@
+import 'vault_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as p;
@@ -6,6 +7,7 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  useTestVault();
   late Directory tmp;
 
   setUp(() {
@@ -58,7 +60,7 @@ void main() {
     ]).save();
     final f = File(p.join(tmp.path, 'config', 'config.json'));
     expect(f.existsSync(), isTrue);
-    final j = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+    final j = CredentialVault.readJson(f, 'config') as Map<String, dynamic>;
     expect((j['accounts'] as List).length, 1);
     // 原子写不残留 tmp 文件
     expect(tmp.listSync(recursive: true).where((e) => e.path.endsWith('.tmp')),

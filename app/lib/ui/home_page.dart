@@ -6,17 +6,21 @@ import 'dart:io';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/local_folder.dart';
 import '../state.dart';
 import 'accounts_page.dart';
 import 'adaptive.dart';
 import 'browse_sheet.dart';
 import 'confirm_dialog.dart';
 import 'keys_page.dart';
+import 'page_order_page.dart';
 import 'preview_sheet.dart';
 import 'settings_page.dart';
+import 'source_library_page.dart';
 
 bool selectionHasCancellableTasks(Iterable<ConvertTask> tasks) => tasks.any(
   (t) =>
@@ -89,6 +93,211 @@ class _HomePageState extends State<HomePage> {
     AppState.instance.submitBatch(urls, _home.toOptions());
     _urlController.clear();
     _snack('已加入 ${urls.length} 个任务');
+  }
+
+  bool _pickingFolder = false;
+
+  void _openSourceLibrary() {
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute<void>(builder: (_) => SourceLibraryPage()),
+    );
+  }
+
+  Future<void> _pickLocalFolder() async {
+    if (_pickingFolder) return;
+    setState(() => _pickingFolder = true);
+    try {
+      final folder = await pickLocalFolder();
+      if (!mounted) return;
+      if (folder == null || folder.trim().isEmpty) return;
+      AppState.instance.submitFolder(folder, _home.toOptions());
+      _snack('已加入本地文件夹，等待校序，请在任务卡点击“校对顺序”继续');
+    } catch (e) {
+      if (!mounted) return;
+      _snack('导入本地文件夹失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() => _pickingFolder = false);
+      }
+    }
+  }
+
+  Widget _buildSourceImports(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    Widget entryTile({
+      required Key key,
+      required IconData icon,
+      required Color iconBg,
+      required Color iconFg,
+      required String title,
+      required String subtitle,
+      required VoidCallback? onTap,
+      bool busy = false,
+    }) {
+      return Material(
+        color: colors.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: key,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                        color: iconBg,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      alignment: Alignment.center,
+                      child: busy
+                          ? SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: iconFg,
+                              ),
+                            )
+                          : Icon(icon, size: 15, color: iconFg),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 16,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    fontSize: 11,
+                    height: 1.25,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final veneraTile = entryTile(
+      key: const ValueKey('openSourceLibraryButton'),
+      icon: Icons.auto_stories_rounded,
+      iconBg: colors.primaryContainer,
+      iconFg: colors.onPrimaryContainer,
+      title: 'Venera 图源',
+      subtitle: '浏览多站图源并导入',
+      onTap: _openSourceLibrary,
+    );
+    final localTile = entryTile(
+      key: const ValueKey('pickLocalFolderButton'),
+      icon: Icons.folder_open_rounded,
+      iconBg: colors.secondaryContainer,
+      iconFg: colors.onSecondaryContainer,
+      title: '本地文件夹',
+      subtitle: _pickingFolder ? '正在打开目录选择器…' : '选图目录，校序转 PDF',
+      onTap: _pickingFolder ? null : _pickLocalFolder,
+      busy: _pickingFolder,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text(
+              '更多来源',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '图源与本地目录无需 EH 账号',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                  fontSize: 11,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        LayoutBuilder(
+          builder: (_, constraints) {
+            if (constraints.maxWidth < 300) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [veneraTile, const SizedBox(height: 8), localTile],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: veneraTile),
+                const SizedBox(width: 8),
+                Expanded(child: localTile),
+              ],
+            );
+          },
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(
+            children: [
+              Expanded(child: Divider(height: 1, color: colors.outlineVariant)),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  'EH 链接',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              Expanded(child: Divider(height: 1, color: colors.outlineVariant)),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 
   Future<void> _pasteClipboard() async {
@@ -439,13 +648,11 @@ class _HomePageState extends State<HomePage> {
                       scrollable: true,
                       leading: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Image.asset(
-                          'assets/images/tray_icon.png',
+                        child: SvgPicture.asset(
+                          'assets/icons/small.svg',
                           width: 32,
                           height: 32,
                           excludeFromSemantics: true,
-                          isAntiAlias: true,
-                          filterQuality: FilterQuality.high,
                         ),
                       ),
                       destinations: const [
@@ -817,7 +1024,7 @@ class _HomePageState extends State<HomePage> {
     final update = AppState.instance.updateHomeSettings;
 
     final modeRouteHint = switch (options.mode) {
-      'auto' => '直下重采样 → AAH → 官方原图',
+      'auto' => '直下重采样 → AAH 原图 → 官方原图',
       'archive' => switch (source) {
         'aah' => '仅 AAH 节点，失败不回退',
         'official' => '仅官方归档（可能消耗 GP）',
@@ -882,6 +1089,7 @@ class _HomePageState extends State<HomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              _buildSourceImports(context),
               OverflowBar(
                 alignment: MainAxisAlignment.spaceBetween,
                 spacing: 8,
@@ -978,8 +1186,7 @@ class _HomePageState extends State<HomePage> {
                   (v) => update(options.copyWith(archiveSource: v)),
                 ),
               ],
-              if (options.mode == 'direct' ||
-                  (options.mode == 'archive' && source != 'aah')) ...[
+              if (options.mode == 'direct' || options.mode == 'archive') ...[
                 const SizedBox(height: 18),
                 DropdownButtonFormField<String>(
                   key: ValueKey((
@@ -993,9 +1200,12 @@ class _HomePageState extends State<HomePage> {
                       : options.dltype,
                   decoration: InputDecoration(
                     labelText: '图片尺寸',
-                    helperText: options.mode == 'archive' && source == 'auto'
-                        ? '自动回退至官方归档时使用的归档尺寸'
-                        : null,
+                    helperText: switch ((options.mode, source)) {
+                      ('archive', 'auto') => '同时用于 AAH 与官方归档；AAH 不支持重采样时自动回退',
+                      ('archive', 'aah') => '重采样需服务端返回含尺寸段的归档地址，不支持时报错',
+                      _ => null,
+                    },
+                    helperMaxLines: 2,
                   ),
                   items:
                       (options.mode == 'direct'
@@ -1073,6 +1283,12 @@ class _HomePageState extends State<HomePage> {
                     selected: options.confirm,
                     onSelected: (v) => update(options.copyWith(confirm: v)),
                   ),
+                  FilterChip(
+                    label: const Text('合成前校序'),
+                    tooltip: '在线任务下载完成后、合成 PDF 前校对页面顺序与删页',
+                    selected: options.reviewPages,
+                    onSelected: (v) => update(options.copyWith(reviewPages: v)),
+                  ),
                 ],
               ),
               const SizedBox(height: 16),
@@ -1113,7 +1329,7 @@ class _TaskCard extends StatelessWidget {
       'waiting_build' => '等待合成',
       _ => '下载中',
     },
-    TaskState.awaitingConfirm => '待确认',
+    TaskState.awaitingConfirm => task.stage == 'review_pages' ? '待校序' : '待确认',
     TaskState.paused => '已暂停',
     TaskState.done => '已完成',
     TaskState.failed => '失败',
@@ -1130,7 +1346,7 @@ class _TaskCard extends StatelessWidget {
       TaskState.running || TaskState.done => colors.primary,
       _ => colors.secondary,
     };
-    final title = task.meta?.title ?? task.url;
+    final title = task.displayTitle;
     final progress = task.progress.clamp(0.0, 1.0);
     final showProgress =
         task.state == TaskState.running || task.state == TaskState.paused;
@@ -1142,7 +1358,14 @@ class _TaskCard extends StatelessWidget {
     // 合成阶段优先呈现真实的已处理页数与百分比进度
     String? statusLine;
     if (task.error == null) {
-      if (isBuilding) {
+      if (task.state == TaskState.awaitingConfirm &&
+          task.stage == 'review_pages') {
+        statusLine =
+            task.progressText ??
+            (task.pageTotal > 0
+                ? '共 ${task.pageTotal} 页待校序，确认后开始合成'
+                : '等待校对页面顺序，确认后开始合成');
+      } else if (isBuilding) {
         final pct = (progress * 100).round();
         statusLine =
             task.progressText ??
@@ -1404,7 +1627,19 @@ class _TaskCard extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 2,
       children: [
-        if (task.state == TaskState.awaitingConfirm)
+        if (task.state == TaskState.awaitingConfirm &&
+            task.stage == 'review_pages')
+          FilledButton.tonalIcon(
+            onPressed: () => Navigator.push<void>(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => PageOrderPage(task: task),
+              ),
+            ),
+            icon: const Icon(Icons.reorder_rounded, size: 16),
+            label: const Text('校对顺序'),
+          )
+        else if (task.state == TaskState.awaitingConfirm)
           TextButton(
             onPressed: () => showModalBottomSheet<void>(
               context: context,

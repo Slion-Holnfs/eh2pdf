@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:path/path.dart' as p;
 
 class CacheClearResult {
   const CacheClearResult(this.directories, this.bytes);
@@ -21,6 +22,17 @@ class CacheService {
     var bytes = 0;
     await for (final entity in root.list(followLinks: false)) {
       if (entity is! Directory) continue;
+      if (p.basename(entity.path) == 'venera') {
+        await for (final entry in entity.list(followLinks: false)) {
+          if (entry is! Directory) continue;
+          final freed = await clearSourcePages(entry);
+          if (freed != null) {
+            bytes += freed;
+            directories++;
+          }
+        }
+        continue;
+      }
       final cleared = await clearGalleryCache(entity);
       if (cleared == null) continue;
       bytes += cleared;

@@ -48,7 +48,7 @@ class PlatformServices {
       android: const AndroidInitializationSettings('ic_notification'),
       linux: LinuxInitializationSettings(
         defaultActionName: '打开',
-        defaultIcon: AssetsLinuxIcon('assets/images/app_icon.png'),
+        defaultIcon: AssetsLinuxIcon('assets/icons/app.svg'),
       ),
       windows: const WindowsInitializationSettings(
         appName: 'EH To PDF',
@@ -192,7 +192,7 @@ class PlatformServices {
       await trayManager.setIcon(
         Platform.isWindows
             ? 'windows/runner/resources/app_icon.ico'
-            : 'assets/images/tray_icon.png',
+            : 'assets/icons/small.svg',
       );
       final menu = Menu(
         items: [

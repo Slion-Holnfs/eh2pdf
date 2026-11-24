@@ -1,6 +1,70 @@
 package org.slion.eh2pdf
 
+import android.app.Activity
+import android.content.Intent
+import android.provider.DocumentsContract
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.util.UUID
+import kotlin.concurrent.thread
 
-// 不设置 FLAG_SECURE：允许用户在 Android 上截取界面用于排错和分享。
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    private var pending: MethodChannel.Result? = null
+    private val treeRequest = 8642
+
+    override fun configureFlutterEngine(engine: FlutterEngine) {
+        super.configureFlutterEngine(engine)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "org.slion.eh2pdf/local_images")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "pick") { result.notImplemented(); return@setMethodCallHandler }
+                if (pending != null) { result.error("busy", "已有文件夹选择操作", null); return@setMethodCallHandler }
+                pending = result
+                try {
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), treeRequest)
+                } catch (e: Exception) { pending = null; result.error("picker", e.message, null) }
+            }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != treeRequest) return
+        val result = pending ?: return
+        pending = null
+        val tree = data?.data
+        if (resultCode != Activity.RESULT_OK || tree == null) { result.success(null); return }
+        // SAF providers may have no filesystem path. Stage read-only copies in app storage.
+        thread {
+            val staging = File(filesDir, "eh2pdf-imports/${UUID.randomUUID()}")
+            try {
+                val id = DocumentsContract.getTreeDocumentId(tree)
+                val root = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                val name = contentResolver.query(root, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+                fun safe(value: String?) = value?.replace('/', '_')?.replace('\\', '_')?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+                val dir = File(staging, safe(name) ?: "图片")
+                check(dir.mkdirs())
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+                val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val extensions = setOf("png","jpg","jpeg","webp","gif","bmp","tif","tiff")
+                checkNotNull(contentResolver.query(children, projection, null, null, null)).use { rows ->
+                    while (rows.moveToNext()) {
+                        val filename = safe(rows.getString(1)) ?: continue
+                        if (rows.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR || filename.substringAfterLast('.', "").lowercase() !in extensions) continue
+                        val file = File(dir, filename)
+                        check(file.createNewFile()) { "图片文件名重复：$filename" }
+                        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, rows.getString(0))
+                        checkNotNull(contentResolver.openInputStream(uri)).use { input -> file.outputStream().use { input.copyTo(it) } }
+                    }
+                }
+                check(dir.list()?.isNotEmpty() == true) { "文件夹内没有支持的图片" }
+                runOnUiThread { result.success(dir.absolutePath) }
+            } catch (e: Exception) {
+                staging.deleteRecursively()
+                runOnUiThread { result.error("read_folder", e.message, null) }
+            }
+        }
+    }
+}

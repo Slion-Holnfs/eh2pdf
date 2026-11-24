@@ -46,6 +46,12 @@ def export_android_vectors():
     glyph = master.find(".//*[@id='glyph']")
     background = master.find(".//*[@id='background']").attrib["fill"]
     mono = ET.parse(ART / "mono.svg").getroot()
+    legacy = android_vector(glyph, 48)
+    legacy.insert(0, ET.Element("path", {
+        ANDROID + "fillColor": background,
+        ANDROID + "pathData": "M30,4 H98 Q124,4 124,30 V98 Q124,124 98,124 H30 Q4,124 4,98 V30 Q4,4 30,4 Z",
+    }))
+    write_xml("mipmap-anydpi-v24/ic_launcher.xml", legacy)
     write_xml("drawable/ic_launcher_foreground.xml", android_vector(glyph, 108, adaptive=True))
     write_xml("drawable/ic_notification.xml", android_vector(mono, 24))
     write_xml("drawable/ic_launcher_monochrome.xml", android_vector(mono, 108, adaptive=True))
@@ -76,9 +82,7 @@ def export_bitmaps(temp):
     for source in (master, small):
         magick("-background", "none", "-density", "768", ART / source.with_suffix(".svg").name,
                "-strip", f"PNG32:{source}")
-    png(master, APP / "assets/images/app_icon.png", 1024)
     png(master, APP / "linux/assets/eh2pdf.png", 512)
-    png(small, APP / "assets/images/tray_icon.png", 64)
     for density, size in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96),
                           ("xxhdpi", 144), ("xxxhdpi", 192)):
         png(master, RES / f"mipmap-{density}/ic_launcher.png", size)

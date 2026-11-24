@@ -17,10 +17,11 @@ cd build/linux
 rm -rf AppDir
 mkdir AppDir
 cp -r x64/release/bundle/* AppDir
-mkdir -p AppDir/usr/share/icons/hicolor/512x512/apps
+mkdir -p AppDir/usr/share/icons/hicolor/{512x512,scalable}/apps
 mkdir -p AppDir/usr/share/applications
 cp ../../linux/assets/eh2pdf.desktop \
   AppDir/usr/share/applications/org.slion.eh2pdf.desktop
+cp ../../assets/icons/app.svg AppDir/usr/share/icons/hicolor/scalable/apps/eh2pdf.svg
 cp ../../linux/assets/eh2pdf.png AppDir/usr/share/icons/hicolor/512x512/apps/eh2pdf.png
 
 if [ ! -x appimage-builder ]; then

@@ -84,3 +84,30 @@ Future<List<String>> folderImages(String directory) async {
   if (pages.isEmpty) throw StateError('文件夹内没有支持的图片');
   return pages;
 }
+
+const sourceCacheMarker = '.eh2pdf-venera-pages';
+final _sourcePageFile = RegExp(
+    r'^\d{6,}-[0-9a-f]{16}\.(?:jpg|png|gif|bmp|webp|avif|tiff|json)(?:\.[a-f0-9-]{36}\.tmp)?$');
+
+Future<int?> clearSourcePages(Directory directory) async {
+  if (p.basename(directory.parent.path) != 'venera' ||
+      !RegExp(r'^\d+-\d+$').hasMatch(p.basename(directory.path)) ||
+      await FileSystemEntity.type(directory.path, followLinks: false) !=
+          FileSystemEntityType.directory) return null;
+  final marker = File(p.join(directory.path, sourceCacheMarker));
+  if (await FileSystemEntity.type(marker.path, followLinks: false) !=
+          FileSystemEntityType.file ||
+      await marker.length() != 1 ||
+      (await marker.readAsBytes()).single != 1) return null;
+  var bytes = 0;
+  await for (final file in directory.list(followLinks: false)) {
+    if (file is File && _sourcePageFile.hasMatch(p.basename(file.path))) {
+      bytes += await file.length();
+      await file.delete();
+    }
+  }
+  await marker.delete();
+  if (await directory.list(followLinks: false).isEmpty)
+    await directory.delete();
+  return bytes;
+}

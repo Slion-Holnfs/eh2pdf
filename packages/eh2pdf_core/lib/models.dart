@@ -156,7 +156,7 @@ String galleryOutputBaseName(GalleryMeta meta) {
       .trim();
   // 全符号/全下划线标题(如 "<>:" 全被替换)无意义,回退 gid
   if (name.replaceAll('_', '').trim().isEmpty) return '${meta.gid}';
-  if (name.length <= 1) return '${meta.gid}';
+  if (name.length <= 1 && meta.sourceUrl == null) return '${meta.gid}';
   if (name.length > 80) name = name.substring(0, 80).trim();
   return name;
 }

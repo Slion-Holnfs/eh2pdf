@@ -1,0 +1,479 @@
+part of 'venera_library.dart';
+
+Future<Uint8List> _readBody(HttpClientResponse response, int limit) async {
+  final buffer = BytesBuilder(copy: false);
+  await for (final chunk in response.timeout(const Duration(seconds: 45))) {
+    if (buffer.length + chunk.length > limit) throw StateError('图源响应超过大小限制');
+    buffer.add(chunk);
+  }
+  return buffer.takeBytes();
+}
+
+Future<Uint8List> _fetch(HttpClient client, Uri uri) async {
+  client.connectionTimeout = const Duration(seconds: 20);
+  final req = await client.getUrl(uri);
+  final res = await req.close().timeout(const Duration(seconds: 35));
+  if (res.statusCode != 200) {
+    throw HttpException('HTTP ${res.statusCode}', uri: uri);
+  }
+  return _readBody(res, 8 << 20);
+}
+
+class _Host {
+  _Host(this.dir, this.http)
+    : cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
+  final Directory dir;
+  final _Cookies cookies;
+  final HttpClient http;
+  final docs = <int, _Html>{};
+  final images = <img.Image>[];
+  final random = Random.secure();
+
+  bool stopped = false;
+  final pending = <Future<dynamic>>{};
+  final timers = <Timer, Completer<void>>{};
+  void stop() {
+    stopped = true;
+    http.close(force: true);
+    for (final entry in timers.entries) {
+      entry.key.cancel();
+      entry.value.complete();
+    }
+    timers.clear();
+  }
+
+  Future<void> drain() async {
+    stop();
+    while (pending.isNotEmpty) {
+      await Future.wait(
+        pending.toList().map((f) => f.then<void>((_) {}, onError: (_, _) {})),
+      );
+    }
+    await Future<void>.delayed(Duration.zero);
+  }
+
+  Future<void> delay(int millis) {
+    final done = Completer<void>();
+    late final Timer timer;
+    timer = Timer(Duration(milliseconds: millis.clamp(0, 60000)), () {
+      timers.remove(timer);
+      done.complete();
+    });
+    timers[timer] = done;
+    return done.future;
+  }
+
+  dynamic message(dynamic input) {
+    if (stopped) throw StateError('图源已关闭');
+    final value = _dispatch(input as Map);
+    if (value is Future) {
+      pending.add(value);
+      unawaited(
+        value.then<void>(
+          (_) {
+            pending.remove(value);
+          },
+          onError: (_, _) {
+            pending.remove(value);
+          },
+        ),
+      );
+    }
+    return value;
+  }
+
+  dynamic _dispatch(Map m) {
+    File slot(String type, String key) => _slot(dir, type, key);
+    switch (m['method']) {
+      case 'http':
+        return network(m);
+      case 'load_data':
+        return _read(slot('data', m['data_key']));
+      case 'save_data':
+        _write(slot('data', m['data_key']), m['data']);
+        return null;
+      case 'delete_data':
+        final file = slot('data', m['data_key']);
+        if (file.existsSync()) file.deleteSync();
+        return null;
+      case 'load_setting':
+        return _read(slot('settings', m['setting_key']));
+      case 'cursor':
+        return _read(slot('cursor', m['key']));
+      case 'cursor_save':
+        _write(slot('cursor', m['key']), m['data']);
+        return null;
+      case 'isLogged':
+        return _read(slot('state', 'login')) == true;
+      case 'signed_in':
+        _write(slot('state', 'login'), true);
+        return null;
+      case 'uuid':
+        return const Uuid().v1();
+      case 'getPlatform':
+        return Platform.operatingSystem;
+      case 'getLocale':
+        return Platform.localeName.split('.').first;
+      case 'delay':
+        return delay((m['time'] as num).toInt());
+      case 'log':
+        return null;
+      case 'random':
+        final min = m['min'] as num, max = m['max'] as num;
+        return m['type'] == 'int'
+            ? min.toInt() + random.nextInt((max - min).toInt() + 1)
+            : min + random.nextDouble() * (max - min);
+      case 'html':
+        final id = (m['doc'] ?? m['key']) as int;
+        if (m['function'] == 'parse') {
+          if (docs.length >= 32) docs.remove(docs.keys.first);
+          docs[id] = _Html(html.parse(m['data']));
+          return null;
+        }
+        if (m['function'] == 'dispose') {
+          docs.remove(id);
+          return null;
+        }
+        return docs[id]!.access(m);
+      case 'cookie':
+        final url = _networkUri(m['url']);
+        switch (m['function']) {
+          case 'get':
+            return cookies.forUrl(url);
+          case 'delete':
+            cookies.remove(url);
+            return null;
+          case 'set':
+            for (final c in m['cookies']) {
+              final cookie = Cookie(c['name'], c['value'])
+                ..domain = c['domain']
+                ..path = c['path'];
+              cookies.store(url, cookie);
+            }
+            return null;
+        }
+      case 'convert':
+        return _convert(m);
+      case 'image_open':
+        images.clear();
+        final decoder = img.findDecoderForData(m['bytes']);
+        final info = decoder?.startDecode(m['bytes']);
+        if (info == null || info.width * info.height > 32 * 1024 * 1024) {
+          throw StateError('无法处理该图片尺寸');
+        }
+        images.add(decoder!.decodeFrame(0)!);
+        return 0;
+      case 'image_output':
+        return img.encodePng(images[m['key']]);
+      case 'image_close':
+        images.clear();
+        return null;
+      case 'image':
+        return _image(m);
+      case 'UI':
+        if ({
+          'showMessage',
+          'showLoading',
+          'cancelLoading',
+        }.contains(m['function'])) {
+          return 0;
+        }
+        throw UnsupportedError('此图源需要交互窗口 (${m['function']})');
+    }
+    throw UnsupportedError('图源接口 ${m['method']}');
+  }
+
+  Future<Map> network(Map m) async {
+    var uri = _networkUri(m['url']),
+        method = (m['http_method'] as String).toUpperCase();
+    var data = m['data'];
+    final headers = Map<String, dynamic>.from(m['headers'] ?? {});
+    for (var hop = 0; hop <= 6; hop++) {
+      final req = await http.openUrl(method, uri);
+      req.followRedirects = false;
+      for (final h in headers.entries) {
+        if (h.value != null &&
+            !{
+              'host',
+              'content-length',
+              'connection',
+              'transfer-encoding',
+            }.contains(h.key.toLowerCase())) {
+          req.headers.set(h.key, h.value);
+        }
+      }
+      if (req.headers.value('cookie') == null) {
+        final cs = cookies.forUrl(uri);
+        if (cs.isNotEmpty) {
+          req.headers.set(
+            'cookie',
+            cs.map((e) => "${e['name']}=${e['value']}").join('; '),
+          );
+        }
+      }
+      if (data != null && method != 'GET' && method != 'HEAD') {
+        if (data is Uint8List) {
+          req.add(data);
+        } else if (data is Map &&
+            req.headers.contentType?.mimeType ==
+                'application/x-www-form-urlencoded') {
+          req.write(
+            Uri(
+              queryParameters: data.map(
+                (k, v) => MapEntry(k.toString(), v.toString()),
+              ),
+            ).query,
+          );
+        } else {
+          req.write(data is String ? data : jsonEncode(data));
+        }
+      }
+      final res = await req.close().timeout(const Duration(seconds: 40));
+      for (final c in res.cookies) {
+        cookies.store(uri, c);
+      }
+      final location = res.headers.value('location');
+      if ([301, 302, 303, 307, 308].contains(res.statusCode) &&
+          location != null) {
+        final next = _networkUri(uri.resolve(location).toString());
+        if (next.origin != uri.origin) {
+          headers.removeWhere(
+            (k, _) => {
+              'authorization',
+              'cookie',
+              'proxy-authorization',
+            }.contains(k.toLowerCase()),
+          );
+        }
+        if (res.statusCode == 303 ||
+            ([301, 302].contains(res.statusCode) && method == 'POST')) {
+          method = 'GET';
+          data = null;
+        }
+        await _readBody(res, 1 << 20);
+        uri = next;
+        continue;
+      }
+      final bytes = await _readBody(res, 64 << 20);
+      final responseHeaders = <String, String>{};
+      res.headers.forEach(
+        (name, values) => responseHeaders[name] = values.join(','),
+      );
+      return {
+        'status': res.statusCode,
+        'headers': responseHeaders,
+        'body': m['bytes'] == true
+            ? bytes
+            : utf8.decode(bytes, allowMalformed: true),
+      };
+    }
+    throw const HttpException('重定向次数过多');
+  }
+
+  dynamic _image(Map m) {
+    final op = m['function'];
+    final src = op == 'emptyImage' ? null : images[m['key']];
+    if (op == 'getWidth') return src!.width;
+    if (op == 'getHeight') return src!.height;
+    if (op == 'fillImageAt' || op == 'fillImageRangeAt') {
+      img.compositeImage(
+        src!,
+        images[m['image']],
+        dstX: m['x'],
+        dstY: m['y'],
+        srcX: m['srcX'],
+        srcY: m['srcY'],
+        srcW: m['width'],
+        srcH: m['height'],
+        dstW: m['width'],
+        dstH: m['height'],
+        blend: img.BlendMode.direct,
+      );
+      return null;
+    }
+    final w = m['width'] as int? ?? src?.height ?? 0,
+        h = m['height'] as int? ?? src?.width ?? 0;
+    if (w <= 0 ||
+        h <= 0 ||
+        images.fold<int>(0, (sum, i) => sum + i.width * i.height) + w * h >
+            64 * 1024 * 1024) {
+      throw StateError('图像操作超过内存限制');
+    }
+    images.add(switch (op) {
+      'emptyImage' => img.Image(width: w, height: h),
+      'copyRange' => img.copyCrop(
+        src!,
+        x: m['x'],
+        y: m['y'],
+        width: w,
+        height: h,
+      ),
+      'copyAndRotate90' => img.copyRotate(src!, angle: 90),
+      _ => throw UnsupportedError('Image.$op'),
+    });
+    return images.length - 1;
+  }
+}
+
+class _Html {
+  _Html(this.doc);
+  final Document doc;
+  final nodes = <Node>[];
+  int? add(Node? n) {
+    if (n == null) return null;
+    nodes.add(n);
+    return nodes.length - 1;
+  }
+
+  dynamic access(Map m) {
+    final op = m['function'], q = m['query'];
+    switch (op) {
+      case 'getElementById':
+        return add(doc.getElementById(m['id']));
+      case 'querySelector':
+        return add(doc.querySelector(q));
+      case 'querySelectorAll':
+        return doc.querySelectorAll(q).map(add).toList();
+    }
+    final n = nodes[m['key']];
+    if (op == 'getText' || op == 'node_text') return n.text;
+    if (op == 'node_type') {
+      return {
+            1: 'element',
+            3: 'text',
+            8: 'comment',
+            9: 'document',
+          }[n.nodeType] ??
+          'unknown';
+    }
+    if (op == 'node_to_element') return n is Element ? m['key'] : null;
+    final e = n as Element;
+    return switch (op) {
+      'getAttributes' => {
+        for (final attr in e.attributes.entries)
+          attr.key.toString(): attr.value,
+      },
+      'dom_querySelector' => add(e.querySelector(q)),
+      'dom_querySelectorAll' => e.querySelectorAll(q).map(add).toList(),
+      'getChildren' => e.children.map(add).toList(),
+      'getNodes' => e.nodes.map(add).toList(),
+      'getInnerHTML' => e.innerHtml,
+      'getParent' => add(e.parent),
+      'getClassNames' => e.classes.toList(),
+      'getId' => e.id,
+      'getLocalName' => e.localName,
+      'getPreviousSibling' => add(e.previousElementSibling),
+      'getNextSibling' => add(e.nextElementSibling),
+      _ => throw UnsupportedError('HTML.$op'),
+    };
+  }
+}
+
+// Files belong to one source identity. Per-cookie atomic replacement prevents
+// parallel tasks that receive different cookies from overwriting one another.
+class _Cookies {
+  _Cookies(this.dir);
+  final Directory dir;
+  void store(Uri uri, Cookie c) {
+    final domain = (c.domain ?? uri.host)
+        .replaceFirst(RegExp(r'^\.'), '')
+        .toLowerCase();
+    if (uri.host != domain && !uri.host.endsWith('.$domain')) return;
+    final path =
+        c.path ??
+        (uri.path.lastIndexOf('/') > 0
+            ? uri.path.substring(0, uri.path.lastIndexOf('/'))
+            : '/');
+    final file = _slot(dir, 'values', jsonEncode([domain, path, c.name]));
+    final expires = c.maxAge == null
+        ? c.expires
+        : DateTime.now().add(Duration(seconds: c.maxAge!));
+    _write(file, {
+      'domain': domain,
+      'hostOnly': c.domain == null,
+      'path': path,
+      'name': c.name,
+      'value': c.value,
+      'secure': c.secure,
+      'httpOnly': c.httpOnly,
+      'expires': expires?.millisecondsSinceEpoch,
+      'session': expires == null,
+    });
+  }
+
+  List<(File, Map)> _match(Uri uri) {
+    final d = Directory(p.join(dir.path, 'values'));
+    if (!d.existsSync()) return [];
+    final out = <(File, Map)>[];
+    for (final file in d.listSync().whereType<File>()) {
+      if (file.path.endsWith('.tmp')) continue;
+      final c = _read(file);
+      if (c is! Map) continue;
+      final domain = c['domain'];
+      if (domain == uri.host ||
+          (c['hostOnly'] == false && uri.host.endsWith('.$domain'))) {
+        out.add((file, c));
+      }
+    }
+    return out;
+  }
+
+  List<Map> forUrl(Uri uri) {
+    final path = uri.path.isEmpty ? '/' : uri.path;
+    return [
+      for (final (_, c) in _match(uri))
+        if ((!c['secure'] || uri.scheme == 'https') &&
+            (c['expires'] == null ||
+                c['expires'] > DateTime.now().millisecondsSinceEpoch) &&
+            (path == c['path'] ||
+                path.startsWith(
+                  c['path'].endsWith('/') ? c['path'] : '${c['path']}/',
+                )))
+          c,
+    ]..sort(
+      (a, b) =>
+          (b['path'] as String).length.compareTo((a['path'] as String).length),
+    );
+  }
+
+  void remove(Uri uri) {
+    for (final (f, _) in _match(uri)) {
+      if (f.existsSync()) f.deleteSync();
+    }
+  }
+}
+
+dynamic _convert(Map m) {
+  final t = m['type'], v = m['value'], encode = m['isEncode'] == true;
+  final hashes = {'md5': md5, 'sha1': sha1, 'sha256': sha256, 'sha512': sha512};
+  if (t == 'utf8') return encode ? utf8.encode(v) : utf8.decode(v);
+  if (t == 'gbk') {
+    return encode
+        ? Uint8List.fromList(const GbkCodec().encode(v))
+        : const GbkCodec().decode(v);
+  }
+  if (t == 'base64') return encode ? base64Encode(v) : base64Decode(v);
+  if (hashes.containsKey(t)) {
+    return Uint8List.fromList(hashes[t]!.convert(v).bytes);
+  }
+  if (t == 'hmac') {
+    final digest = Hmac(hashes[m['hash']]!, m['key']).convert(v);
+    return m['isString'] == true
+        ? digest.toString()
+        : Uint8List.fromList(digest.bytes);
+  }
+  final pc.BlockCipher cipher = switch (t) {
+    'aes-cbc' => pc.CBCBlockCipher(pc.AESEngine()),
+    'aes-ecb' => pc.ECBBlockCipher(pc.AESEngine()),
+    'aes-cfb' => pc.CFBBlockCipher(pc.AESEngine(), m['blockSize']),
+    'aes-ofb' => pc.OFBBlockCipher(pc.AESEngine(), m['blockSize']),
+    _ => throw UnsupportedError('Convert.$t'),
+  };
+  final key = pc.KeyParameter(m['key']);
+  cipher.init(encode, t == 'aes-ecb' ? key : pc.ParametersWithIV(key, m['iv']));
+  final out = Uint8List(v.length);
+  for (var i = 0; i < out.length; i += cipher.blockSize) {
+    cipher.processBlock(v, i, out, i);
+  }
+  return out;
+}

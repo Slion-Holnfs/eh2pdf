@@ -79,20 +79,28 @@ void main() {
     expect(find.text('图片尺寸'), findsNothing);
     expect(AppState.instance.homeSettings.toOptions().mode, 'auto');
 
-    // 归档模式：来源可选自动 / AAH / 官方；自动与官方支持归档尺寸，AAH 不显示尺寸
+    // 归档模式：来源可选自动 / AAH / 官方；三种来源均支持归档尺寸
     await tester.tap(find.text('归档'));
     await tester.pumpAndSettle();
     expect(find.text('归档来源'), findsOneWidget);
     expect(find.text('图片尺寸'), findsOneWidget);
     await tester.tap(find.text('AAH'));
     await tester.pumpAndSettle();
-    expect(find.text('图片尺寸'), findsNothing);
+    expect(find.text('图片尺寸'), findsOneWidget);
+    final sizeMenu = find.byType(DropdownButtonFormField<String>);
+    await tester.ensureVisible(sizeMenu);
+    await tester.tap(sizeMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重采样归档').last);
+    await tester.pumpAndSettle();
+    expect(AppState.instance.homeSettings.toOptions().dltype, 'res');
     expect(AppState.instance.homeSettings.toOptions().source, 'aah');
     expect(
       HomeSettings.fromJson(AppState.instance.homeSettings.toJson())
           .archiveSource,
       'aah',
     );
+    await tester.ensureVisible(find.text('官方'));
     await tester.tap(find.text('官方'));
     await tester.pumpAndSettle();
     expect(find.text('图片尺寸'), findsOneWidget);

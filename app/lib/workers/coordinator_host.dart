@@ -6,6 +6,13 @@ import 'dart:isolate';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 
+import '../services/venera_library.dart';
+
+Future<void> _worker(List<Object?> args) => coordinatorWorkerEntry(
+  args,
+  sourceDownload: VeneraLibrary.instance.download,
+);
+
 class CoordinatorHost {
   CoordinatorHost._();
 
@@ -27,7 +34,7 @@ class CoordinatorHost {
     final rp = ReceivePort();
     // Config.dirOverride 是 isolate 本地静态量,必须显式传给 worker,
     // 否则 Android 上 worker 会去 XDG 路径读配置(账号丢失 bug 的根源)。
-    _isolate = await Isolate.spawn(coordinatorWorkerEntry, [
+    _isolate = await Isolate.spawn(_worker, [
       rp.sendPort,
       {
         'dir_override': Config.dirOverride,
@@ -59,6 +66,41 @@ class CoordinatorHost {
   void submitBatch(List<String> urls, ConvertOptions options) => _cmdPort?.send(
     {'cmd': 'submit_batch', 'urls': urls, 'options': options.toJson()},
   );
+
+  void submitFolder(String folder, ConvertOptions options) => _cmdPort?.send({
+    'cmd': 'submit_folder',
+    'folder': folder,
+    'options': options.toJson(),
+  });
+  Future<void> submitSource(
+    SourceRequest request,
+    ConvertOptions options,
+  ) async {
+    await ready;
+    _cmdPort!.send({
+      'cmd': 'submit_source',
+      'source': request.toJson(),
+      'options': options.toJson(),
+    });
+  }
+
+  Future<void> confirmPageOrder(String id, List<int> order) async {
+    await ready;
+    final reply = ReceivePort();
+    try {
+      _cmdPort!.send({
+        'cmd': 'page_order',
+        'task_id': id,
+        'order': order,
+        'reply': reply.sendPort,
+      });
+      if (await reply.first.timeout(const Duration(seconds: 10)) != true) {
+        throw StateError('页序已发生变化，请重新打开预览');
+      }
+    } finally {
+      reply.close();
+    }
+  }
 
   void cancel(String taskId) =>
       _cmdPort?.send({'cmd': 'cancel', 'task_id': taskId});

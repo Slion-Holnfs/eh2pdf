@@ -8,6 +8,7 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/foundation.dart';
 
 import 'platform/services.dart';
+import 'services/venera_library.dart';
 import 'services/app_log.dart';
 import 'workers/coordinator_host.dart';
 
@@ -202,6 +203,28 @@ class AppState extends ChangeNotifier {
 
   void cancel(String id) => CoordinatorHost.instance.cancel(id);
 
+  void submitFolder(String folder, ConvertOptions options) =>
+      CoordinatorHost.instance.submitFolder(folder, options);
+  Future<void> submitSource(
+    VeneraSource source,
+    String comicId,
+    String? chapterId,
+    String title,
+    ConvertOptions options,
+  ) => CoordinatorHost.instance.submitSource(
+    SourceRequest(
+      scriptUrl: source.scriptUrl,
+      key: source.key,
+      version: source.version,
+      comicId: comicId,
+      chapterId: chapterId,
+      title: title,
+    ),
+    options,
+  );
+  Future<void> confirmPageOrder(String id, List<int> indices) =>
+      CoordinatorHost.instance.confirmPageOrder(id, indices);
+
   void confirm(String id) => CoordinatorHost.instance.confirm(id);
 
   void pause(String id) => CoordinatorHost.instance.pause(id);
@@ -308,6 +331,7 @@ class HomeSettings {
     'cover': cover,
     'cbz': cbz,
     'confirm': confirm,
+    'reviewPages': reviewPages,
   };
 
   factory HomeSettings.fromJson(Map<String, dynamic> json) => HomeSettings(
@@ -322,6 +346,7 @@ class HomeSettings {
     dltype: json['dltype'] == 'res' ? 'res' : 'org',
     cover: json['cover'] is bool ? json['cover'] as bool : true,
     cbz: json['cbz'] == true,
+    reviewPages: json['reviewPages'] != false,
     confirm: json['confirm'] is bool ? json['confirm'] as bool : true,
   );
   const HomeSettings({
@@ -332,6 +357,7 @@ class HomeSettings {
     this.cover = true,
     this.cbz = false,
     this.confirm = true,
+    this.reviewPages = true,
   });
 
   /// auto(直下→AAH→官方回退)| direct | archive。
@@ -342,6 +368,7 @@ class HomeSettings {
   final bool cover;
   final bool cbz;
   final bool confirm;
+  final bool reviewPages;
 
   HomeSettings copyWith({
     String? mode,
@@ -351,6 +378,7 @@ class HomeSettings {
     bool? cover,
     bool? cbz,
     bool? confirm,
+    bool? reviewPages,
   }) => HomeSettings(
     mode: mode ?? this.mode,
     imageSize: imageSize ?? this.imageSize,
@@ -359,6 +387,7 @@ class HomeSettings {
     cover: cover ?? this.cover,
     cbz: cbz ?? this.cbz,
     confirm: confirm ?? this.confirm,
+    reviewPages: reviewPages ?? this.reviewPages,
   );
 
   /// 生成任务选项:下载源与首页提交完全一致
@@ -375,6 +404,7 @@ class HomeSettings {
     cover: cover,
     cbz: cbz,
     requireConfirm: confirm,
+    reviewPages: reviewPages,
   );
 
   /// 简短描述(站点导入界面展示「按首页设置入队」)。

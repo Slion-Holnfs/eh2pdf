@@ -8,7 +8,7 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
-// 应用窗口图标:从 bundle 的 flutter_assets 加载 assets/images/app_icon.png。
+// 应用窗口图标:从 bundle 的 flutter_assets 加载 assets/icons/app.svg。
 static void set_window_icon(GtkWindow* window) {
   g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
   if (exe_path == nullptr) {
@@ -16,7 +16,7 @@ static void set_window_icon(GtkWindow* window) {
   }
   g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
   g_autofree gchar* icon_path = g_build_filename(
-      exe_dir, "data", "flutter_assets", "assets", "images", "app_icon.png",
+      exe_dir, "data", "flutter_assets", "assets", "icons", "app.svg",
       nullptr);
   GError* error = nullptr;
   // Keep the X11 _NET_WM_ICON property within the server's request limit.

@@ -35,6 +35,17 @@ dependencies:
   eh2pdf_core:
     path: ../packages/eh2pdf_core
   path: ^1.9.0
+  flutter_svg: ^2.2.0
+  flutter_qjs:
+    git:
+      url: https://github.com/venera-app/flutter_qjs
+      ref: 8feae95df7fb00455df129ad7a0dfec1d0e8d8e4
+  dio: ^5.7.0
+  crypto: ^3.0.7
+  html: ^0.15.6
+  image: ^4.2.0
+  uuid: ^4.5.1
+  enough_convert: ^1.6.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
@@ -87,7 +98,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/images/tray_icon.png
-    - assets/images/app_icon.png
+    - assets/icons/app.svg
+    - assets/icons/small.svg
     - path: windows/runner/resources/app_icon.ico
       platforms: [windows]

@@ -10,6 +10,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -157,7 +158,7 @@ class ConvertTask {
   final SourceRequest? sourceRequest;
   List<String> _pages = const [];
   bool _orderApproved = false;
-  List<String> get reviewPages => List.unmodifiable(_pages);
+  List<String> get reviewPages => UnmodifiableListView(_pages);
   String get displayTitle =>
       meta?.title ??
       sourceRequest?.title ??
@@ -1078,7 +1079,9 @@ class Coordinator {
                 coverUrl: coverUrl,
                 tagStyles: tagStyles,
                 myTags: myTags,
-                imageSize: t.options.imageSize),
+                imageSize: t.options.mode == 'archive'
+                    ? (t.options.dltype == 'res' ? 'resample' : 'original')
+                    : t.options.imageSize),
           },
         ));
         t.state = TaskState.awaitingConfirm;
@@ -1376,7 +1379,7 @@ class Coordinator {
       await _releaseImport(t);
       if (config.settings.clearCacheOnExit && t.sourceRequest != null) {
         try {
-          await _sourceCache(t).delete(recursive: true);
+          await clearSourcePages(_sourceCache(t));
         } on FileSystemException {/* Export is complete. */}
       }
       if (config.settings.clearCacheOnExit && t.parsed != null) {
@@ -1639,7 +1642,7 @@ class Coordinator {
         await clearGalleryCache(dir);
       }
       if (t.sourceRequest != null && await _sourceCache(t).exists())
-        await _sourceCache(t).delete(recursive: true);
+        await clearSourcePages(_sourceCache(t));
       for (final f in [t.outputPath, t.cbzPath]) {
         if (f == null) continue;
         if (_outputUsedByActivePeer(t, f)) continue;
@@ -1817,8 +1820,12 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
         coord.submitSource(SourceRequest.fromJson(msg['source'] as Map),
             ConvertOptions.fromJson((msg['options'] as Map).cast()));
       case 'page_order':
-        if (!coord.confirmPageOrder(
-            msg['task_id'] as String, (msg['order'] as List).cast<int>())) {
+        final approved = coord.confirmPageOrder(
+            msg['task_id'] as String, (msg['order'] as List).cast<int>());
+        final reply = msg['reply'] as SendPort?;
+        if (reply != null) {
+          reply.send(approved);
+        } else if (!approved) {
           replyTo.send({'type': 'error', 'message': '页序已发生变化，请重新打开预览'});
         }
       case 'cancel':

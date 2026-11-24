@@ -80,14 +80,18 @@ class CredentialVault {
       await lock.lock(FileLock.blockingExclusive);
       final existing = file.existsSync();
       if (!existing) {
-        final cfg=File(p.join(directory.path,'config.json'));
+        final cfg = File(p.join(directory.path, 'config.json'));
         if (cfg.existsSync()) {
-          final input=cfg.openSync();
+          final input = cfg.openSync();
           try {
-            if (ascii.decode(input.readSync(prefix.length),allowInvalid:true)==prefix) {
+            if (ascii.decode(input.readSync(prefix.length),
+                    allowInvalid: true) ==
+                prefix) {
               throw const VaultException('现有配置已加密，请恢复对应的 vault-v1.json 和原解锁凭据');
             }
-          } finally {input.closeSync();}
+          } finally {
+            input.closeSync();
+          }
         }
       }
       final Map<String, dynamic> m = existing

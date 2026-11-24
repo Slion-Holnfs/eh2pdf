@@ -100,6 +100,19 @@ List<String> applyDefaultSubcommands(List<String> args) {
 
 void _log(String msg) => stderr.writeln(msg);
 
+String? _readSecret(String prompt) {
+  if (!stdin.hasTerminal) return stdin.readLineSync()?.trim();
+  final echo = stdin.echoMode;
+  try {
+    stdin.echoMode = false;
+    stderr.write(prompt);
+    return stdin.readLineSync()?.trim();
+  } finally {
+    stdin.echoMode = echo;
+    stderr.writeln();
+  }
+}
+
 class ConvertCommand extends Command<void> {
   @override
   final name = 'convert';
@@ -286,6 +299,7 @@ class AccountsCommand extends Command<void> {
 
   AccountsCommand() {
     addSubcommand(AccountsListCommand());
+    addSubcommand(AccountsAddCommand());
     addSubcommand(AccountsTestCommand());
   }
 
@@ -310,10 +324,6 @@ class AccountsListCommand extends Command<void> {
   @override
   Future<void> run() async {
     final config = Config.load();
-    if (config.accounts.isEmpty) {
-      stdout.writeln('(无账号) 在 ${Config.configDirPath}/config.json 中配置账号');
-      return;
-    }
     if (argResults!['json'] as bool) {
       stdout.writeln(jsonEncode({
         'accounts': [
@@ -328,11 +338,51 @@ class AccountsListCommand extends Command<void> {
       }));
       return;
     }
+    if (config.accounts.isEmpty) {
+      stdout.writeln('(无账号) eh2pdf accounts add --name NAME');
+      return;
+    }
     for (final a in config.accounts) {
       stdout.writeln(
           '${a.enabled ? '[启用]' : '[禁用]'} ${a.name}  限速 ${a.throttleSeconds}s/请求'
           '${a.exhentaiOk == null ? '' : '  EX权限=${a.exhentaiOk}'}');
     }
+  }
+}
+
+class AccountsAddCommand extends Command<void> {
+  @override
+  final name = 'add';
+  @override
+  final description = '从标准输入读取 Cookie 并保存账号';
+
+  AccountsAddCommand() {
+    argParser.addOption('name', mandatory: true, help: '账号名称');
+  }
+
+  @override
+  Future<void> run() async {
+    final name = (argResults!['name'] as String).trim();
+    if (name.isEmpty) usageException('需要 --name');
+    final cookie = EhCookie.parse(_readSecret('Cookie: ') ?? '');
+    if (cookie == null || !cookie.valid) usageException('Cookie 无效');
+    final config = Config.load();
+    if (config.accounts.any((account) => account.name == name)) {
+      usageException('该账号名称已存在');
+    }
+    final account = Account(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      name: name,
+      ipbMemberId: cookie.ipbMemberId,
+      ipbPassHash: cookie.ipbPassHash,
+      igneous: cookie.igneous,
+    );
+    await Config(
+      accounts: [...config.accounts, account],
+      aahKeys: config.aahKeys,
+      settings: config.settings,
+    ).save();
+    stdout.writeln('已添加账号: $name');
   }
 }
 
@@ -418,24 +468,8 @@ class KeysAddCommand extends Command<void> {
   @override
   Future<void> run() async {
     final label = argResults!['label'] as String?;
-    var key = argResults!['key'] as String?;
     if (label == null || label.isEmpty) usageException('需要 --label');
-    if (key == null) {
-      final terminal = stdin.hasTerminal;
-      final echo = terminal ? stdin.echoMode : false;
-      try {
-        if (terminal) {
-          stdin.echoMode = false;
-          stderr.write('AAH API Key: ');
-        }
-        key = stdin.readLineSync()?.trim();
-      } finally {
-        if (terminal) {
-          stdin.echoMode = echo;
-          stderr.writeln();
-        }
-      }
-    }
+    final key = argResults!['key'] as String? ?? _readSecret('AAH API Key: ');
     if (key == null || key.isEmpty) usageException('缺少 API Key');
     final config = Config.load();
     final updated = Config(

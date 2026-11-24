@@ -6,6 +6,34 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+String _privateLogMessage(String message) {
+  // Keep failure context while removing session headers, credentials and signed queries.
+  final noHeaders = message.replaceAllMapped(
+    RegExp(
+      r'(authorization|proxy-authorization|set-cookie|cookie)\s*:\s*[^\r\n]+',
+      caseSensitive: false,
+    ),
+    (m) => '${m[1]}: [redacted]',
+  );
+  return noHeaders
+      .replaceAllMapped(
+        RegExp(
+          r'(ipb_member_id|ipb_pass_hash|igneous|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*[=:]\s*[^&;,\s]+',
+          caseSensitive: false,
+        ),
+        (m) => '${m[1]}=[redacted]',
+      )
+      .replaceAllMapped(RegExp(r'https?://[^\s<>]+'), (m) {
+        final uri = Uri.tryParse(m[0]!);
+        if (uri == null || (uri.userInfo.isEmpty && !uri.hasQuery)) {
+          return m[0]!;
+        }
+        return uri
+            .replace(userInfo: '', query: uri.hasQuery ? 'redacted' : null)
+            .toString();
+      });
+}
+
 class AppLogEntry {
   const AppLogEntry(this.time, this.level, this.message);
 
@@ -22,7 +50,7 @@ class AppLogEntry {
   factory AppLogEntry.fromJson(Map<String, dynamic> json) => AppLogEntry(
     DateTime.tryParse(json['time'] as String? ?? '') ?? DateTime.now(),
     json['level'] as String? ?? 'info',
-    json['message'] as String? ?? '',
+    _privateLogMessage(json['message'] as String? ?? ''),
   );
 
   String get text {
@@ -66,7 +94,7 @@ class AppLog extends ChangeNotifier {
         for (final line in lines.skip(
           lines.length > _memoryLimit ? lines.length - _memoryLimit : 0,
         )) {
-          final value = jsonDecode(line);
+          final value = jsonDecode(CredentialVault.decrypt(line, 'event-log'));
           if (value is Map) {
             _entries.add(AppLogEntry.fromJson(value.cast<String, dynamic>()));
           }
@@ -94,7 +122,11 @@ class AppLog extends ChangeNotifier {
   void add(String level, String message) {
     const ranks = {'debug': 0, 'info': 1, 'warning': 2, 'error': 3};
     if ((ranks[level] ?? 1) < (ranks[_minimumLevel] ?? 1)) return;
-    final entry = AppLogEntry(DateTime.now(), level, message);
+    final entry = AppLogEntry(
+      DateTime.now(),
+      level,
+      _privateLogMessage(message),
+    );
     _entries.add(entry);
     if (_entries.length > _memoryLimit) _entries.removeAt(0);
     notifyListeners();
@@ -152,13 +184,13 @@ class AppLog extends ChangeNotifier {
         _entries.length > 500 ? _entries.length - 500 : 0,
       );
       await file.writeAsString(
-        '${keep.map((e) => jsonEncode(e.toJson())).join('\n')}\n',
+        '${keep.map((e) => CredentialVault.encrypt(jsonEncode(e.toJson()), 'event-log')).join('\n')}\n',
         flush: true,
       );
       return;
     }
     await file.writeAsString(
-      '${jsonEncode(entry.toJson())}\n',
+      "${CredentialVault.encrypt(jsonEncode(entry.toJson()), 'event-log')}\n",
       mode: FileMode.append,
       flush: false,
     );

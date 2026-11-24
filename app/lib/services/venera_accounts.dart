@@ -14,6 +14,20 @@ class VeneraAccount {
   };
 }
 
+// A user could already have supplied the CDN by hand before it became the
+// default. Choose the whole existing account namespace, including its sessions.
+String _profileUrl(Directory root, VeneraSource source) {
+  final raw = source.identityUrl;
+  if (veneraFetchUrl(raw) == raw) return raw;
+  bool hasAccounts(String url) {
+    final key = jsonEncode([source.key, url]);
+    return _slot(root, 'profile_names', key).existsSync() ||
+        Directory(p.join(root.path, 'profiles', _hash(key))).existsSync();
+  }
+
+  return veneraStorageAliases(raw).where(hasAccounts).firstOrNull ?? raw;
+}
+
 class _AccountRegistry {
   _AccountRegistry(this.file, this.entries, this.selected, this.retired);
 
@@ -21,7 +35,7 @@ class _AccountRegistry {
     final file = _slot(
       root,
       'profile_names',
-      jsonEncode([source.key, source.scriptUrl]),
+      jsonEncode([source.key, _profileUrl(root, source)]),
     );
     final raw = _read(file);
     if (raw == null || raw is List) {
@@ -104,6 +118,29 @@ int _accountGeneration(
 }
 
 extension VeneraAccounts on VeneraLibrary {
+  String? accountProxy(VeneraSource source) {
+    final network = _read(
+      File(p.join(_profileLocation(_dir, source).path, 'eh_network.json')),
+    );
+    return network is Map ? network['proxy'] as String? : null;
+  }
+
+  void setAccountProxy(VeneraSource source, String? value) {
+    _accountGeneration(_dir, source, allowDisabled: true);
+    final proxy = value?.trim();
+    if (proxy != null &&
+        proxy.isNotEmpty &&
+        EhClient.proxyDirective(proxy) == null) {
+      throw const FormatException('代理地址无效');
+    }
+    final file = File(p.join(_profile(_dir, source).path, 'eh_network.json'));
+    final previous = _read(file) as Map?;
+    _write(file, {
+      ...?previous,
+      'proxy': proxy?.isEmpty == false ? proxy : null,
+    });
+  }
+
   List<VeneraAccount> accounts(VeneraSource s) =>
       List.unmodifiable(_AccountRegistry.read(_dir, s).entries);
 

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:path/path.dart' as p;
@@ -5,11 +6,28 @@ import 'package:path/path.dart' as p;
 import '../config.dart';
 import 'credential_vault.dart';
 
+// Cache roots and legacy XDG data folders can be shared with other apps.
+// Identify our JSON structures before changing an ambiguously named file.
+void _upgradeMatching(File file, String label, bool Function(Object?) owns) {
+  if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+      FileSystemEntityType.file) return;
+  try {
+    final text = file.readAsStringSync();
+    if (text.startsWith(CredentialVault.prefix)) return;
+    if (!owns(jsonDecode(text))) return;
+    CredentialVault.atomicText(file, CredentialVault.encrypt(text, label));
+  } on FormatException {
+    return;
+  }
+}
+
 /// Upgrade idle as well as active profiles before starting any download worker.
 Future<void> migrateCredentials() {
   final config = Config.load();
   final configDir = Config.configDirPath;
   final data = Config.dataDirPath;
+  final sharedXdg = Config.dirOverride == null &&
+      data == Platform.environment['XDG_DATA_HOME'];
   final cache = config.cacheRootDir;
   final key = CredentialVault.isolateKey;
   return Isolate.run(() {
@@ -22,8 +40,29 @@ Future<void> migrateCredentials() {
 
     upgrade(File(p.join(configDir, 'config.json')), 'config');
     if (marker.existsSync()) return;
-    upgrade(File(p.join(data, 'jobs.json')), 'jobs');
-    upgrade(File(p.join(data, 'search_history.json')), 'search-history');
+    final jobs = File(p.join(data, 'jobs.json'));
+    final history = File(p.join(data, 'search_history.json'));
+    if (sharedXdg) {
+      _upgradeMatching(
+          jobs,
+          'jobs',
+          (v) =>
+              v is Map &&
+              v['tasks'] is List &&
+              (v['tasks'] as List).every((t) =>
+                  t is Map &&
+                  t['options'] is Map &&
+                  t.containsKey('page_done') &&
+                  t.containsKey('page_total')));
+      _upgradeMatching(
+          history,
+          'search-history',
+          (v) =>
+              v is List && v.length <= 10 && v.every((term) => term is String));
+    } else {
+      upgrade(jobs, 'jobs');
+      upgrade(history, 'search-history');
+    }
     final log = File(p.join(data, 'eh2pdf.log'));
     if (log.existsSync()) {
       final lines = log.readAsLinesSync();
@@ -63,10 +102,23 @@ Future<void> migrateCredentials() {
       if (!RegExp(r'^\d+$').hasMatch(gid)) return;
       for (final f in d.listSync(followLinks: false).whereType<File>()) {
         final name = p.basename(f.path);
-        if (name == 'manifest.json') upgrade(f, 'gallery-manifest/$gid');
+        if (name == 'manifest.json') {
+          _upgradeMatching(
+              f,
+              'gallery-manifest/$gid',
+              (v) =>
+                  v is Map &&
+                  v['gid'].toString() == gid &&
+                  v['token'] is String &&
+                  v['pages'] is List);
+        }
         if (RegExp(r'^\.(?:aah(?:[.\w-]*)|official-[\w-]+)\.json$')
             .hasMatch(name)) {
-          upgrade(f, 'archive-resume/$name');
+          _upgradeMatching(
+              f,
+              'archive-resume/$name',
+              (v) =>
+                  v is Map && v['gid'].toString() == gid && v['url'] is String);
         }
       }
     }

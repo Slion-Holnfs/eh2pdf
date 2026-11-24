@@ -33,19 +33,30 @@ class _Runtime {
   );
 
   Future<String> _script(String url, String version, {String? digest}) async {
-    final file = _slot(root, 'scripts', jsonEncode([url, version]));
+    final aliases = url == _sdkUrl
+        ? [_sdkRaw, _sdkUrl]
+        : veneraStorageAliases(url);
+    final slots = aliases.map(
+      (alias) => _slot(root, 'scripts', jsonEncode([alias, version])),
+    );
+    final file = slots.where((f) => f.existsSync()).firstOrNull ?? slots.first;
     if (file.existsSync()) {
-      final bytes = file.readAsBytesSync();
+      final bytes = utf8.encode(
+        CredentialVault.readText(file, _fileLabel(file)),
+      );
       if (digest == null || sha256.convert(bytes).toString() == digest) {
         return utf8.decode(bytes);
       }
     }
-    final bytes = await _fetch(host.http, _networkUri(url));
+    final bytes = await _fetch(host.http, _networkUri(veneraFetchUrl(url)));
     if (digest != null && sha256.convert(bytes).toString() != digest) {
       throw const FormatException('图源 SDK 完整性验证失败');
     }
     final result = utf8.decode(bytes);
-    _atomic(file, bytes);
+    CredentialVault.atomicText(
+      file,
+      CredentialVault.encrypt(result, _fileLabel(file)),
+    );
     return result;
   }
 
@@ -243,6 +254,7 @@ function capabilities(s) {
     link: typeof comic?.link?.linkToId === 'function',
     search: !!(s.search?.load || s.search?.loadNext),
     tagSuggestions: !!(s.search?.load || s.search?.loadNext) && s.search.enableTagsSuggestions === true,
+    archives: typeof comic?.archive?.getArchives === 'function' && typeof comic.archive.getDownloadUrl === 'function',
     favorites: !!(f?.loadComics || f?.loadNext),
     folders: !!(f?.multiFolder && f?.loadFolders),
     login: form || web, formLogin: form,
@@ -267,7 +279,9 @@ async function bookPage(key, page, byNumber, byCursor) {
     throw Error('图源未提供此列表');
   }
   const books = (result?.comics ?? []).filter(b => b?.id != null).map(b =>
-    [String(b.id),String(b.title ?? b.id)]);
+    [String(b.id),String(b.title ?? b.id),typeof b.cover==='string'?b.cover:null,
+     typeof b.subTitle==='string'?b.subTitle:null,Array.isArray(b.tags)?b.tags.filter(t=>typeof t==='string').slice(0,80):[],
+     typeof __source.comic?.onThumbnailLoad==='function' || Network.fetchBytes !== sdkFetchBytes]);
   return {books, hasMore};
 }
 
@@ -331,7 +345,7 @@ async function bookDetails(comic, input, linkHost) {
       chapters.push([String(key), String(value)]);
     }
   }
-  return [String(id), String(book.title ?? id), chapters];
+  return [String(id), String(book.title ?? id), chapters, typeof book.subTitle==='string'?book.subTitle:null];
 }
 
 async function runSource(operation, args) {
@@ -411,6 +425,9 @@ async function runSource(operation, args) {
         .map(([key,title])=>[String(key), String(title)]));
     case 'favorites': return signedInAction(source,() => favoritesPage(source.favorites,...args));
     case 'details': return bookDetails(source.comic, ...args);
+    case 'archives': return (await source.comic.archive.getArchives(args[0])).map(a =>
+      [String(a.id), String(a.title ?? a.id), String(a.description ?? '')]);
+    case 'archiveUrl': return await source.comic.archive.getDownloadUrl(...args);
     case 'pages': return (await source.comic.loadEp(...args)).images;
     default: throw Error('未知图源操作');
   }
@@ -427,8 +444,9 @@ async function transformImage(script, bytes) {
   }
 }
 
-async function readPage([input, comicId, chapterId]) {
-  let config = await __source.comic.onImageLoad?.(input, comicId, chapterId) ?? {};
+async function readPage([input, comicId, chapterId], thumbnail=false) {
+  let config = await (thumbnail ? __source.comic.onThumbnailLoad?.(input)
+    : __source.comic.onImageLoad?.(input, comicId, chapterId)) ?? {};
   for (let attempt = 0; ; attempt++) {
     try {
       const response = await Network.fetchBytes(

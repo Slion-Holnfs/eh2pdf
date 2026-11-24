@@ -14,13 +14,18 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
+import 'package:pool/pool.dart';
 import 'package:pointycastle/export.dart' as pc;
 import 'package:uuid/uuid.dart';
 
 import 'browser_login_snapshot.dart';
+import 'search_history.dart';
 
 part 'venera_accounts.dart';
+part 'venera_archive.dart';
+part 'venera_thumbnails.dart';
 part 'venera_recents.dart';
+part 'venera_gallery.dart';
 part 'venera_host.dart';
 part 'venera_runtime.dart';
 
@@ -35,6 +40,9 @@ class VeneraSource {
   });
   final String key, name, version, scriptUrl, profileId;
   final String? repository;
+  String get identityUrl => veneraStorageUrl(scriptUrl);
+  bool get isEhGallery =>
+      key == 'ehentai' && veneraFetchUrl(scriptUrl) == officialGalleryScript;
   VeneraSource withProfile(String id) => VeneraSource(
     key,
     name,
@@ -46,8 +54,18 @@ class VeneraSource {
 }
 
 class VeneraBook {
-  const VeneraBook(this.id, this.title);
+  const VeneraBook(
+    this.id,
+    this.title, {
+    this.cover,
+    this.subtitle,
+    this.tags = const [],
+    this.thumbnailHook = false,
+  });
   final String id, title;
+  final String? cover, subtitle;
+  final List<String> tags;
+  final bool thumbnailHook;
 }
 
 class VeneraDetails extends VeneraBook {
@@ -84,6 +102,7 @@ class VeneraCapabilities {
       link = flags['link'] == true,
       search = flags['search'] == true,
       tagSuggestions = flags['tagSuggestions'] == true,
+      archives = flags['archives'] == true,
       favorites = flags['favorites'] == true,
       folders = flags['folders'] == true,
       login = flags['login'] == true,
@@ -96,6 +115,7 @@ class VeneraCapabilities {
       link,
       search,
       tagSuggestions,
+      archives,
       favorites,
       folders,
       login,
@@ -140,10 +160,10 @@ class VeneraBrowserLogin {
   void cancel() => _closed = true;
 }
 
-const _defaultIndex =
-    'https://raw.githubusercontent.com/venera-app/venera-configs/main/index.json';
-const _sdkUrl =
+const _sdkRaw =
     'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
+const _sdkUrl =
+    'https://cdn.jsdelivr.net/gh/venera-app/venera-prime@056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
 const _sdkDigest =
     'bd9066a761b8aa0d7fa156c69917138072166c80667f7505d09fd26464bedc3a';
 
@@ -162,18 +182,22 @@ Uri repositoryIndex(String value) {
   final parts = u.pathSegments.where((e) => e.isNotEmpty).toList();
   if (u.host.toLowerCase() == 'github.com' && parts.length >= 2) {
     final repo = parts[1].replaceFirst(RegExp(r'\.git$'), '');
-    var path = ['HEAD', 'index.json'];
+    final official = parts[0] == 'venera-app' && repo == 'venera-configs';
+    var path = [official ? 'main' : 'HEAD', 'index.json'];
     if (parts.length >= 4 && {'blob', 'tree', 'raw'}.contains(parts[2])) {
       path = parts.sublist(3);
       if (parts[2] == 'tree') path.add('index.json');
     }
-    return Uri.https(
+    final raw = Uri.https(
       'raw.githubusercontent.com',
       [parts[0], repo, ...path].join('/'),
     );
+    return Uri.parse(veneraFetchUrl(raw.toString()));
   }
-  if (u.path.endsWith('.json') || u.hasQuery) return u;
-  return u.replace(path: p.url.join(u.path, 'index.json'));
+  final index = u.path.endsWith('.json') || u.hasQuery
+      ? u
+      : u.replace(path: p.url.join(u.path, 'index.json'));
+  return Uri.parse(veneraFetchUrl(index.toString()));
 }
 
 typedef _NetworkSettings = ({
@@ -182,10 +206,10 @@ typedef _NetworkSettings = ({
   int pageConcurrency,
 });
 
-_NetworkSettings _networkSettings() {
+_NetworkSettings _networkSettings([String? proxy]) {
   final s = Config.load().settings;
   return (
-    proxy: s.globalProxy,
+    proxy: proxy ?? s.globalProxy,
     userAgent: s.userAgent,
     pageConcurrency: s.directConcurrency.clamp(1, 16),
   );
@@ -217,10 +241,17 @@ void _atomic(File file, List<int> data) {
 
 File _slot(Directory dir, String group, String name) =>
     File(p.join(dir.path, group, _hash(name)));
+String _fileLabel(File file) {
+  final parts = p.split(file.path);
+  // Stable across restores of the same data directory and across worker isolates.
+  final i = parts.lastIndexOf('venera');
+  return i < 0 ? p.basename(file.path) : parts.sublist(i).join('/');
+}
+
 dynamic _read(File file) =>
-    file.existsSync() ? jsonDecode(file.readAsStringSync()) : null;
+    file.existsSync() ? CredentialVault.readJson(file, _fileLabel(file)) : null;
 void _write(File file, dynamic value) =>
-    _atomic(file, utf8.encode(jsonEncode(value)));
+    CredentialVault.writeJson(file, value, _fileLabel(file));
 
 // Web-only providers may use their own session cookie in lieu of a form.
 List<String> _webFields(Uri uri) => switch (uri.host) {
@@ -239,16 +270,28 @@ class VeneraLibrary {
   static const guestProfileId = '\u0000guest';
   Directory get _dir => Directory(p.join(Config.dataDirPath, 'venera'));
   Future<List<String>> repositories() async => _repositories();
-  List<String> _repositories() =>
-      (_read(File(p.join(_dir.path, 'repositories.json'))) as List?)
-          ?.cast<String>() ??
-      [_defaultIndex];
-  Future<void> setRepositories(List<String> values) async {
+  List<String> _repositories() {
+    final saved = _read(File(p.join(_dir.path, 'repositories.json'))) as List?;
+    return _uniqueRepositories(saved?.cast<String>() ?? [defaultVeneraIndex]);
+  }
+
+  List<String> _uniqueRepositories(List<String> values) {
     final seen = <String>{};
-    final unique = values
-        .where((v) => seen.add(repositoryIndex(v).toString()))
-        .toList();
-    _write(File(p.join(_dir.path, 'repositories.json')), unique);
+    return [
+      for (final value in values)
+        if (seen.add(repositoryIndex(value).toString())) veneraFetchUrl(value),
+    ];
+  }
+
+  Future<void> setRepositories(List<String> values) async => _write(
+    File(p.join(_dir.path, 'repositories.json')),
+    _uniqueRepositories(values),
+  );
+
+  File _catalogFile(Uri uri) {
+    final slots = veneraStorageAliases(uri.toString())
+        .map((url) => _slot(_dir, 'indexes', url));
+    return slots.where((f) => f.existsSync()).firstOrNull ?? slots.first;
   }
 
   List<VeneraSource> _parseCatalog(Uri url, String body) {
@@ -279,7 +322,7 @@ class VeneraLibrary {
           key,
           name,
           row['version']?.toString() ?? '',
-          script.toString(),
+          veneraFetchUrl(script.toString()),
           repository: url.toString(),
         ),
       );
@@ -289,35 +332,35 @@ class VeneraLibrary {
 
   List<VeneraSource> cachedCatalog(String repository) {
     final url = repositoryIndex(repository);
-    final file = _slot(_dir, 'indexes', url.toString());
+    final file = _catalogFile(url);
     if (!file.existsSync()) return [];
     try {
-      return _parseCatalog(url, file.readAsStringSync());
+      return _parseCatalog(
+        url,
+        CredentialVault.readText(file, _fileLabel(file)),
+      );
     } on FormatException {
       return [];
     }
   }
 
-  Future<void> rememberSource(VeneraSource? source) async {
+  Future<void> rememberSource(VeneraSource source) async {
     final items = [
       source,
       ...recentSources().where(
-        (s) => s?.key != source?.key || s?.scriptUrl != source?.scriptUrl,
+        (s) => s.key != source.key || s.identityUrl != source.identityUrl,
       ),
     ].take(3);
     _write(File(p.join(_dir.path, 'recent.json')), {
       'sources': [
         for (final item in items)
-          if (item == null)
-            null
-          else
-            {
-              'key': item.key,
-              'name': item.name,
-              'url': item.scriptUrl,
-              'version': item.version,
-              if (item.repository != null) 'repository': item.repository,
-            },
+          {
+            'key': item.key,
+            'name': item.name,
+            'url': item.scriptUrl,
+            'version': item.version,
+            if (item.repository != null) 'repository': item.repository,
+          },
       ],
     });
   }
@@ -341,7 +384,7 @@ class VeneraLibrary {
     final known = <String, VeneraSource>{};
     void add(List<VeneraSource> sources) {
       for (final s in sources) {
-        known[jsonEncode([s.key, s.scriptUrl])] = s;
+        known[jsonEncode([s.key, s.identityUrl])] = s;
       }
     }
 
@@ -364,16 +407,22 @@ class VeneraLibrary {
   }
 
   Future<List<VeneraSource>> _loadCatalog(Uri url) async {
-    final cache = _slot(_dir, 'indexes', url.toString());
+    final cache = _catalogFile(url);
     final http = _client(_networkSettings());
     try {
       final raw = await _fetch(http, url);
       final result = _parseCatalog(url, utf8.decode(raw));
-      _atomic(cache, raw);
+      CredentialVault.atomicText(
+        cache,
+        CredentialVault.encrypt(utf8.decode(raw), _fileLabel(cache)),
+      );
       return result;
     } catch (_) {
       if (cache.existsSync()) {
-        return _parseCatalog(url, cache.readAsStringSync());
+        return _parseCatalog(
+          url,
+          CredentialVault.readText(cache, _fileLabel(cache)),
+        );
       }
       rethrow;
     } finally {
@@ -396,7 +445,15 @@ class VeneraLibrary {
   Future<VeneraCapabilities> capabilities(VeneraSource s) async =>
       VeneraCapabilities.fromMap(await _call(s, 'capabilities'));
   List<VeneraBook> _books(List rows) => [
-    for (final r in rows) VeneraBook(r[0] as String, r[1] as String),
+    for (final r in rows)
+      VeneraBook(
+        r[0] as String,
+        r[1] as String,
+        cover: r.length > 2 ? r[2] as String? : null,
+        subtitle: r.length > 3 ? r[3] as String? : null,
+        tags: r.length > 4 ? (r[4] as List).cast<String>() : const [],
+        thumbnailHook: r.length > 5 && r[5] == true,
+      ),
   ];
   Future<VeneraPage> _page(
     VeneraSource s,
@@ -453,7 +510,14 @@ class VeneraLibrary {
   ) async {
     if (id.isEmpty) throw const FormatException('作品标识为空');
     final r = await _call(s, 'details', [id, linkHost]);
-    return VeneraDetails(r[0], r[1], _books(r[2]));
+    final japanese = s.isEhGallery && Config.load().settings.preferJapaneseTitle
+        ? r[3] as String?
+        : null;
+    return VeneraDetails(
+      r[0],
+      japanese != null && japanese.isNotEmpty ? japanese : r[1],
+      _books(r[2]),
+    );
   }
 
   Future<Map<String, dynamic>> settings(VeneraSource s) async =>
@@ -500,6 +564,7 @@ class VeneraLibrary {
         ? fields
         : _webFields(_networkUri(spec['url'] as String));
   }
+
   Future<void> loginWebSession(VeneraSource s, Map<String, String> values) =>
       _signIn(s, 'webLogin', [values]);
 
@@ -571,6 +636,7 @@ class VeneraLibrary {
         return false;
       }
       checkAccount();
+      if (s.isEhGallery) _completeGalleryCookies(next);
       _publishSession(profile, next);
     } catch (_) {
       await _discardSession(profile, next);
@@ -610,7 +676,7 @@ class VeneraLibrary {
       _dir.path,
       s,
       'download',
-      [request.comicId, request.chapterId, destination.path],
+      [request.comicId, request.chapterId, destination.path, request.archiveId],
       cancel: cancel,
       taskSettings: {
         if (request.qualityKey != null)
@@ -629,7 +695,7 @@ Directory _profileLocation(Directory root, VeneraSource s) => Directory(
     _hash(
       jsonEncode([
         s.key,
-        s.scriptUrl,
+        _profileUrl(root, s),
         if (s.profileId != 'default') s.profileId,
       ]),
     ),
@@ -747,11 +813,12 @@ Future<dynamic> _runSource(
         op,
         args,
         port.sendPort,
-        _networkSettings(),
+        _networkSettings(VeneraLibrary.instance.accountProxy(s)),
         sessionDir.path,
         session == null,
         taskSettings,
         generation,
+        CredentialVault.isolateKey,
       ],
       onError: port.sendPort,
       onExit: port.sendPort,
@@ -774,6 +841,7 @@ Future<dynamic> _runSource(
 }
 
 Future<void> _sourceWorker(List request) async {
+  CredentialVault.attach(request[10]);
   final port = request[4] as SendPort;
   final network = request[5] as _NetworkSettings;
   final runtime = _Runtime(
@@ -800,12 +868,26 @@ Future<void> _sourceWorker(List request) async {
     if (runtime.host.stopped) throw StateError('已取消');
     if (request[2] == 'download') {
       final a = request[3] as List;
+      if (a[3] is String) {
+        return runtime.downloadArchive(
+          a[0],
+          a[3],
+          Directory(a[2]),
+          (i, n) => port.send(['progress', i, n]),
+        );
+      }
       return runtime.download(
         a[0],
         a[1],
         Directory(a[2]),
         network.pageConcurrency,
         (i, n) => port.send(['progress', i, n]),
+      );
+    }
+    if (request[2] == 'thumbnail') {
+      final input = (request[3] as List).single;
+      return runtime.vm.evaluate(
+        'readPage(${jsonEncode([input, null, null])}, true)',
       );
     }
     return runtime.call(request[2], request[3]);

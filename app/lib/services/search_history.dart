@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -16,7 +15,7 @@ class SearchHistoryStore {
   Future<List<String>> load() async {
     try {
       if (!await _file.exists()) return const [];
-      final decoded = jsonDecode(await _file.readAsString());
+      final decoded = CredentialVault.readJson(_file, 'search-history');
       if (decoded is! List) return const [];
       return decoded
           .whereType<String>()
@@ -50,9 +49,6 @@ class SearchHistoryStore {
 
   Future<void> _save(List<String> values) async {
     await _file.parent.create(recursive: true);
-    final temp = File('${_file.path}.tmp');
-    await temp.writeAsString(jsonEncode(values), flush: true);
-    if (await _file.exists()) await _file.delete();
-    await temp.rename(_file.path);
+    CredentialVault.writeJson(_file, values, 'search-history');
   }
 }

@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/services.dart';
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -17,6 +19,59 @@ class LoginBrowser {
   WebViewController? _android;
   Webview? _desktop;
   Directory? _profile;
+  RandomAccessFile? _sessionLock;
+  static File get _cleanMarker =>
+      File(p.join(Config.dataDirPath, 'login-browser-clean-v1'));
+
+  static Future<RandomAccessFile> _lock() async {
+    final file = File(p.join(Config.dataDirPath, 'login-browser.lock'));
+    await file.parent.create(recursive: true);
+    final lock = await file.open(mode: FileMode.append);
+    try {
+      await lock.lock(FileLock.exclusive);
+      return lock;
+    } catch (_) {
+      await lock.close();
+      rethrow;
+    }
+  }
+
+  // A process killed inside a login flow cannot run the ordinary close hook.
+  // Clean app-owned browser state before opening a new account session.
+  static Future<void> cleanupInterrupted() async {
+    final marker = _cleanMarker;
+    if (_owner != null || (!Platform.isWindows && marker.existsSync())) return;
+    RandomAccessFile? lock;
+    try {
+      lock = await _lock();
+      if (!Platform.isWindows && marker.existsSync()) return;
+      if (Platform.isAndroid || Platform.isLinux) {
+        await _channel.invokeMethod<void>('reset');
+      } else if (Platform.isWindows) {
+        final root = Directory(
+          p.join((await getTemporaryDirectory()).path, 'eh2pdf-managed-logins'),
+        );
+        if (await root.exists()) {
+          await for (final item in root.list(followLinks: false)) {
+            if (item is Directory &&
+                p.basename(item.path).startsWith('session-')) {
+              if (!await _deleteProfile(item)) return;
+            }
+          }
+        }
+      }
+      await marker.create();
+    } on FileSystemException {
+      /* May belong to another running window. */
+    } on PlatformException {
+      /* The login entry point retries the reset. */
+    } on MissingPluginException {
+      /* Host has no embedded browser. */
+    } finally {
+      await lock?.close();
+    }
+  }
+
   Set<String> _origins = const {};
   void Function()? _desktopListener;
   Future<void>? _opening, _closing;
@@ -57,6 +112,9 @@ class LoginBrowser {
     if (_owner != null) throw StateError('已有登录窗口正在使用');
     _owner = this;
     try {
+      _sessionLock = await _lock();
+      final marker = _cleanMarker;
+      if (marker.existsSync()) marker.deleteSync();
       if (Platform.isAndroid || Platform.isLinux) {
         await _channel.invokeMethod<void>('reset');
       }
@@ -86,7 +144,10 @@ class LoginBrowser {
         }
         if (Platform.isWindows) {
           final temp = await getTemporaryDirectory();
-          _profile = await temp.createTemp('eh2pdf-login-');
+          final root = await Directory(
+            p.join(temp.path, 'eh2pdf-managed-logins'),
+          ).create(recursive: true);
+          _profile = await root.createTemp('session-');
         }
         if (_closed) return;
         final window = _desktop = await WebviewWindow.create(
@@ -257,6 +318,10 @@ class LoginBrowser {
 
   Future<void> _release() async {
     if (!identical(_owner, this)) return;
+    if (_sessionLock == null) {
+      _owner = null;
+      return;
+    }
     final desktop = _desktop, mobile = _android;
     _desktop = null;
     _android = null;
@@ -276,23 +341,28 @@ class LoginBrowser {
         if (Platform.isAndroid || Platform.isLinux) {
           await _channel.invokeMethod<void>('reset');
         }
-      } finally {
-        if (identical(_owner, this)) _owner = null;
         final profile = _profile;
-        if (profile != null) unawaited(_deleteProfile(profile));
+        if (profile == null || await _deleteProfile(profile)) {
+          await _cleanMarker.create();
+        }
+      } finally {
+        await _sessionLock?.close();
+        _sessionLock = null;
+        if (identical(_owner, this)) _owner = null;
       }
     }
   }
 
-  static Future<void> _deleteProfile(Directory profile) async {
+  static Future<bool> _deleteProfile(Directory profile) async {
     // WebView2 releases file handles asynchronously after the window closes.
     for (var i = 0; i < 6; i++) {
       try {
         if (await profile.exists()) await profile.delete(recursive: true);
-        return;
+        return true;
       } on FileSystemException {
         await Future<void>.delayed(Duration(milliseconds: 200 << i));
       }
     }
+    return false;
   }
 }

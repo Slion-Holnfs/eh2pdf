@@ -286,7 +286,11 @@ class _Host {
     };
   }
 
-  Future<Map> network(Map m) async {
+  Future<Map> network(
+    Map m, {
+    Future<void> Function(HttpClientResponse)? streamTo,
+    int maxBytes = 64 << 20,
+  }) async {
     var uri = _networkUri(m['url']),
         method = (m['http_method'] as String).toUpperCase();
     var data = m['data'];
@@ -359,7 +363,11 @@ class _Host {
         uri = next;
         continue;
       }
-      final bytes = await _readBody(res, 64 << 20);
+      if (streamTo != null) {
+        await streamTo(res);
+        return {'status': res.statusCode};
+      }
+      final bytes = await _readBody(res, maxBytes);
       checkSession();
       final responseHeaders = <String, String>{};
       res.headers.forEach(

@@ -1,6 +1,7 @@
 /// 配置加载/保存:CLI 与 Web 同源(~/.config/eh2pdf/config.json)。
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -58,10 +59,36 @@ class Config {
   static String get dataDirPath {
     final base = dirOverride;
     if (base != null) return p.join(base, 'data');
+    return _desktopDataDir;
+  }
+
+  static final String _desktopDataDir = _resolveDesktopData();
+
+  static String _resolveDesktopData() {
     final xdg = Platform.environment['XDG_DATA_HOME'];
-    return p.join((xdg != null && xdg.isNotEmpty)
-        ? xdg
-        : p.join(_home, '.local', 'share', 'eh2pdf'));
+    if (xdg == null || xdg.isEmpty)
+      return p.join(_home, '.local', 'share', 'eh2pdf');
+    final directory = p.join(xdg, 'eh2pdf');
+    if (Directory(directory).existsSync()) return directory;
+    // Older builds used XDG_DATA_HOME itself. Preserve those absolute page and
+    // cache paths only if we can identify an existing EH To PDF workspace.
+    if (File(p.join(xdg, 'eh2pdf.log')).existsSync() ||
+        File(p.join(xdg, '.credentials-v1')).existsSync()) return xdg;
+    final previous = File(p.join(xdg, 'download_options.json'));
+    if (previous.existsSync()) {
+      try {
+        final value = jsonDecode(previous.readAsStringSync());
+        if (value is Map &&
+            value.containsKey('dltype') &&
+            value.containsKey('archiveSource') &&
+            value.containsKey('imageSize')) return xdg;
+      } on FormatException {
+        // Another application's file can have the same generic name.
+      } on FileSystemException {
+        // A shared XDG directory can contain unreadable files.
+      }
+    }
+    return directory;
   }
 
   /// 默认缓存根目录:Android 在外部应用目录下(可经系统选择器改),

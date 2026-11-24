@@ -25,6 +25,16 @@ class CacheService {
       if (p.basename(entity.path) == 'venera') {
         await for (final entry in entity.list(followLinks: false)) {
           if (entry is! Directory) continue;
+          if (RegExp(r'^\d+-\d+$').hasMatch(p.basename(entry.path))) {
+            await for (final gallery in entry.list(followLinks: false)) {
+              if (gallery is! Directory) continue;
+              final freed = await clearGalleryCache(gallery);
+              if (freed != null) {
+                bytes += freed;
+                directories++;
+              }
+            }
+          }
           final freed = await clearSourcePages(entry);
           if (freed != null) {
             bytes += freed;

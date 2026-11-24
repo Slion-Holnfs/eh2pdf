@@ -11,6 +11,7 @@ import '../services/venera_library.dart';
 Future<void> _worker(List<Object?> args) => coordinatorWorkerEntry(
   args,
   sourceDownload: VeneraLibrary.instance.download,
+  galleryAccount: VeneraLibrary.instance.resolveGalleryProfile,
 );
 
 class CoordinatorHost {
@@ -38,6 +39,7 @@ class CoordinatorHost {
       rp.sendPort,
       {
         'dir_override': Config.dirOverride,
+        'vault_key': CredentialVault.isolateKey,
         'pdf_concurrency': PdfConcurrency.current,
         // 静态量不跨 isolate:Android 外部默认目录须显式传给 worker
         'android_external_dir': Config.androidExternalDir,

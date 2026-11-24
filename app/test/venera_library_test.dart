@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:archive/archive.dart' as ar;
 import 'package:dio/dio.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
 import 'package:eh2pdf_app/services/browser_login_snapshot.dart';
@@ -12,6 +13,7 @@ import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 
 void main() {
+  final suiteDirectory = Config.dirOverride;
   const library = VeneraLibrary.instance;
   late Directory temp;
   late HttpServer server;
@@ -114,6 +116,12 @@ class Fixture extends ComicSource {
           res.write('<title>Member</title>');
         case '/guest':
           res.write('<title>Guest</title>');
+        case '/archive.zip':
+          served++;
+          final zip = ar.Archive()
+            ..addFile(ar.ArchiveFile.bytes('10.png', image))
+            ..addFile(ar.ArchiveFile.bytes('2.png', image));
+          res.add(ar.ZipEncoder().encode(zip));
         case '/page':
           if (req.headers.value('x-test') != 'source') {
             res.statusCode = 403;
@@ -136,7 +144,7 @@ class Fixture extends ComicSource {
   });
   tearDown(() async {
     await server.close(force: true);
-    Config.dirOverride = null;
+    Config.dirOverride = suiteDirectory;
     await temp.delete(recursive: true);
   });
   test(
@@ -432,46 +440,204 @@ class Fixture extends ComicSource {
     expect((await library.capabilities(web)).loggedIn, isTrue);
   }, skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false);
 
-  test('recent workspaces restore the most recent three including the built-in source offline', () async {
+  test('recent providers survive removal of the synthetic entry and stay limited to three', () async {
     await library.setRepositories(['$root/catalog']);
     final sources = await library.catalog('$root/catalog');
     final recent = File(p.join(Config.dataDirPath, 'venera', 'recent.json'));
     recent.writeAsStringSync(
       jsonEncode([sources.first.key, sources.first.scriptUrl]),
     );
-    expect(library.recentSources().single?.name, sources.first.name);
-    await library.rememberSource(null);
+    expect(library.recentSources().single.name, sources.first.name);
+    recent.writeAsStringSync(
+      jsonEncode({
+        'sources': [null],
+      }),
+    );
+    expect(library.recentSources(), isEmpty);
     await library.rememberSource(sources.last);
     await library.rememberSource(sources.first.withProfile('alternate'));
-    expect(library.recentSources().map((s) => s?.key), ['test', 'other', null]);
-    await library.rememberSource(null);
-    expect(library.recentSources().map((s) => s?.key), [null, 'test', 'other']);
-    final extra = VeneraSource(
-      'test',
-      'Same key, distinct URL',
-      '1',
-      '$root/another.js',
-    );
-    await library.rememberSource(extra);
-    expect(library.recentSources().map((s) => s?.scriptUrl), [
-      extra.scriptUrl,
-      null,
-      sources.first.scriptUrl,
-    ]);
+    expect(library.recentSources().map((s) => s.key), ['test', 'other']);
+    for (final url in ['one', 'two']) {
+      await library.rememberSource(
+        VeneraSource('test', url, '1', '$root/$url.js'),
+      );
+    }
     await server.close(force: true);
-    expect(
-      const VeneraLibrary().recentSources().first?.scriptUrl,
-      extra.scriptUrl,
-    );
-    await library.setRepositories([]);
-    expect(library.recentSources().map((s) => s?.scriptUrl), [
-      extra.scriptUrl,
-      null,
+    expect(library.recentSources().map((s) => s.name), [
+      'two',
+      'one',
+      sources.first.name,
     ]);
+    await library.setRepositories([]);
+    expect(library.recentSources().map((s) => s.name), ['two', 'one']);
     recent.writeAsStringSync('truncated');
-    await library.rememberSource(null);
-    expect(library.recentSources(), [null]);
+    expect(library.recentSources(), isEmpty);
   });
+
+  test('uses jsDelivr and reopens existing default catalog, recents and accounts offline', () async {
+    const oldIndex =
+        'https://raw.githubusercontent.com/venera-app/venera-configs/main/index.json';
+    final rootDir = Directory(p.join(Config.dataDirPath, 'venera'))
+      ..createSync(recursive: true);
+    final indexes = Directory(p.join(rootDir.path, 'indexes'))..createSync();
+    File(p.join(indexes.path, sha256.convert(utf8.encode(oldIndex)).toString()))
+        .writeAsStringSync(
+          jsonEncode([
+            {
+              'key': 'ehentai',
+              'name': 'ehentai',
+              'fileName': 'ehentai.js',
+              'version': '1',
+            },
+          ]),
+        );
+    expect(await library.repositories(), [defaultVeneraIndex]);
+    await library.setRepositories([
+      oldIndex,
+      defaultVeneraIndex,
+      '$root/catalog',
+    ]);
+    expect(await library.repositories(), [defaultVeneraIndex, '$root/catalog']);
+    final official = library.cachedCatalog(defaultVeneraIndex).single;
+    expect(official.scriptUrl, officialGalleryScript);
+    expect(official.isEhGallery, isTrue);
+    for (final alias in [
+      'https://raw.githubusercontent.com/venera-app/venera-configs/HEAD/ehentai.js',
+      'https://cdn.jsdelivr.net/gh/venera-app/venera-configs@HEAD/ehentai.js',
+    ]) {
+      expect(veneraStorageUrl(alias), official.identityUrl);
+      expect(veneraFetchUrl(alias), officialGalleryScript);
+      expect(veneraStorageAliases(official.scriptUrl), contains(alias));
+    }
+    expect(
+      repositoryIndex('https://github.com/venera-app/venera-configs')
+          .toString(),
+      defaultVeneraIndex,
+    );
+    final previous = VeneraSource(
+      official.key,
+      official.name,
+      '0',
+      official.identityUrl,
+    );
+    final other = VeneraSource(official.key, 'other', '1', '$root/ehentai.js');
+    final account = library.createAccount(previous, '测试');
+    library.selectProfile(previous, account.id);
+    expect(library.activeSource(official).profileId, account.id);
+    expect(library.accounts(other), hasLength(1));
+    expect(other.isEhGallery, isFalse);
+    final recent = File(p.join(rootDir.path, 'recent.json'));
+    recent.writeAsStringSync(
+      jsonEncode({
+        'sources': [
+          null,
+          {
+            'key': 'ehentai',
+            'url': previous.scriptUrl,
+            'name': 'OLD',
+            'version': '0',
+            'repository': oldIndex,
+          },
+        ],
+      }),
+    );
+    expect(library.recentSources().single.scriptUrl, officialGalleryScript);
+    await library.setRepositories([]);
+    expect(await library.repositories(), isEmpty);
+    expect(library.recentSources(), isEmpty);
+  });
+
+  test('explicit migration pins legacy credentials only to the selected official provider', () async {
+    final official = VeneraSource('ehentai', 'EH', '1', officialGalleryScript);
+    final other = VeneraSource('ehentai', 'Mirror', '1', '$root/ehentai.js');
+    await Config(
+      accounts: [
+        const Account(
+          id: 'legacy',
+          name: 'Account',
+          ipbMemberId: '42',
+          ipbPassHash: 'abc',
+          igneous: 'ex',
+          throttleSeconds: 5,
+        ),
+      ],
+    ).save();
+    expect(() => library.legacyGalleryAccounts(other), throwsUnsupportedError);
+    expect(library.legacyGalleryAccounts(official).single.name, 'Account');
+    await library.importGalleryAccount(official, 'legacy');
+    final selected = library.activeSource(official);
+    final credentials = library.galleryAccount(selected, site: EhSite.exhentai);
+    expect(credentials.igneous, 'ex');
+    expect(credentials.ipbMemberId, '42');
+    expect(credentials.throttleSeconds, 5);
+    expect(library.isSignedIn(selected), isTrue);
+    expect(library.isSignedIn(other), isFalse);
+    expect(library.legacyGalleryAccounts(official), isEmpty);
+    await library.importGalleryAccount(official, 'legacy');
+    expect(library.accounts(official), hasLength(2));
+    expect(
+      library
+          .parseGalleryInputs(
+            selected,
+            '21/0123456789\nhttps://exhentai.org/s/0123456789/35-1/',
+          )
+          .urls,
+      hasLength(2),
+    );
+    library.setAccountEnabled(selected, selected.profileId, false);
+    expect(
+      () => library.resolveGalleryProfile(selected.profileId, EhSite.ehentai),
+      throwsStateError,
+    );
+    await library.removeAccount(official, selected.profileId);
+    await library.importGalleryAccount(official, 'legacy');
+    expect(library.activeSource(official).profileId, isNot(selected.profileId));
+    expect(
+      () => library.resolveGalleryProfile(selected.profileId, EhSite.ehentai),
+      throwsStateError,
+    );
+  });
+
+  test('executes source archive hooks, reuses the issued download and handles external dispatch', () async {
+    await seedSdk();
+    final s = seedSource('zipped', """comic={archive:{
+      getArchives:()=>[{id:'zip',title:'Book ZIP',description:'Complete'}, {id:'remote',title:'External'}],
+      getDownloadUrl:(cid,aid)=>aid==='remote'?'':'$root/archive.zip'}};""");
+    expect((await library.capabilities(s)).archives, isTrue);
+    expect((await library.archives(s, 'book')).first.description, 'Complete');
+    final dir = Directory(p.join(temp.path, 'venera', '10-1'));
+    SourceRequest request(String id) => SourceRequest(
+      key: s.key,
+      version: s.version,
+      scriptUrl: s.scriptUrl,
+      title: 'Book',
+      comicId: 'book',
+      archiveId: id,
+    );
+    final images = await library.download(
+      request('zip'),
+      dir,
+      CancelToken(),
+      (_, _) {},
+    );
+    expect(images.map(p.basename), [
+      'archive-000001.png',
+      'archive-000002.png',
+    ]);
+    expect(await File(images.first).readAsBytes(), image);
+    expect(
+      await library.download(request('zip'), dir, CancelToken(), (_, _) {}),
+      images,
+    );
+    expect(served, 1);
+    expect(await clearSourcePages(dir), isPositive);
+    expect(dir.existsSync(), isFalse);
+    expect(
+      await library.download(request('remote'), dir, CancelToken(), (_, _) {}),
+      isEmpty,
+    );
+    expect(served, 1);
+  }, skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false);
 
   test('migrates old account IDs, keeps metadata source-scoped and allows a clean guest', () async {
     final src = VeneraSource('shared', 'first', '1', '$root/one.js');

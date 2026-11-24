@@ -63,7 +63,13 @@ void main() {
         init(p.join(data, 'jobs.json'), {'tasks': [], 'extra': secret});
     final state = init(p.join(data, 'cache', '42', '.aah.json'),
         {'gid': 42, 'url': 'https://example.test/?key=$secret'});
+    final foreign = init(
+        p.join(data, 'cache', '43', 'manifest.json'), {'project': 'unrelated'});
+    final oldManifest = foreign.readAsBytesSync();
+    expect(Config.load().accounts.single.ipbPassHash, secret);
+    expect(cfg.readAsStringSync(), isNot(startsWith(CredentialVault.prefix)));
     await migrateCredentials();
+    expect(foreign.readAsBytesSync(), oldManifest);
     for (final f in [cfg, profile, log, jobs, state]) {
       expect(f.readAsStringSync(), startsWith(CredentialVault.prefix),
           reason: f.path);

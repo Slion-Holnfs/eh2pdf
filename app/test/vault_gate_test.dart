@@ -2,6 +2,7 @@ import 'package:eh2pdf_app/ui/about_page.dart';
 import 'package:eh2pdf_app/ui/vault_gate.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -51,6 +52,11 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: AboutPage()));
     await tester.pumpAndSettle();
     expect(find.text('版本 4.3.2+71'), findsOneWidget);
+    final logo = tester.widget<SvgPicture>(find.byType(SvgPicture));
+    expect(
+      (logo.bytesLoader as SvgAssetLoader).assetName,
+      'assets/icons/app.svg',
+    );
     expect(find.text('Venera 图源与默认目录'), findsOneWidget);
     expect(find.text('凭据设备加密'), findsOneWidget);
   });

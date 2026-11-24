@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -156,20 +157,11 @@ class _AboutHeroCard extends StatelessWidget {
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     final stacked = width < 360 || textScale >= 1.35;
 
-    final appIcon = DecoratedBox(
-      decoration: BoxDecoration(
-        color: colorScheme.primaryContainer,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: SizedBox(
-        width: 52,
-        height: 52,
-        child: Icon(
-          Icons.picture_as_pdf_rounded,
-          size: 28,
-          color: colorScheme.onPrimaryContainer,
-        ),
-      ),
+    final appIcon = SvgPicture.asset(
+      'assets/icons/app.svg',
+      width: 56,
+      height: 56,
+      excludeFromSemantics: true,
     );
 
     final titleBlock = Column(

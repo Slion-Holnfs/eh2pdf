@@ -3,7 +3,6 @@
 /// Cookie)、空白名称默认值、登录校验与 EX 权限探测。
 library;
 
-
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -104,12 +103,6 @@ class _AccountsPageState extends State<AccountsPage> {
     return line;
   }
 
-  void _snack(String msg) {
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-    }
-  }
-
   Future<void> _test(Account account) async {
     final checked = await showDialog<AccountCheckResult>(
       context: context,
@@ -145,123 +138,13 @@ class _AccountsPageState extends State<AccountsPage> {
 
   /// 添加/编辑账号:三字段 Cookie + 剪切板/浏览器导入 + 默认名称。
   Future<void> _edit([Account? existing]) async {
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final idCtrl = TextEditingController(text: existing?.ipbMemberId ?? '');
-    final hashCtrl = TextEditingController(text: existing?.ipbPassHash ?? '');
-    final igneousCtrl = TextEditingController(text: existing?.igneous ?? '');
-    final proxyCtrl = TextEditingController(text: existing?.proxy ?? '');
-    var enabled = existing?.enabled ?? true;
-    var showSecrets = false;
-
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(existing == null ? '添加账号' : '编辑账号'),
-        // 固定宽度:输入文本长短不影响对话框尺寸(镜像 JHenTai
-        // UIConfig 固定 SizedBox 的对话框风格)
-        content: SizedBox(
-          width: 400,
-          child: StatefulBuilder(
-            builder: (ctx, setSt) => SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 12,
-                children: [
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(labelText: '名称（可选）'),
-                  ),
-                  TextField(
-                    controller: idCtrl,
-                    obscureText: !showSecrets,
-                    decoration: const InputDecoration(
-                      labelText: 'ipb_member_id',
-                    ),
-                  ),
-                  TextField(
-                    controller: hashCtrl,
-                    obscureText: !showSecrets,
-                    decoration: const InputDecoration(
-                      labelText: 'ipb_pass_hash',
-                    ),
-                  ),
-                  TextField(
-                    controller: igneousCtrl,
-                    obscureText: !showSecrets,
-                    decoration: InputDecoration(
-                      labelText: 'igneous（ExHentai，可选）',
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          showSecrets ? Icons.visibility_off : Icons.visibility,
-                        ),
-                        tooltip: showSecrets ? '隐藏凭据' : '显示凭据',
-                        onPressed: () =>
-                            setSt(() => showSecrets = !showSecrets),
-                      ),
-                    ),
-                  ),
-                  TextField(
-                    controller: proxyCtrl,
-                    decoration: const InputDecoration(labelText: '代理（可选）'),
-                  ),
-                  SwitchListTile(
-                    title: const Text('启用'),
-                    value: enabled,
-                    onChanged: (v) => setSt(() => enabled = v),
-                  ),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.content_paste_outlined),
-                        label: const Text('从剪切板导入'),
-                        onPressed: () => _pasteClipboard(
-                          idCtrl,
-                          hashCtrl,
-                          igneousCtrl,
-                          setSt,
-                        ),
-                      ),
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.public_outlined),
-                        label: const Text('浏览器登录'),
-                        onPressed: () =>
-                            _browserLogin(idCtrl, hashCtrl, igneousCtrl, setSt),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('保存'),
-          ),
-        ],
+    final draft = await Navigator.of(context).push<_AccountFormResult>(
+      MaterialPageRoute<_AccountFormResult>(
+        builder: (_) => _AccountEditPage(existing: existing),
       ),
     );
-    if (saved != true) return;
-
-    final id = idCtrl.text.trim();
-    final hash = hashCtrl.text.trim();
-    if (id.isEmpty || hash.isEmpty) {
-      _snack('ipb_member_id 与 ipb_pass_hash 为必填(可用剪切板或浏览器导入)');
-      return;
-    }
-    var ign = igneousCtrl.text.trim();
-    if (ign.isEmpty || const {'null', 'mystery', 'deleted'}.contains(ign)) {
-      ign = '';
-    }
-    var name = nameCtrl.text.trim();
+    if (draft == null || !mounted) return;
+    var name = draft.name;
     if (name.isEmpty) {
       // 空白名称 → 默认名称「账号 N」,自动跳过已占用编号
       var n = _accounts.length + 1;
@@ -271,9 +154,9 @@ class _AccountsPageState extends State<AccountsPage> {
       name = '账号 $n';
     }
     final cookie = EhCookie(
-      ipbMemberId: id,
-      ipbPassHash: hash,
-      igneous: ign.isEmpty ? null : ign,
+      ipbMemberId: draft.ipbMemberId,
+      ipbPassHash: draft.ipbPassHash,
+      igneous: draft.igneous,
     );
     final account = Account(
       id: existing?.id ?? '${DateTime.now().millisecondsSinceEpoch}',
@@ -282,11 +165,11 @@ class _AccountsPageState extends State<AccountsPage> {
       ipbPassHash: cookie.ipbPassHash,
       igneous: cookie.igneous,
       rawCookie: cookie.toHeader(),
-      proxy: proxyCtrl.text.trim().isEmpty ? null : proxyCtrl.text.trim(),
+      proxy: draft.proxy,
       // 单账号限速不再暴露为添加/编辑选项；保留旧账号已有值，新账号使用
       // 安全默认值。全局节奏统一在设置页控制。
       throttleSeconds: existing?.throttleSeconds ?? 3.0,
-      enabled: enabled,
+      enabled: draft.enabled,
       exhentaiOk: existing?.exhentaiOk,
     );
     await _save([
@@ -296,47 +179,8 @@ class _AccountsPageState extends State<AccountsPage> {
     ]);
   }
 
-  Future<void> _pasteClipboard(
-    TextEditingController idCtrl,
-    TextEditingController hashCtrl,
-    TextEditingController igneousCtrl,
-    StateSetter setSt,
-  ) async {
-    final text = (await Clipboard.getData('text/plain'))?.text ?? '';
-    final c = EhCookie.parse(text);
-    if (c == null) {
-      _snack('剪切板中没有找到 EH 登录 Cookie');
-      return;
-    }
-    idCtrl.text = c.ipbMemberId;
-    if (c.ipbPassHash != null) hashCtrl.text = c.ipbPassHash!;
-    if (c.igneous != null) igneousCtrl.text = c.igneous!;
-    setSt(() {});
-    _snack('已从剪切板导入 Cookie');
-  }
-
-  /// 浏览器登录：Android / Linux / Windows 统一进入应用内浏览器登录页，
-  /// 需要时可在登录页内显式切换到外部浏览器或导入。
-  Future<void> _browserLogin(
-    TextEditingController idCtrl,
-    TextEditingController hashCtrl,
-    TextEditingController igneousCtrl,
-    StateSetter setSt,
-  ) async {
-    final cookie = await Navigator.of(context).push<EhCookie>(
-      MaterialPageRoute<EhCookie>(builder: (_) => const LoginSheet()),
-    );
-    if (cookie == null || !mounted) return;
-    idCtrl.text = cookie.ipbMemberId;
-    if (cookie.ipbPassHash != null) hashCtrl.text = cookie.ipbPassHash!;
-    if (cookie.igneous != null) igneousCtrl.text = cookie.igneous!;
-    setSt(() {});
-    _snack('已从浏览器导入登录 Cookie');
-  }
-
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
     final isWide = MediaQuery.sizeOf(context).width >= 600;
     final horizontalPadding = isWide ? 24.0 : 16.0;
 
@@ -443,18 +287,7 @@ class _AccountsPageState extends State<AccountsPage> {
               children: [
                 WorkspaceSection(
                   title: 'E-Hentai',
-                  children: [
-                    for (var i = 0; i < _accounts.length; i++) ...[
-                      if (i > 0)
-                        Divider(
-                          height: 1,
-                          indent: 12,
-                          endIndent: 12,
-                          color: cs.outlineVariant.withAlpha(140),
-                        ),
-                      buildCard(_accounts[i]),
-                    ],
-                  ],
+                  children: [for (final a in _accounts) buildCard(a)],
                 ),
               ],
             ),
@@ -773,6 +606,296 @@ class _AccountBadge extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _AccountFormResult {
+  const _AccountFormResult({
+    required this.name,
+    required this.ipbMemberId,
+    required this.ipbPassHash,
+    required this.igneous,
+    required this.proxy,
+    required this.enabled,
+  });
+
+  final String name;
+  final String ipbMemberId;
+  final String ipbPassHash;
+  final String? igneous;
+  final String? proxy;
+  final bool enabled;
+}
+
+/// 添加/编辑内置 E-Hentai 账号页：与图源凭据页共用 WorkspacePage 与 WorkspaceSection。
+class _AccountEditPage extends StatefulWidget {
+  const _AccountEditPage({this.existing});
+
+  final Account? existing;
+
+  @override
+  State<_AccountEditPage> createState() => _AccountEditPageState();
+}
+
+class _AccountEditPageState extends State<_AccountEditPage> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _idCtrl;
+  late final TextEditingController _hashCtrl;
+  late final TextEditingController _igneousCtrl;
+  late final TextEditingController _proxyCtrl;
+  late bool _enabled;
+  bool _showSecrets = false;
+  bool _disposed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existing;
+    _nameCtrl = TextEditingController(text: existing?.name ?? '');
+    _idCtrl = TextEditingController(text: existing?.ipbMemberId ?? '');
+    _hashCtrl = TextEditingController(text: existing?.ipbPassHash ?? '');
+    _igneousCtrl = TextEditingController(text: existing?.igneous ?? '');
+    _proxyCtrl = TextEditingController(text: existing?.proxy ?? '');
+    _enabled = existing?.enabled ?? true;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _nameCtrl.dispose();
+    _idCtrl.dispose();
+    _hashCtrl.dispose();
+    _igneousCtrl.dispose();
+    _proxyCtrl.dispose();
+    super.dispose();
+  }
+
+  bool _isRouteClosed() {
+    if (!mounted || _disposed) return true;
+    return ModalRoute.of(context)?.isActive == false;
+  }
+
+  void _snack(String msg) {
+    if (_isRouteClosed()) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _pasteClipboard() async {
+    final text = (await Clipboard.getData('text/plain'))?.text ?? '';
+    if (!mounted || _isRouteClosed()) return;
+    final c = EhCookie.parse(text);
+    if (c == null) {
+      _snack('剪切板中没有找到 EH 登录 Cookie');
+      return;
+    }
+    _idCtrl.text = c.ipbMemberId;
+    if (c.ipbPassHash != null) _hashCtrl.text = c.ipbPassHash!;
+    if (c.igneous != null) _igneousCtrl.text = c.igneous!;
+    setState(() {});
+    _snack('已从剪切板导入 Cookie');
+  }
+
+  /// 浏览器登录：Android / Linux / Windows 统一进入应用内浏览器登录页，
+  /// 需要时可在登录页内显式切换到外部浏览器或导入。
+  Future<void> _browserLogin() async {
+    final cookie = await Navigator.of(context).push<EhCookie>(
+      MaterialPageRoute<EhCookie>(builder: (_) => const LoginSheet()),
+    );
+    if (cookie == null || !mounted || _isRouteClosed()) return;
+    _idCtrl.text = cookie.ipbMemberId;
+    if (cookie.ipbPassHash != null) _hashCtrl.text = cookie.ipbPassHash!;
+    if (cookie.igneous != null) _igneousCtrl.text = cookie.igneous!;
+    setState(() {});
+    _snack('已从浏览器导入登录 Cookie');
+  }
+
+  void _submit() {
+    final id = _idCtrl.text.trim();
+    final hash = _hashCtrl.text.trim();
+    if (id.isEmpty || hash.isEmpty) {
+      _snack('ipb_member_id 与 ipb_pass_hash 为必填(可用剪切板或浏览器导入)');
+      return;
+    }
+    var ign = _igneousCtrl.text.trim();
+    if (ign.isEmpty || const {'null', 'mystery', 'deleted'}.contains(ign)) {
+      ign = '';
+    }
+    final proxy = _proxyCtrl.text.trim();
+    Navigator.of(context).pop(
+      _AccountFormResult(
+        name: _nameCtrl.text.trim(),
+        ipbMemberId: id,
+        ipbPassHash: hash,
+        igneous: ign.isEmpty ? null : ign,
+        proxy: proxy.isEmpty ? null : proxy,
+        enabled: _enabled,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isWide = MediaQuery.sizeOf(context).width >= 600;
+    final saveButton = FilledButton(
+      onPressed: _submit,
+      child: const Text('保存'),
+    );
+
+    return WorkspacePage(
+      title: widget.existing == null ? '添加账号' : '编辑账号',
+      maxWidth: 640,
+      bottomNavigationBar: DecoratedBox(
+        decoration: BoxDecoration(
+          color: cs.surface,
+          border: Border(top: BorderSide(color: cs.outlineVariant)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: SizedBox(
+                width: double.infinity,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isWide ? 24 : 16,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: isWide
+                        ? MainAxisAlignment.end
+                        : MainAxisAlignment.start,
+                    children: [
+                      OutlinedButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('取消'),
+                      ),
+                      const SizedBox(width: 12),
+                      if (isWide) saveButton else Expanded(child: saveButton),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      body: SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: WorkspacePage.pagePadding(context),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            WorkspaceSection(
+              title: '登录凭据',
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _nameCtrl,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        labelText: '名称（可选）',
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _idCtrl,
+                      obscureText: !_showSecrets,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        labelText: 'ipb_member_id',
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _hashCtrl,
+                      obscureText: !_showSecrets,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        labelText: 'ipb_pass_hash',
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _igneousCtrl,
+                      obscureText: !_showSecrets,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.next,
+                      decoration: InputDecoration(
+                        border: const OutlineInputBorder(),
+                        labelText: 'igneous（ExHentai，可选）',
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            _showSecrets
+                                ? Icons.visibility_off
+                                : Icons.visibility,
+                          ),
+                          tooltip: _showSecrets ? '隐藏凭据' : '显示凭据',
+                          onPressed: () =>
+                              setState(() => _showSecrets = !_showSecrets),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.content_paste_outlined),
+                      label: const Text('从剪切板导入'),
+                      onPressed: _pasteClipboard,
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.public_outlined),
+                      label: const Text('浏览器登录'),
+                      onPressed: _browserLogin,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            WorkspaceSection(
+              title: '代理与状态',
+              children: [
+                TextField(
+                  controller: _proxyCtrl,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _submit(),
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    labelText: '代理（可选）',
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('启用'),
+                  value: _enabled,
+                  onChanged: (v) => setState(() => _enabled = v),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

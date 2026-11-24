@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:eh2pdf_app/ui/accounts_page.dart';
 import 'package:eh2pdf_app/ui/app_theme.dart';
+import 'package:eh2pdf_app/ui/workspace_page.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,6 +41,42 @@ void main() {
         tester.getTopLeft(fields.at(1)).dy -
         tester.getBottomLeft(fields.at(0)).dy;
     expect(gap, greaterThanOrEqualTo(10));
+  });
+
+  testWidgets('添加账号使用独立编辑页，取消后可以再次进入', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: AccountsPage(initialAccounts: [])),
+    );
+    Future<void> open() async {
+      await tester.tap(find.widgetWithText(FilledButton, '添加账号'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      final field = find.widgetWithText(TextField, 'ipb_member_id');
+      expect(
+        find.ancestor(of: field, matching: find.byType(WorkspacePage)),
+        findsOneWidget,
+      );
+      expect(ModalRoute.of(tester.element(field)), isA<PageRoute>());
+    }
+
+    await open();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'ipb_member_id'),
+      '1234',
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await open();
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'ipb_member_id'))
+          .controller!
+          .text,
+      isEmpty,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('窄屏放大文字后，账号名、站点状态与余额仍分行留白', (tester) async {

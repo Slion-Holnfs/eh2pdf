@@ -2211,147 +2211,182 @@ class _LoginDialogState extends State<_LoginDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final isWide = MediaQuery.sizeOf(context).width >= 600;
     final accountLabel = widget.accountLabel?.trim();
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          '登录 · ${widget.source.name}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (accountLabel != null && accountLabel.isNotEmpty) ...[
-                    _LoginAccountBanner(label: accountLabel),
-                    const SizedBox(height: 16),
-                  ],
-                  if (_loading)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 40),
-                      child: Column(
-                        children: [
-                          const CircularProgressIndicator(strokeWidth: 2.5),
-                          const SizedBox(height: 12),
-                          Text(
-                            '正在读取登录项...',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (_fields.isEmpty) ...[
-                    if (_error != null)
-                      _LoginErrorBanner(
-                        message: _error!,
-                        onRetry: _isGuest ? null : _load,
-                      )
-                    else
-                      Text(
-                        '该图源未提供登录字段。',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: cs.onSurfaceVariant,
-                          height: 1.45,
+    final canSubmit = !_loading && _fields.isNotEmpty;
+    final submitButton = FilledButton(
+      onPressed: _submitting ? null : _submit,
+      child: _submitting
+          ? const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                SizedBox(width: 8),
+                Text('登录中...'),
+              ],
+            )
+          : const Text('登录'),
+    );
+
+    return WorkspacePage(
+      title: '登录 · ${widget.source.name}',
+      maxWidth: 640,
+      bottomNavigationBar: canSubmit
+          ? DecoratedBox(
+              decoration: BoxDecoration(
+                color: cs.surface,
+                border: Border(top: BorderSide(color: cs.outlineVariant)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Center(
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: isWide ? 24 : 16,
+                          vertical: 10,
                         ),
-                      ),
-                    const SizedBox(height: 16),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('返回'),
+                        child: Row(
+                          mainAxisAlignment: isWide
+                              ? MainAxisAlignment.end
+                              : MainAxisAlignment.start,
+                          children: [
+                            OutlinedButton(
+                              onPressed: _submitting
+                                  ? null
+                                  : () => Navigator.of(context).pop(),
+                              child: const Text('取消'),
+                            ),
+                            const SizedBox(width: 12),
+                            if (isWide)
+                              submitButton
+                            else
+                              Expanded(child: submitButton),
+                          ],
+                        ),
                       ),
                     ),
-                  ] else ...[
-                    for (var i = 0; i < _fields.length; i++) ...[
-                      if (i > 0) const SizedBox(height: 14),
-                      TextField(
-                        controller: _ctrls[i],
-                        enabled: !_submitting,
-                        obscureText: _obscure[i],
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        textInputAction: i == _fields.length - 1
-                            ? TextInputAction.done
-                            : TextInputAction.next,
-                        onSubmitted: i == _fields.length - 1
-                            ? (_) => _submit()
-                            : null,
-                        decoration: InputDecoration(
-                          border: const OutlineInputBorder(),
-                          labelText: _fields[i],
-                          suffixIcon:
-                              _isSecretField(_fields[i], allFields: _fields)
-                              ? IconButton(
-                                  onPressed: _submitting
-                                      ? null
-                                      : () => setState(
-                                          () => _obscure[i] = !_obscure[i],
-                                        ),
-                                  tooltip: _obscure[i] ? '显示' : '隐藏',
-                                  icon: Icon(
-                                    _obscure[i]
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                    size: 18,
-                                  ),
-                                )
-                              : null,
-                        ),
+                  ),
+                ),
+              ),
+            )
+          : null,
+      body: SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: WorkspacePage.pagePadding(context),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (accountLabel != null && accountLabel.isNotEmpty) ...[
+              _LoginAccountBanner(label: accountLabel),
+              const SizedBox(height: 16),
+            ],
+            if (_loading)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 40),
+                child: Column(
+                  children: [
+                    const CircularProgressIndicator(strokeWidth: 2.5),
+                    const SizedBox(height: 12),
+                    Text(
+                      '正在读取登录项...',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: cs.onSurfaceVariant,
                       ),
-                    ],
-                    if (_error != null) ...[
-                      const SizedBox(height: 14),
-                      _LoginErrorBanner(message: _error!),
-                    ],
-                    const SizedBox(height: 20),
-                    Row(
-                      children: [
-                        OutlinedButton(
-                          onPressed: _submitting
-                              ? null
-                              : () => Navigator.of(context).pop(),
-                          child: const Text('取消'),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: _submitting ? null : _submit,
-                            child: _submitting
-                                ? const Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      ),
-                                      SizedBox(width: 8),
-                                      Text('登录中...'),
-                                    ],
+                    ),
+                  ],
+                ),
+              )
+            else if (_fields.isEmpty) ...[
+              if (_error != null)
+                _LoginErrorBanner(
+                  message: _error!,
+                  onRetry: _isGuest ? null : _load,
+                )
+              else
+                WorkspaceSection(
+                  title: '登录凭据',
+                  children: [
+                    Text(
+                      '该图源未提供登录字段。',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: cs.onSurfaceVariant,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
+                ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('返回'),
+                ),
+              ),
+            ] else ...[
+              if (_error != null) ...[
+                _LoginErrorBanner(message: _error!),
+                const SizedBox(height: 16),
+              ],
+              WorkspaceSection(
+                title: '登录凭据',
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < _fields.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 14),
+                        TextField(
+                          controller: _ctrls[i],
+                          enabled: !_submitting,
+                          obscureText: _obscure[i],
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          textInputAction: i == _fields.length - 1
+                              ? TextInputAction.done
+                              : TextInputAction.next,
+                          onSubmitted: i == _fields.length - 1
+                              ? (_) => _submit()
+                              : null,
+                          decoration: InputDecoration(
+                            border: const OutlineInputBorder(),
+                            labelText: _fields[i],
+                            suffixIcon:
+                                _isSecretField(_fields[i], allFields: _fields)
+                                ? IconButton(
+                                    onPressed: _submitting
+                                        ? null
+                                        : () => setState(
+                                            () => _obscure[i] = !_obscure[i],
+                                          ),
+                                    tooltip: _obscure[i] ? '显示' : '隐藏',
+                                    icon: Icon(
+                                      _obscure[i]
+                                          ? Icons.visibility_outlined
+                                          : Icons.visibility_off_outlined,
+                                      size: 18,
+                                    ),
                                   )
-                                : const Text('登录'),
+                                : null,
                           ),
                         ),
                       ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ],
               ),
-            ),
-          ),
+            ],
+          ],
         ),
       ),
     );

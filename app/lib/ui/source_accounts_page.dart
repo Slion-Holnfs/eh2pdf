@@ -645,17 +645,9 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
                 children: _accounts.isEmpty
                     ? [_buildEmptyState(context)]
                     : [
-                        for (var i = 0; i < _accounts.length; i++) ...[
-                          if (i > 0)
-                            (i == currentIndex || i - 1 == currentIndex)
-                                ? const SizedBox(height: 6)
-                                : Divider(
-                                    height: 1,
-                                    indent: 12,
-                                    endIndent: 12,
-                                    color: cs.outlineVariant.withAlpha(140),
-                                  ),
+                        for (var i = 0; i < _accounts.length; i++)
                           _AccountCard(
+                            key: ValueKey(_accounts[i].id),
                             account: _accounts[i],
                             displayName: _displayName(_accounts[i]),
                             isCurrent: i == currentIndex,
@@ -675,7 +667,6 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
                             onRename: () => _openRenameDialog(_accounts[i]),
                             onRemove: () => _confirmRemove(_accounts[i]),
                           ),
-                        ],
                       ],
               ),
             ],
@@ -695,6 +686,7 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
 
 class _AccountCard extends StatelessWidget {
   const _AccountCard({
+    super.key,
     required this.account,
     required this.displayName,
     required this.isCurrent,

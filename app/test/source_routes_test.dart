@@ -208,14 +208,7 @@ class Source extends ComicSource {
     expect(find.byType(VeneraAccountsPage), findsOneWidget);
     expect(barText('账号管理'), findsOneWidget);
 
-    final bobCard = find
-        .ancestor(
-          of: find.text('账号B'),
-          matching: find.byWidgetPredicate(
-            (w) => w is Container && w.child is Column,
-          ),
-        )
-        .first;
+    final bobCard = find.byKey(ValueKey(accB));
     await go(find.descendant(of: bobCard, matching: find.text('设为当前')));
     expect(lib.activeSource(s).profileId, accB);
     await go(find.byType(BackButton));

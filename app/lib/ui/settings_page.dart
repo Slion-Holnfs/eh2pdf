@@ -360,10 +360,8 @@ class _SettingsPageState extends State<SettingsPage> {
         .clamp(1, packCap)
         .toInt();
     final canEditPack = packCap > 1;
-    final sectionDivider = Divider(
-      height: 20,
-      thickness: 1,
-      color: colorScheme.outlineVariant.withAlpha(178),
+    final sectionGap = SizedBox(
+      height: MediaQuery.sizeOf(context).width < 420 ? 14 : 16,
     );
 
     return WorkspacePage(
@@ -422,7 +420,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _buildResponsivePair(
                 breakpoint: 620,
                 spacing: 24,
-                stackedSeparator: sectionDivider,
+                stackedSeparator: sectionGap,
                 first: _buildSliderControl(
                   label: '同时下载任务：$_maxConcurrency',
                   min: 1,
@@ -455,7 +453,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 valueLabel: '$_directConcurrency',
                 onChanged: (v) =>
                     setState(() => _directConcurrency = v.round()),
-                note: '原生直下与普通图源图片下载共用此设置；有状态的图源钩子会顺序处理。',
+                note: '官方 ehentai 直下与其余 Venera 图源图片下载共用此设置；有状态的图源钩子会顺序处理。',
               ),
             ],
           ),

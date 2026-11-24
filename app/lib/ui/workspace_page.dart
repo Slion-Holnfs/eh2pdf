@@ -57,17 +57,22 @@ class WorkspaceSection extends StatelessWidget {
     super.key,
     required this.title,
     required this.children,
+    this.itemSpacing,
   });
 
   final String title;
   final List<Widget> children;
+  final double? itemSpacing;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final compact = MediaQuery.sizeOf(context).width < 420;
+    final spacing = itemSpacing ?? (compact ? 14.0 : 16.0);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -93,20 +98,20 @@ class WorkspaceSection extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
-              side: BorderSide(color: colorScheme.outlineVariant),
+              side: BorderSide(
+                color: colorScheme.outlineVariant.withAlpha(isDark ? 72 : 112),
+              ),
             ),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 14 : 16,
+                vertical: compact ? 14 : 16,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (var i = 0; i < children.length; i++) ...[
-                    if (i > 0)
-                      Divider(
-                        height: 20,
-                        thickness: 1,
-                        color: colorScheme.outlineVariant.withAlpha(178),
-                      ),
+                    if (i > 0) SizedBox(height: spacing),
                     children[i],
                   ],
                 ],

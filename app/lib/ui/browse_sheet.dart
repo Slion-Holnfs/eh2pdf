@@ -276,7 +276,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
     final prefix = vote == 'up' ? '▲' : (vote == 'down' ? '▼' : '');
     final theme = Theme.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
         color:
             _hexColor(st?.background) ??
@@ -287,6 +287,8 @@ class _BrowseSheetState extends State<BrowseSheet> {
         '$prefix$text',
         style: TextStyle(
           fontSize: 11,
+          height: 1.3,
+          leadingDistribution: TextLeadingDistribution.even,
           color: _hexColor(st?.color) ?? theme.textTheme.bodySmall?.color,
         ),
       ),
@@ -317,7 +319,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
     return InkWell(
       onTap: toggle,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -350,13 +352,20 @@ class _BrowseSheetState extends State<BrowseSheet> {
                     style: const TextStyle(fontWeight: FontWeight.w500),
                   ),
                   if (meta.isNotEmpty)
-                    Text(meta, style: Theme.of(context).textTheme.bodySmall),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        meta,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
                   if (e.tags.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(top: 2),
+                      padding: const EdgeInsets.only(top: 6),
                       child: Wrap(
-                        spacing: 4,
-                        runSpacing: 2,
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           for (final t in e.tags.take(6))
                             _tagChip(t, e.tagStyles[t]),
@@ -522,11 +531,16 @@ class _BrowseSheetState extends State<BrowseSheet> {
                           : s.nsZh;
                       return ListTile(
                         dense: true,
-                        visualDensity: const VisualDensity(vertical: -2),
+                        minVerticalPadding: 6,
                         leading: const Icon(Icons.sell_outlined, size: 18),
-                        title: Text(
-                          '$nsText · ${s.key}',
-                          style: const TextStyle(fontSize: 13),
+                        title: Padding(
+                          padding: EdgeInsets.only(
+                            bottom: s.zh == s.key ? 0 : 2,
+                          ),
+                          child: Text(
+                            '$nsText · ${s.key}',
+                            style: const TextStyle(fontSize: 13, height: 1.35),
+                          ),
                         ),
                         subtitle: s.zh == s.key
                             ? null

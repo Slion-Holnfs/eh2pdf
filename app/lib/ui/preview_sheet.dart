@@ -66,12 +66,13 @@ class PreviewSheet extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w600,
+                    height: 1.35,
                   ),
                 ),
                 if (preview['title_jpn'] is String &&
                     (preview['title_jpn'] as String).isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.only(top: 6),
                     child: Text(
                       preview['title_jpn'] as String,
                       style: Theme.of(context).textTheme.bodyMedium,
@@ -82,10 +83,10 @@ class PreviewSheet extends StatelessWidget {
                   preview['url'] as String? ?? task.url,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
-                  runSpacing: 4,
+                  runSpacing: 8,
                   children: [
                     _chip('分类', preview['category']),
                     _chip('上传者', preview['uploader']),
@@ -102,15 +103,19 @@ class PreviewSheet extends StatelessWidget {
                     _chip('发布', _fmtDate(preview['posted'] as int?)),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 16),
                 Text(
                   '标签（${tags.length}${tags.length > maxTags ? '，显示前 $maxTags' : ''}）',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                  ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 8),
                 Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     for (final t in tags.take(maxTags)) _tagChip(t),
                     if (tags.length > maxTags)

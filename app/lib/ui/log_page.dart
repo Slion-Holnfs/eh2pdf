@@ -99,7 +99,7 @@ class _LogPageState extends State<LogPage> {
                       child: ListView.separated(
                         padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
                         itemCount: entries.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 4),
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
                         itemBuilder: (_, index) {
                           final entry = entries[index];
                           final color = switch (entry.level) {
@@ -111,12 +111,21 @@ class _LogPageState extends State<LogPage> {
                             margin: EdgeInsets.zero,
                             child: ListTile(
                               dense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              minVerticalPadding: 8,
+                              minLeadingWidth: 10,
+                              horizontalTitleGap: 10,
                               leading: Icon(
                                 Icons.circle,
                                 size: 10,
                                 color: color,
                               ),
-                              title: SelectableText(entry.text),
+                              title: SelectableText(
+                                entry.text,
+                                style: Theme.of(context).textTheme.bodyMedium,
+                              ),
                             ),
                           );
                         },

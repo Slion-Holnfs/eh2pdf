@@ -241,7 +241,7 @@ class _KeysPageState extends State<KeysPage> {
                     return Card(
                       margin: const EdgeInsets.symmetric(vertical: 4),
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+                        padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
                         child: Row(
                           children: [
                             CircleAvatar(
@@ -276,7 +276,7 @@ class _KeysPageState extends State<KeysPage> {
                                         Container(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 6,
-                                            vertical: 1,
+                                            vertical: 2,
                                           ),
                                           decoration: BoxDecoration(
                                             color: theme
@@ -294,7 +294,7 @@ class _KeysPageState extends State<KeysPage> {
                                       ],
                                     ],
                                   ),
-                                  const SizedBox(height: 2),
+                                  const SizedBox(height: 6),
                                   Text(
                                     [
                                       masked,

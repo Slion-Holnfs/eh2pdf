@@ -80,32 +80,38 @@ class AppTheme {
 
     final rawText = base.textTheme;
     final textTheme = rawText.copyWith(
-      headlineSmall: withFallback(rawText.headlineSmall)
-          ?.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.4),
+      headlineSmall: withFallback(rawText.headlineSmall)?.copyWith(
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.4,
+        height: 1.35,
+      ),
       titleLarge: withFallback(rawText.titleLarge)?.copyWith(
         fontWeight: FontWeight.w600,
         fontSize: 19,
         letterSpacing: -0.2,
+        height: 1.4,
       ),
       titleMedium: withFallback(rawText.titleMedium)
-          ?.copyWith(fontWeight: FontWeight.w600, fontSize: 15),
+          ?.copyWith(fontWeight: FontWeight.w600, fontSize: 15, height: 1.5),
       titleSmall: withFallback(rawText.titleSmall)
-          ?.copyWith(fontWeight: FontWeight.w600, fontSize: 14),
-      bodyLarge: withFallback(rawText.bodyLarge),
-      bodyMedium: withFallback(rawText.bodyMedium)?.copyWith(fontSize: 13.5),
-      bodySmall: withFallback(rawText.bodySmall)?.copyWith(fontSize: 12),
+          ?.copyWith(fontWeight: FontWeight.w600, fontSize: 14, height: 1.5),
+      bodyLarge: withFallback(rawText.bodyLarge)?.copyWith(height: 1.55),
+      bodyMedium: withFallback(rawText.bodyMedium)
+          ?.copyWith(fontSize: 13.5, height: 1.55),
+      bodySmall: withFallback(rawText.bodySmall)
+          ?.copyWith(fontSize: 12, height: 1.5),
       labelLarge: withFallback(
         rawText.labelLarge,
         tabular: true,
-      )?.copyWith(fontWeight: FontWeight.w600, fontSize: 13),
+      )?.copyWith(fontWeight: FontWeight.w600, fontSize: 13, height: 1.5),
       labelMedium: withFallback(
         rawText.labelMedium,
         tabular: true,
-      )?.copyWith(fontSize: 12),
+      )?.copyWith(fontSize: 12, height: 1.5),
       labelSmall: withFallback(
         rawText.labelSmall,
         tabular: true,
-      )?.copyWith(fontSize: 11),
+      )?.copyWith(fontSize: 11, height: 1.5),
     );
 
     final outline = scheme.outlineVariant;

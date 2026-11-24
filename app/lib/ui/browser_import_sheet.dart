@@ -79,7 +79,7 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
               '登录 E-Hentai 后，从浏览器导入 Cookie。',
               style: Theme.of(context).textTheme.bodySmall,
@@ -106,7 +106,7 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
                 '找到 ${_sources!.length} 个 Cookie',
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 8),
               Flexible(
                 child: ListView.builder(
                   shrinkWrap: true,
@@ -115,13 +115,17 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
                     final s = _sources![i];
                     return ListTile(
                       dense: true,
+                      minVerticalPadding: 6,
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(
                         s.site == EhSite.exhentai
                             ? Icons.verified_outlined
                             : Icons.person_outline,
                       ),
-                      title: Text(s.display),
+                      title: Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Text(s.display),
+                      ),
                       subtitle: Text(
                         s.site == EhSite.exhentai
                             ? '可用于 ExHentai'

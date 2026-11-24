@@ -950,7 +950,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
               TextField(
                 key: const ValueKey('galleryUrlInput'),
                 controller: _urlController,
@@ -970,7 +970,7 @@ class _HomePageState extends State<HomePage> {
                 trailingText: modeRouteHint,
               ),
               if (options.mode == 'archive') ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 choiceSection(
                   '归档来源',
                   const {'auto': '自动', 'aah': 'AAH', 'official': '官方'},
@@ -980,7 +980,7 @@ class _HomePageState extends State<HomePage> {
               ],
               if (options.mode == 'direct' ||
                   (options.mode == 'archive' && source != 'aah')) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 18),
                 DropdownButtonFormField<String>(
                   key: ValueKey((
                     options.mode,
@@ -1023,10 +1023,10 @@ class _HomePageState extends State<HomePage> {
                   },
                 ),
               ],
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
               Wrap(
-                spacing: 6,
-                runSpacing: 6,
+                spacing: 8,
+                runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Container(
@@ -1075,7 +1075,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 16),
               ValueListenableBuilder<TextEditingValue>(
                 valueListenable: _urlController,
                 builder: (_, value, _) => FilledButton.icon(
@@ -1179,7 +1179,7 @@ class _TaskCard extends StatelessWidget {
             )
           : null,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 6, 10, 6),
+        padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1224,7 +1224,7 @@ class _TaskCard extends StatelessWidget {
             ),
             if (showProgress)
               Padding(
-                padding: const EdgeInsets.fromLTRB(10, 2, 2, 2),
+                padding: const EdgeInsets.fromLTRB(10, 6, 2, 0),
                 child: Row(
                   children: [
                     Expanded(
@@ -1254,11 +1254,11 @@ class _TaskCard extends StatelessWidget {
               ),
             if (task.error != null && task.error!.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(10, 4, 2, 2),
+                padding: const EdgeInsets.fromLTRB(10, 6, 2, 0),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
+                    horizontal: 10,
+                    vertical: 8,
                   ),
                   decoration: BoxDecoration(
                     color: colors.errorContainer.withValues(alpha: 0.45),
@@ -1274,7 +1274,7 @@ class _TaskCard extends StatelessWidget {
               ),
             if (statusLine != null && statusLine.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(10, 2, 2, 0),
+                padding: const EdgeInsets.fromLTRB(10, 6, 2, 0),
                 child: Text(
                   statusLine,
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -1285,7 +1285,7 @@ class _TaskCard extends StatelessWidget {
               ),
             if (task.state == TaskState.done && task.outputPath != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(10, 2, 2, 0),
+                padding: const EdgeInsets.fromLTRB(10, 6, 2, 0),
                 child: SelectableText(
                   'PDF: ${task.outputPath}${task.cbzPath != null ? '\nCBZ: ${task.cbzPath}' : ''}',
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -1293,6 +1293,7 @@ class _TaskCard extends StatelessWidget {
                   ),
                 ),
               ),
+            const SizedBox(height: 4),
             Align(
               alignment: Alignment.centerRight,
               child: _buildActions(context),

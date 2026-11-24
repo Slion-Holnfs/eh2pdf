@@ -548,10 +548,16 @@ class _AccountCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final a = account;
+    final siteFlags = [
+      if (a.exhentaiOk == true) 'EX ✓',
+      if (a.exhentaiOk == false) 'EX ✗',
+      if (a.igneous != null) '含 igneous',
+      if (a.proxy != null) '代理',
+    ];
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+        padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
         child: Row(
           children: [
             CircleAvatar(
@@ -585,7 +591,7 @@ class _AccountCard extends StatelessWidget {
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 6,
-                            vertical: 1,
+                            vertical: 2,
                           ),
                           decoration: BoxDecoration(
                             color: theme.colorScheme.surfaceContainerHighest,
@@ -596,17 +602,14 @@ class _AccountCard extends StatelessWidget {
                       ],
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    [
-                      if (a.exhentaiOk == true) 'EX ✓',
-                      if (a.exhentaiOk == false) 'EX ✗',
-                      if (a.igneous != null) '含 igneous',
-                      if (a.proxy != null) '代理',
-                    ].join(' · '),
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 6),
+                  if (siteFlags.isNotEmpty) ...[
+                    Text(
+                      siteFlags.join(' · '),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 4),
+                  ],
                   Text(
                     balance,
                     maxLines: 2,

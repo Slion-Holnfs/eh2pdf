@@ -385,7 +385,7 @@ class _ThemePreview extends StatelessWidget {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 6),
                         Text(
                           '画廊下载任务 · 42 / 100',
                           style: theme.textTheme.bodySmall?.copyWith(

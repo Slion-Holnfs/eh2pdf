@@ -66,8 +66,9 @@ void main() {
       await tap(find.text('选用').last);
       expect(tester.widget<TextField>(pwd).controller!.text, generated);
       await tap(find.byTooltip('删除收藏'));
-      if (find.text('删除').evaluate().isNotEmpty)
+      if (find.text('删除').evaluate().isNotEmpty) {
         await tap(find.text('删除').last);
+      }
       expect(store.favorites, isEmpty);
       await tap(find.text('取消'));
       expect(result, isNull);

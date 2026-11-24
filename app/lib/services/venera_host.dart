@@ -381,8 +381,9 @@ class _Host {
                 r'authorization|token|api[-_]?key|session|^cookie$',
                 caseSensitive: false,
               ).hasMatch(name) &&
-              values.any((v) => v.isNotEmpty))
+              values.any((v) => v.isNotEmpty)) {
             probeSentCredentials = true;
+          }
         });
         if (uri.queryParameters.keys.any(
           (name) => RegExp(

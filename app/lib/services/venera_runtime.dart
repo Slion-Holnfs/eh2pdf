@@ -227,19 +227,26 @@ function qualityField(settings) {
   return null;
 }
 
+function sourceSettings(settings, quality = qualityField(settings)) {
+  if (quality) delete settings[quality.key];
+  return settings;
+}
+
 function capabilities(s) {
   const comic = s.comic, account = s.account, f = s.favorites;
   const web = !!account?.loginWithWebview?.url && typeof account.loginWithWebview.checkStatus === 'function';
   const settings = settingsFor(s);
+  const quality = qualityField(settings);
   const form = !!(account?.login || account?.loginWithCookies?.validate);
   return {
     id: typeof comic?.loadInfo === 'function',
     link: typeof comic?.link?.linkToId === 'function',
     search: !!(s.search?.load || s.search?.loadNext),
+    tagSuggestions: !!(s.search?.load || s.search?.loadNext) && s.search.enableTagsSuggestions === true,
     favorites: !!(f?.loadComics || f?.loadNext),
     folders: !!(f?.multiFolder && f?.loadFolders),
     login: form || web, formLogin: form,
-    webLogin: web, loggedIn: s.isLogged, settings: Object.keys(settings).length !== 0, quality: qualityField(settings),
+    webLogin: web, loggedIn: s.isLogged, settings: Object.keys(sourceSettings(settings, quality)).length !== 0, quality,
   };
 }
 
@@ -334,7 +341,23 @@ async function runSource(operation, args) {
   if (operation === 'capabilities') return capabilities(source);
   if (operation === 'fields') return account?.login ? ['账号','密码'] : (account?.loginWithCookies?.fields ?? []);
   if (operation === 'webUrl') return web?.url;
+  if (operation === 'webFields') return {
+    url:web?.url, fields:account?.loginWithCookies?.validate ? account.loginWithCookies.fields : null,
+  };
   if (operation === 'settings') return settingsFor(source);
+  if (operation === 'sourceSettings') return sourceSettings(settingsFor(source));
+  if (operation === 'formatSearchTag') {
+    const [namespace, tag] = args;
+    const search = source.search;
+    if (search?.enableTagsSuggestions !== true) throw Error('图源未启用标签联想');
+    if (typeof search.onTagSuggestionSelected === 'function') {
+      const result = await search.onTagSuggestionSelected(namespace, tag);
+      if (typeof result !== 'string' || !result.trim()) throw Error('图源返回了无效的标签');
+      return result;
+    }
+    const text = tag.includes(' ') ? "'" + tag + "'" : tag;
+    return namespace ? namespace + ':' + text : text;
+  }
   if (operation === 'logout') {
     await account?.logout?.();
     return true;
@@ -354,15 +377,32 @@ async function runSource(operation, args) {
       }
       sendMessage({method:'signed_in'});
       return true;
+    case 'browserLogin': {
+      const page = args[0];
+      await sendMessage({method:'browser_page',loginUrl:web.url,page});
+      if (!await web.checkStatus(page.url, page.title)) return false;
+      await web.onLoginSuccess?.();
+      if (source.loadData('account') == null) source.saveData('account', 'ok');
+      sendMessage({method:'signed_in'});
+      return true;
+    }
     case 'webLogin': {
+      const form = account?.loginWithCookies;
+      if (form?.validate && form.fields?.length) {
+        if (!await form.validate(form.fields.map(name => args[0][name] ?? '')))
+          throw Error('图源未接受登录信息');
+        sendMessage({method:'signed_in'});
+        return true;
+      }
       // The host only installs the session explicitly entered for this origin.
       const target = await sendMessage({method:'import_web_session',url:web.url,values:args[0]});
       if (target.probe) {
         if (!await web.checkStatus(target.url,target.title)) throw Error('站点未确认登录状态');
       }
       await web.onLoginSuccess?.();
-      if (!target.probe) await source.favorites.loadComics(1,null);
       sendMessage({method:'signed_in'});
+      // Authenticated probes run inside the unpublished candidate session.
+      if (!target.probe) await source.favorites.loadComics(1,null);
       return true;
     }
     case 'search': return searchBooks(source.search, ...args);

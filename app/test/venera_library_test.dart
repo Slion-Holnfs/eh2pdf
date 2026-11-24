@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
+import 'package:eh2pdf_app/services/browser_login_snapshot.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -87,6 +88,9 @@ class Fixture extends ComicSource {
           res.cookies.add(
             Cookie('active', req.uri.pathSegments.last)..path = '/',
           );
+        case '/hold':
+          entered?.complete();
+          await release?.future;
         case '/current':
           res.write(
             req.cookies.where((c) => c.name == 'active').firstOrNull?.value ??
@@ -174,6 +178,135 @@ class Fixture extends ComicSource {
     final key = sha256.convert(utf8.encode(jsonEncode([sdkUrl, '2.8.1'])));
     await File(sdk!).copy(p.join(cache.path, key.toString()));
   }
+
+  VeneraSource seedSource(String key, String fields) {
+    final url = '$root/$key.js';
+    final hash = sha256.convert(utf8.encode(jsonEncode([url, '1'])));
+    File(p.join(Config.dataDirPath, 'venera', 'scripts', hash.toString()))
+        .writeAsStringSync(
+          'class Fixture extends ComicSource { key="$key"; $fields }',
+        );
+    return VeneraSource(key, key, '1', url);
+  }
+
+  test('separates home quality from editable settings and honors source tag syntax', () async {
+    await seedSdk();
+    const quality = "quality:{type:'select',default:2,options:[1,2,3]}";
+    const searchable = "load:(q)=>({comics:[{id:'1',title:q}]})";
+    final plain = seedSource(
+      'plain',
+      "settings={$quality};search={$searchable,enableTagsSuggestions:true};",
+    );
+    final caps = await library.capabilities(plain);
+    expect(caps.settings, isFalse);
+    expect(caps.quality!.options.map((o) => o.value), [1, 2, 3]);
+    expect(await library.sourceSettings(plain), isEmpty);
+    expect(caps.tagSuggestions, isTrue);
+    expect(
+      await library.formatSearchTag(plain, 'artist', 'two words'),
+      "artist:'two words'",
+    );
+    expect(await library.formatSearchTag(plain, '', 'solo'), 'solo');
+    final custom = seedSource(
+      'custom',
+      '''
+      settings={$quality,lang:{type:'input',default:'en'}};search={$searchable,
+      enableTagsSuggestions:true,onTagSuggestionSelected:(ns,t)=>ns+'='+t.replace(/ /g,'_')};''',
+    );
+    expect((await library.capabilities(custom)).settings, isTrue);
+    expect((await library.sourceSettings(custom)).keys, ['lang']);
+    await library.saveSettings(custom, {'quality': 3});
+    await library.saveSettings(custom, {'lang': 'zh'});
+    expect((await library.capabilities(custom)).quality!.value, 3);
+    final token = await library.formatSearchTag(custom, 'group', 'two words');
+    expect(
+      (await library.search(custom, 'lead $token', 1)).single.title,
+      'lead group=two_words',
+    );
+    final disabled = seedSource(
+      'disabled',
+      "search={$searchable,enableTagsSuggestions:false,onTagSuggestionSelected:()=> 'wrong'};",
+    );
+    expect((await library.capabilities(disabled)).tagSuggestions, isFalse);
+    await expectLater(
+      library.formatSearchTag(disabled, 'a', 'b'),
+      throwsStateError,
+    );
+    expect(
+      (await library.search(disabled, 'artist:typed', 1)).single.title,
+      'artist:typed',
+    );
+  }, skip: sdk == null);
+
+  test('browser login verifies origin, cookies and local storage before replacing its pinned session', () async {
+    await seedSdk();
+    final source = seedSource('browser', '''
+      account={loginWithWebview:{url:'$root/login',
+        checkStatus:async(url,title)=>url.endsWith('/member') && title==='Member' &&
+          (await Network.getCookies('$root/member')).some(c=>c.name==='sid' && c.value==='valid'),
+        onLoginSuccess:async()=>{
+          const token=this.loadData('_localStorage')?.access;
+          if(!token) throw Error('missing token');
+          if(token==='wait') await Network.get('$root/hold');
+          this.saveData('token',token);
+        }
+      }};
+      comic={loadInfo:id=>({title:this.loadData('token')||'guest'})};
+    ''');
+    BrowserLoginSnapshot page(
+      String address,
+      String token, {
+      String cookie = 'valid',
+      String title = 'Member',
+    }) => BrowserLoginSnapshot(
+      url: Uri.parse(address),
+      title: title,
+      cookies: [
+        {'name': 'sid', 'value': cookie, 'httpOnly': true, 'path': '/'},
+      ],
+      localStorage: {'access': token},
+    );
+    final account = source.withProfile(
+      library.createAccount(source, 'Second').id,
+    );
+    final login = await library.beginBrowserLogin(account);
+    expect(login.url, Uri.parse('$root/login'));
+    expect(
+      await login.accept(page('https://idp.invalid/member', 'idp')),
+      isFalse,
+    );
+    expect(
+      await login.accept(page('$root/member', 'test', title: 'Guest')),
+      isFalse,
+    );
+    expect(
+      await login.accept(page('$root/member', 'test', cookie: 'wrong')),
+      isFalse,
+    );
+    await expectLater(login.accept(page('$root/member', '')), throwsStateError);
+    expect(library.isSignedIn(account), isFalse);
+    expect(await login.accept(page('$root/member', 'second')), isTrue);
+    expect(await login.accept(page('$root/member', 'again')), isFalse);
+    expect((await library.detailsById(account, '1')).title, 'second');
+    expect((await library.detailsById(source, '1')).title, 'guest');
+
+    final cancelled = await library.beginBrowserLogin(account);
+    entered = Completer<void>();
+    release = Completer<void>();
+    final checking = cancelled.accept(page('$root/member', 'wait'));
+    await entered!.future.timeout(const Duration(seconds: 5));
+    cancelled.cancel();
+    release!.complete();
+    expect(await checking, isFalse);
+    expect((await library.detailsById(account, '1')).title, 'second');
+    final stale = await library.beginBrowserLogin(account);
+    await library.logout(account);
+    await expectLater(
+      stale.accept(page('$root/member', 'old')),
+      throwsStateError,
+    );
+    expect(library.isSignedIn(account), isFalse);
+  }, skip: sdk == null);
 
   test('isolates profile sessions and rejects invalid imports without replacing a valid account', () async {
     await seedSdk();

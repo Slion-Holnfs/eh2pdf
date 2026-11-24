@@ -17,6 +17,8 @@ import 'package:path/path.dart' as p;
 import 'package:pointycastle/export.dart' as pc;
 import 'package:uuid/uuid.dart';
 
+import 'browser_login_snapshot.dart';
+
 part 'venera_accounts.dart';
 part 'venera_recents.dart';
 part 'venera_host.dart';
@@ -81,6 +83,7 @@ class VeneraCapabilities {
       id = flags['id'] == true,
       link = flags['link'] == true,
       search = flags['search'] == true,
+      tagSuggestions = flags['tagSuggestions'] == true,
       favorites = flags['favorites'] == true,
       folders = flags['folders'] == true,
       login = flags['login'] == true,
@@ -92,6 +95,7 @@ class VeneraCapabilities {
   final bool id,
       link,
       search,
+      tagSuggestions,
       favorites,
       folders,
       login,
@@ -105,6 +109,35 @@ class VeneraPage {
   const VeneraPage(this.books, this.hasMore);
   final List<VeneraBook> books;
   final bool hasMore;
+}
+
+/// Pins the account and its previous session when the browser is opened.
+class VeneraBrowserLogin {
+  VeneraBrowserLogin._(this.url, this._accept);
+  final Uri url;
+  final Future<bool> Function(BrowserLoginSnapshot, bool Function()) _accept;
+  bool _closed = false, _checking = false;
+
+  Future<bool> accept(BrowserLoginSnapshot snapshot) async {
+    if (_closed ||
+        _checking ||
+        !snapshot.url.isScheme(url.scheme) ||
+        !snapshot.url.hasAuthority ||
+        snapshot.url.userInfo.isNotEmpty ||
+        snapshot.url.origin != url.origin) {
+      return false;
+    }
+    _checking = true;
+    try {
+      final accepted = await _accept(snapshot, () => !_closed);
+      if (accepted) _closed = true;
+      return accepted;
+    } finally {
+      _checking = false;
+    }
+  }
+
+  void cancel() => _closed = true;
 }
 
 const _defaultIndex =
@@ -192,6 +225,7 @@ void _write(File file, dynamic value) =>
 // Web-only providers may use their own session cookie in lieu of a form.
 List<String> _webFields(Uri uri) => switch (uri.host) {
   'nhentai.net' => ['access_token'],
+  'www.creative-comic.tw' => ['accessToken', 'refreshToken'],
   'forums.mangadex.org' => ['xf_user'],
   _ => ['Cookie 名称', 'Cookie 值'],
 };
@@ -380,6 +414,11 @@ class VeneraLibrary {
 
   Future<VeneraPage> searchPage(VeneraSource s, String query, int page) =>
       _page(s, 'search', [query], page);
+  Future<String> formatSearchTag(
+    VeneraSource s,
+    String namespace,
+    String tag,
+  ) async => await _call(s, 'formatSearchTag', [namespace, tag]) as String;
   Future<List<VeneraBook>> search(
     VeneraSource s,
     String query,
@@ -419,6 +458,8 @@ class VeneraLibrary {
 
   Future<Map<String, dynamic>> settings(VeneraSource s) async =>
       Map<String, dynamic>.from(await _call(s, 'settings'));
+  Future<Map<String, dynamic>> sourceSettings(VeneraSource s) async =>
+      Map<String, dynamic>.from(await _call(s, 'sourceSettings'));
   Future<void> saveSettings(VeneraSource s, Map<String, dynamic> values) async {
     final generation = _accountGeneration(_dir, s);
     final fields = await settings(s);
@@ -452,31 +493,91 @@ class VeneraLibrary {
       _signIn(s, 'login', values);
   Future<String> webLoginUrl(VeneraSource s) async =>
       _networkUri(await _call(s, 'webUrl') as String).toString();
-  Future<List<String>> webLoginFields(VeneraSource s) async =>
-      _webFields(Uri.parse(await webLoginUrl(s)));
+  Future<List<String>> webLoginFields(VeneraSource s) async {
+    final spec = await _call(s, 'webFields') as Map;
+    final fields = (spec['fields'] as List?)?.cast<String>();
+    return fields != null && fields.isNotEmpty
+        ? fields
+        : _webFields(_networkUri(spec['url'] as String));
+  }
   Future<void> loginWebSession(VeneraSource s, Map<String, String> values) =>
       _signIn(s, 'webLogin', [values]);
+
+  Future<VeneraBrowserLogin> beginBrowserLogin(VeneraSource s) async {
+    if (s.profileId == guestProfileId) throw StateError('请选择用于登录的账号');
+    final root = _dir;
+    final generation = _accountGeneration(root, s);
+    final previous = _activeSession(_profile(root, s));
+    final url = Uri.parse(await webLoginUrl(s));
+    return VeneraBrowserLogin._(
+      url,
+      (snapshot, stillOpen) => _verifyLogin(
+        root,
+        s,
+        generation,
+        previous,
+        'browserLogin',
+        [snapshot.toMap()],
+        stillOpen,
+      ),
+    );
+  }
 
   // Publish a new session only after the provider accepts it. In-flight workers
   // retain their original directory and cannot repopulate a signed-out profile.
   Future<void> _signIn(VeneraSource s, String operation, List args) async {
     if (s.profileId == guestProfileId) throw StateError('请选择用于登录的账号');
-    final generation = _accountGeneration(_dir, s);
-    final profile = _profile(_dir, s);
-    final previous = _activeSession(profile);
-    final next = _newSession(profile);
-    try {
-      await _runSource(_dir.path, s, operation, args, session: next);
-      if (_accountGeneration(_dir, s) != generation ||
+    final root = _dir;
+    await _verifyLogin(
+      root,
+      s,
+      _accountGeneration(root, s),
+      _activeSession(_profile(root, s)),
+      operation,
+      args,
+      () => true,
+    );
+  }
+
+  Future<bool> _verifyLogin(
+    Directory root,
+    VeneraSource s,
+    int generation,
+    Directory previous,
+    String operation,
+    List args,
+    bool Function() stillOpen,
+  ) async {
+    final profile = _profileLocation(root, s);
+    void checkAccount() {
+      if (_accountGeneration(root, s) != generation ||
           _activeSession(profile).path != previous.path) {
         throw StateError('账号状态已改变，请重新登录');
       }
+    }
+
+    checkAccount();
+    final next = _newSession(profile);
+    try {
+      final accepted = await _runSource(
+        root.path,
+        s,
+        operation,
+        args,
+        session: next,
+      );
+      if (!stillOpen() || accepted != true) {
+        await _discardSession(profile, next);
+        return false;
+      }
+      checkAccount();
       _publishSession(profile, next);
     } catch (_) {
       await _discardSession(profile, next);
       rethrow;
     }
     await _discardSession(profile, previous);
+    return true;
   }
 
   Future<void> logout(VeneraSource s) async {

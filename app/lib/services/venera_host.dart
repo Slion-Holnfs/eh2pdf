@@ -139,6 +139,32 @@ class _Host {
         return null;
       case 'import_web_session':
         return importWebSession(m);
+      case 'browser_page':
+        checkSession();
+        final page = m['page'] as Map;
+        final url = _networkUri(page['url']);
+        if (url.origin != _networkUri(m['loginUrl']).origin) {
+          throw const FormatException('登录页面来源已改变');
+        }
+        for (final raw in page['cookies'] as List) {
+          final c = Cookie(raw['name'], raw['value'])
+            ..domain = raw['domain']
+            ..path = raw['path'] ?? '/'
+            ..secure = raw['secure'] == true
+            ..httpOnly = raw['httpOnly'] == true;
+          if (raw['expires'] is int) {
+            c.expires = DateTime.fromMillisecondsSinceEpoch(
+              raw['expires'],
+              isUtc: true,
+            );
+          }
+          cookies.store(url, c);
+        }
+        _write(
+          slot('data', '_localStorage'),
+          Map<String, String>.from(page['localStorage']),
+        );
+        return null;
       case 'signed_in':
         checkSession();
         _write(slot('state', 'login'), true);
@@ -226,6 +252,10 @@ class _Host {
     if (values.length != fields.length ||
         fields.any((f) => values[f]?.trim().isEmpty ?? true)) {
       throw const FormatException('登录字段不完整');
+    }
+    if (url.host == 'www.creative-comic.tw') {
+      _write(_slot(dir, 'data', '_localStorage'), values);
+      return {'probe': false};
     }
     final name = fields.length == 1
         ? fields.first

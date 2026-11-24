@@ -25,12 +25,14 @@ class SourceArchiveChoices extends StatefulWidget {
     required this.source,
     required this.comicId,
     required this.comicTitle,
+    this.metadata,
     this.scopeToken,
   });
 
   final VeneraSource source;
   final String comicId;
   final String comicTitle;
+  final VeneraBook? metadata;
   final Object? scopeToken;
 
   static Object _sourceIdentity(VeneraSource source) => source;
@@ -210,6 +212,7 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
         comicTitle,
         AppState.instance.homeSettings.toOptions(),
         archiveId: selected.id,
+        metadata: widget.metadata,
       );
       if (!mounted || seq != _scopeSeq) return;
       setState(() {

@@ -16,8 +16,9 @@ enum _BatchItemStatus {
 typedef _BatchSubmitter = Future<void> Function(
   String bookId,
   String? chapterId,
-  String title,
-);
+  String title, {
+  BookMetadata? metadata,
+});
 
 class _ParsedDirectLine {
   const _ParsedDirectLine({required this.lineNumber, required this.value});
@@ -50,12 +51,24 @@ List<String> _normalizeSearchHistory(List<String> raw) {
   return result;
 }
 
+String? _directListBatchGalleryId(_BatchRun run, _BatchEntry item) {
+  if (item.details != null || item.byLink) return null;
+  if (run.origin != _BatchOrigin.search &&
+      run.origin != _BatchOrigin.favorites) {
+    return null;
+  }
+  final book = item.fallbackBook;
+  if (book == null) return null;
+  return VeneraLibrary.instance.listGalleryUrl(run.source, book.id);
+}
+
 class _BatchEntry {
   _BatchEntry({
     required this.input,
     required this.byLink,
     this.lineNumber,
     this.titleHint,
+    this.fallbackBook,
     this.status = _BatchItemStatus.pending,
     this.error,
   });
@@ -64,6 +77,7 @@ class _BatchEntry {
   final bool byLink;
   final int? lineNumber;
   final String? titleHint;
+  final VeneraBook? fallbackBook;
 
   _BatchItemStatus status;
   String? error;
@@ -76,6 +90,10 @@ class _BatchEntry {
     if (d != null && d.title.trim().isNotEmpty) return d.title.trim();
     final hint = titleHint?.trim();
     if (hint != null && hint.isNotEmpty) return hint;
+    final fallbackTitle = fallbackBook?.title.trim();
+    if (fallbackTitle != null && fallbackTitle.isNotEmpty) {
+      return fallbackTitle;
+    }
     return input;
   }
 
@@ -326,14 +344,16 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       accountLabel: accountLabel,
       qualityLabel: qualityLabel,
       items: items,
-      submit: (bookId, chapterId, title) => AppState.instance.submitSource(
-        source,
-        bookId,
-        chapterId,
-        title,
-        options,
-        quality: quality,
-      ),
+      submit: (bookId, chapterId, title, {metadata}) =>
+          AppState.instance.submitSource(
+            source,
+            bookId,
+            chapterId,
+            title,
+            options,
+            quality: quality,
+            metadata: metadata,
+          ),
     );
   }
 
@@ -386,6 +406,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
 
     _mutate(() {
       _clearDetailsState();
+      _clearDetailsFallback();
       _batchRun = run;
     });
     _executeBatchIndices(run, [
@@ -398,7 +419,12 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
     if (_isBatchRunning || _selectedBooks.isEmpty) return;
     final entries = [
       for (final book in _selectedBooks.values)
-        _BatchEntry(input: book.id, byLink: false, titleHint: book.title),
+        _BatchEntry(
+          input: book.id,
+          byLink: false,
+          titleHint: book.title,
+          fallbackBook: book,
+        ),
     ];
     final run = _createBatchRun(origin: origin, items: entries);
     if (run == null) return;
@@ -458,6 +484,46 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       final idx = indices[pos];
       final item = run.items[idx];
 
+      final directGalleryId = _directListBatchGalleryId(run, item);
+      if (directGalleryId != null) {
+        final summaryBook = item.fallbackBook!;
+        _mutate(() {
+          item.status = _BatchItemStatus.submitting;
+          item.error = null;
+        });
+
+        final bookTitle = summaryBook.title.trim().isNotEmpty
+            ? summaryBook.title.trim()
+            : (item.titleHint?.trim().isNotEmpty == true
+                  ? item.titleHint!.trim()
+                  : directGalleryId);
+
+        try {
+          await run.submit(
+            directGalleryId,
+            null,
+            bookTitle,
+            metadata: summaryBook,
+          );
+          if (!alive()) return;
+          newlySubmitted++;
+          _mutate(() {
+            item.submittedWholeBook = true;
+            item.status = _BatchItemStatus.submitted;
+            item.error = null;
+            _selectedBooks.remove(item.input);
+          });
+        } catch (e) {
+          if (!alive()) return;
+          newlyFailed++;
+          _mutate(() {
+            item.status = _BatchItemStatus.failed;
+            item.error = '加入任务失败：${_errorText(e)}';
+          });
+        }
+        continue;
+      }
+
       _mutate(() {
         item.status = _BatchItemStatus.fetching;
         item.error = null;
@@ -467,9 +533,9 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       try {
         final cached = item.details;
         if (cached != null) {
-          details = cached;
+          details = cached.withFallback(item.fallbackBook);
         } else {
-          details = item.byLink
+          final fetched = item.byLink
               ? await VeneraLibrary.instance.detailsByLink(
                   run.source,
                   item.input,
@@ -478,6 +544,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                   run.source,
                   item.input,
                 );
+          details = fetched.withFallback(item.fallbackBook);
         }
       } catch (e) {
         if (!alive()) return;
@@ -532,7 +599,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
 
       try {
         if (details.chapters.isEmpty) {
-          await run.submit(details.id, null, bookTitle);
+          await run.submit(details.id, null, bookTitle, metadata: details);
           if (!alive()) return;
           newlySubmitted++;
           _mutate(() {
@@ -547,7 +614,12 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
         } else {
           final ch = details.chapters.first;
           final chTitle = ch.title.trim().isNotEmpty ? ch.title.trim() : ch.id;
-          await run.submit(details.id, ch.id, '$bookTitle - $chTitle');
+          await run.submit(
+            details.id,
+            ch.id,
+            '$bookTitle - $chTitle',
+            metadata: details,
+          );
           if (!alive()) return;
           newlySubmitted++;
           _mutate(() {
@@ -631,14 +703,17 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
   }
 
   void _openBatchEntryDetails(_BatchEntry item) {
-    final d = item.details;
+    final d = item.details?.withFallback(item.fallbackBook);
     if (d != null) {
       _mutate(() {
-        _detailsGen++;
+        final gen = ++_detailsGen;
         _details = d;
         _detailsInput = item.input;
         _detailsByLink = item.byLink;
         _detailsTitleHint = item.titleHint ?? d.title;
+        _detailsFallbackBook = item.fallbackBook;
+        _detailsFallbackGen = gen;
+        _detailsFallbackSessionGen = _sessionGen;
         _detailsLoading = false;
         _detailsError = null;
         _selectedChapters = d.chapters.length == 1 ? {0} : {};
@@ -647,7 +722,12 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       _scrollToDetails();
       return;
     }
-    _openDetails(item.input, byLink: item.byLink, titleHint: item.titleHint);
+    _openDetails(
+      item.input,
+      byLink: item.byLink,
+      titleHint: item.titleHint,
+      fallbackBook: item.fallbackBook,
+    );
     _scrollToDetails();
   }
 
@@ -698,7 +778,12 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
         if (run.stopRequested) break;
         final ch = details.chapters[chIdx];
         final chTitle = ch.title.trim().isNotEmpty ? ch.title.trim() : ch.id;
-        await run.submit(details.id, ch.id, '$bookTitle - $chTitle');
+        await run.submit(
+          details.id,
+          ch.id,
+          '$bookTitle - $chTitle',
+          metadata: details,
+        );
         if (!alive()) return false;
         added++;
         _mutate(() {
@@ -1073,7 +1158,12 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
           Expanded(
             child: InkWell(
               onTap: () {
-                _openDetails(book.id, byLink: false, titleHint: book.title);
+                _openDetails(
+                  book.id,
+                  byLink: false,
+                  titleHint: book.title,
+                  fallbackBook: book,
+                );
                 _scrollToDetails();
               },
               child: Padding(

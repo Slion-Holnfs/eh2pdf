@@ -4,36 +4,223 @@ library;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
+import '../services/venera_library.dart';
 import '../state.dart';
 import 'cover_image.dart';
+import 'source_book_label.dart';
 
-class PreviewSheet extends StatelessWidget {
+class PreviewSheet extends StatefulWidget {
   const PreviewSheet({super.key, required this.task});
 
   final ConvertTask task;
 
-  String _fmtDate(int? posted) {
-    if (posted == null || posted <= 0) return '未知';
-    final dt = DateTime.fromMillisecondsSinceEpoch(posted * 1000);
+  @override
+  State<PreviewSheet> createState() => _PreviewSheetState();
+}
+
+class _PreviewSheetState extends State<PreviewSheet> {
+  final Map<Object, Future<VeneraBook>> _previewBookCache = {};
+
+  VeneraSource? _boundSource;
+  String? _thumbnailProfileId;
+  VeneraBook? _syncBook;
+  Object? _lastMetadata;
+  String? _lastRequestTitle;
+  Object? _activeCacheKey;
+  Future<VeneraBook>? _activeBookFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncSourceBinding();
+  }
+
+  @override
+  void didUpdateWidget(covariant PreviewSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncSourceBinding();
+  }
+
+  void _syncSourceBinding() {
+    final request = widget.task.sourceRequest;
+    if (request == null) {
+      _boundSource = null;
+      _thumbnailProfileId = null;
+      _syncBook = null;
+      _lastMetadata = null;
+      _lastRequestTitle = null;
+      _activeCacheKey = null;
+      _activeBookFuture = null;
+      return;
+    }
+
+    final source = _reconstructSource(request);
+    final thumbnailProfileId = VeneraLibrary.instance.thumbnailSessionKey(
+      source,
+    );
+    final cacheKey = _sourceCacheKey(widget.task, request, thumbnailProfileId);
+
+    _boundSource = source;
+    _thumbnailProfileId = thumbnailProfileId;
+
+    final meta = request.metadata;
+    if (meta != null) {
+      final normalizedTitle = _nonEmpty(request.title);
+      if (_activeCacheKey != cacheKey ||
+          !identical(meta, _lastMetadata) ||
+          _lastRequestTitle != normalizedTitle ||
+          _syncBook == null) {
+        _syncBook = VeneraBook.fromMetadata(
+          request.comicId,
+          request.title,
+          meta,
+        );
+        _lastMetadata = meta;
+        _lastRequestTitle = normalizedTitle;
+      }
+      _activeCacheKey = cacheKey;
+      _activeBookFuture = null;
+      return;
+    }
+
+    _syncBook = null;
+    _lastMetadata = null;
+    _lastRequestTitle = null;
+    _activeCacheKey = cacheKey;
+    _activeBookFuture = _previewBookCache.putIfAbsent(
+      cacheKey,
+      () => _fetchPreviewBook(request),
+    );
+  }
+
+  VeneraSource _reconstructSource(SourceRequest request) {
+    return VeneraSource(
+      _nonEmpty(request.key) ?? '',
+      _nonEmpty(request.sourceName) ?? _nonEmpty(request.key) ?? '',
+      _nonEmpty(request.version) ?? '',
+      _nonEmpty(request.scriptUrl) ?? '',
+      profileId: _nonEmpty(request.profileId) ?? '',
+    );
+  }
+
+  Object _sourceCacheKey(
+    ConvertTask task,
+    SourceRequest request,
+    String? thumbnailProfileId,
+  ) => (
+    _nonEmpty(request.key) ?? '',
+    _nonEmpty(request.scriptUrl) ?? '',
+    _nonEmpty(request.version) ?? '',
+    _nonEmpty(request.profileId) ?? '',
+    _nonEmpty(thumbnailProfileId) ?? '',
+    _nonEmpty(task.options.accountName) ?? '',
+    _nonEmpty(task.options.galleryProfileId) ?? '',
+    _nonEmpty(request.comicId) ?? '',
+    _nonEmpty(request.archiveId) ?? '',
+  );
+
+  Future<VeneraBook> _fetchPreviewBook(SourceRequest request) {
+    Future<VeneraBook> future;
+    try {
+      future = VeneraLibrary.instance.previewBook(request);
+    } catch (error, stackTrace) {
+      future = Future<VeneraBook>.error(error, stackTrace);
+    }
+    // 挂接空错误监听，避免面板提前关闭时缓存中的失败 Future 触发未捕获异常；
+    // FutureBuilder 仍可正常接收 snapshot.hasError。
+    future.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return future;
+  }
+
+  void _retryPreviewBook(SourceRequest request) {
+    final key = _activeCacheKey;
+    if (key == null) return;
+    setState(() {
+      final future = _fetchPreviewBook(request);
+      _previewBookCache[key] = future;
+      _activeBookFuture = future;
+    });
+  }
+
+  String _fmtDate(Object? posted) {
+    final int? seconds;
+    if (posted is int) {
+      seconds = posted;
+    } else if (posted is num) {
+      seconds = posted.toInt();
+    } else if (posted is String) {
+      seconds = int.tryParse(posted.trim());
+    } else {
+      seconds = null;
+    }
+    if (seconds == null || seconds <= 0) return '未知';
+    final dt = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
     return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+  }
+
+  String? _formatRating(Object? raw) {
+    if (raw == null) return null;
+    final double? value;
+    if (raw is num) {
+      value = raw.toDouble();
+    } else if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty || trimmed == 'null') return null;
+      value = double.tryParse(trimmed);
+      if (value == null) return trimmed;
+    } else {
+      return null;
+    }
+    if (!value.isFinite || value < 0) return null;
+    return value.toStringAsFixed(2);
+  }
+
+  List<String> _stringList(Object? value) {
+    if (value is! List) return const [];
+    final out = <String>[];
+    final seen = <String>{};
+    for (final item in value) {
+      final text = _nonEmpty(item);
+      if (text != null && seen.add(text)) {
+        out.add(text);
+      }
+    }
+    return out;
   }
 
   @override
   Widget build(BuildContext context) {
-    final preview = AppState.instance.previewOf(task.id) ?? const {};
-    final isSourcePreview = task.sourceRequest != null;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final preview = AppState.instance.previewOf(widget.task.id) ?? const {};
+    final isSourcePreview = widget.task.sourceRequest != null;
     return DraggableScrollableSheet(
       expand: false,
-      initialChildSize: isSourcePreview ? 0.5 : 0.75,
+      initialChildSize: isSourcePreview ? 0.68 : 0.75,
       minChildSize: 0.4,
       maxChildSize: 0.95,
       builder: (_, controller) => Column(
         children: [
-          const Padding(
-            padding: EdgeInsets.all(8),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: colors.outlineVariant,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Text(
               '转前预览',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
           Expanded(
@@ -41,73 +228,105 @@ class PreviewSheet extends StatelessWidget {
                 ? _buildSourcePreviewList(context, controller, preview)
                 : _buildEhPreviewList(context, controller, preview),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () {
-                      AppState.instance.cancel(task.id);
-                      Navigator.of(context).pop();
-                    },
-                    child: const Text('取消'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () {
-                      AppState.instance.confirm(task.id);
-                      Navigator.of(context).pop();
-                    },
-                    child: const Text('开始转换'),
-                  ),
-                ),
-              ],
-            ),
-          ),
+          _buildActionBar(context),
         ],
       ),
     );
   }
 
-  Widget _chip(String label, Object? value) {
-    if (value == null) return const SizedBox.shrink();
-    final v = '$value';
-    if (v.isEmpty || v == 'null') return const SizedBox.shrink();
-    return _block('$label：$v');
+  Widget _buildActionBar(BuildContext context) {
+    final cancelButton = OutlinedButton(
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      ),
+      onPressed: () {
+        AppState.instance.cancel(widget.task.id);
+        Navigator.of(context).pop();
+      },
+      child: const Text('取消', textAlign: TextAlign.center),
+    );
+    final confirmButton = FilledButton(
+      style: FilledButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      ),
+      onPressed: () {
+        AppState.instance.confirm(widget.task.id);
+        Navigator.of(context).pop();
+      },
+      child: const Text('开始转换', textAlign: TextAlign.center),
+    );
+
+    final stackButtons = MediaQuery.textScalerOf(context).scale(14) >= 30;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (stackButtons || constraints.maxWidth < 240) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  confirmButton,
+                  const SizedBox(height: 8),
+                  cancelButton,
+                ],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: cancelButton),
+                const SizedBox(width: 12),
+                Expanded(child: confirmButton),
+              ],
+            );
+          },
+        ),
+      ),
+    );
   }
 
   /// 标签 chip:应用 My Tags 高亮(颜色/背景/投票标记,
   /// 数据来自画廊页内联样式,与 JHenTai GalleryTag 语义一致)。
   Widget _tagChip(Map t) {
-    final bg = _hex(t['background'] as String?);
-    final fg = _hex(t['color'] as String?);
-    final vote = t['vote'] as String?;
+    final bg = _hex(_nonEmpty(t['background']));
+    final fg = _hex(_nonEmpty(t['color']));
+    final vote = _nonEmpty(t['vote']);
     final prefix = vote == 'up' ? '▲' : (vote == 'down' ? '▼' : '');
-    return _block(
-      '$prefix${t['display'] as String? ?? ''}',
-      background: bg,
-      foreground: fg,
-    );
+    final display =
+        _nonEmpty(t['display']) ??
+        _nonEmpty(t['raw']) ??
+        _nonEmpty(t['name']) ??
+        '';
+    return _block('$prefix$display', background: bg, foreground: fg);
   }
 
   Widget _block(String text, {Color? background, Color? foreground}) {
     return Builder(
       builder: (context) {
-        final colors = Theme.of(context).colorScheme;
+        final theme = Theme.of(context);
+        final colors = theme.colorScheme;
+        final bg = background ?? colors.surfaceContainerHighest;
+        final fg =
+            foreground ??
+            (background != null
+                ? (ThemeData.estimateBrightnessForColor(background) ==
+                          Brightness.dark
+                      ? Colors.white
+                      : Colors.black87)
+                : colors.onSurface);
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
-            color: background ?? colors.surfaceContainerHighest,
+            color: bg,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: colors.outlineVariant),
           ),
           child: Text(
             text,
-            style: Theme.of(context).textTheme.labelMedium
-                ?.copyWith(color: foreground),
+            softWrap: true,
+            style: theme.textTheme.labelMedium?.copyWith(color: fg),
           ),
         );
       },
@@ -116,7 +335,13 @@ class PreviewSheet extends StatelessWidget {
 
   Color? _hex(String? hex) {
     if (hex == null) return null;
-    final h = hex.replaceFirst('#', '');
+    final h = hex.trim().replaceFirst('#', '');
+    if (h.length == 3) {
+      final expanded = '${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}';
+      final v = int.tryParse(expanded, radix: 16);
+      return v == null ? null : Color(0xFF000000 | v);
+    }
+    if (h.length != 6 && h.length != 8) return null;
     final v = int.tryParse(h, radix: 16);
     if (v == null) return null;
     return Color(h.length == 6 ? 0xFF000000 | v : v);
@@ -127,8 +352,67 @@ class PreviewSheet extends StatelessWidget {
     ScrollController controller,
     Map<dynamic, dynamic> preview,
   ) {
-    final request = task.sourceRequest!;
-    final colors = Theme.of(context).colorScheme;
+    final request = widget.task.sourceRequest!;
+    final source = _boundSource ?? _reconstructSource(request);
+    final profileId =
+        _thumbnailProfileId ??
+        VeneraLibrary.instance.thumbnailSessionKey(source);
+
+    Widget buildLabel(VeneraBook book) => SourceBookLabel(
+      source: source,
+      book: book,
+      profileId: profileId,
+      expanded: true,
+    );
+
+    if (_syncBook != null) {
+      return _buildSourcePreviewContent(
+        context: context,
+        controller: controller,
+        request: request,
+        preview: preview,
+        book: _syncBook,
+        bookLabel: buildLabel(_syncBook!),
+        isLoading: false,
+        hasError: false,
+      );
+    }
+
+    return FutureBuilder<VeneraBook>(
+      future: _activeBookFuture,
+      builder: (context, snapshot) {
+        final book = snapshot.hasData ? snapshot.data : null;
+        final isLoading =
+            (snapshot.connectionState == ConnectionState.waiting ||
+                snapshot.connectionState == ConnectionState.active) &&
+            book == null;
+        final hasError = snapshot.hasError && book == null;
+        return _buildSourcePreviewContent(
+          context: context,
+          controller: controller,
+          request: request,
+          preview: preview,
+          book: book,
+          bookLabel: book == null ? null : buildLabel(book),
+          isLoading: isLoading,
+          hasError: hasError,
+        );
+      },
+    );
+  }
+
+  Widget _buildSourcePreviewContent({
+    required BuildContext context,
+    required ScrollController controller,
+    required SourceRequest request,
+    required Map<dynamic, dynamic> preview,
+    required VeneraBook? book,
+    required Widget? bookLabel,
+    required bool isLoading,
+    required bool hasError,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final sourceName = _nonEmpty(request.sourceName);
     final title = _nonEmpty(request.title);
     final comicId = _nonEmpty(request.comicId);
@@ -136,19 +420,28 @@ class PreviewSheet extends StatelessWidget {
     final archiveId = _nonEmpty(request.archiveId);
     final qualityValue = _nonEmpty(request.qualityValue);
 
+    final bookTitle = _nonEmpty(book?.title);
+    final bookSubtitle = _nonEmpty(book?.subtitle);
+
     final heading =
+        bookTitle ??
         title ??
         _nonEmpty(preview['title']) ??
-        _nonEmpty(task.meta?.title) ??
+        _nonEmpty(widget.task.meta?.title) ??
         comicId ??
         archiveId ??
         sourceName ??
-        _nonEmpty(task.url) ??
+        _nonEmpty(widget.task.url) ??
         '下载任务';
+
+    final showStandaloneHeading = bookLabel == null || bookTitle == null;
+    final displayedTitle = bookTitle ?? heading;
+    final showTitleRow =
+        title != null && title != displayedTitle && title != bookSubtitle;
 
     final items = <(String, String)>[
       if (sourceName != null) ('图源', sourceName),
-      if (title != null && title != heading) ('标题', title),
+      if (showTitleRow) ('标题', title),
       if (comicId != null) ('作品 ID', comicId),
       if (chapterId != null) ('章节 ID', chapterId),
       if (archiveId != null) ('归档 ID', archiveId),
@@ -159,14 +452,52 @@ class PreviewSheet extends StatelessWidget {
       controller: controller,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
       children: [
-        Text(
-          heading,
-          style: const TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.w600,
-            height: 1.35,
+        ?bookLabel,
+        if (showStandaloneHeading) ...[
+          if (bookLabel != null) const SizedBox(height: 8),
+          Text(
+            heading,
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontSize: 20,
+              fontWeight: FontWeight.w600,
+              height: 1.35,
+            ),
           ),
-        ),
+        ],
+        if (isLoading) ...[
+          const SizedBox(height: 10),
+          _statusBanner(
+            context,
+            leading: SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: colors.primary,
+              ),
+            ),
+            message: '正在加载作品详情…',
+          ),
+        ] else if (hasError) ...[
+          const SizedBox(height: 10),
+          _statusBanner(
+            context,
+            leading: Icon(
+              Icons.info_outline,
+              size: 18,
+              color: colors.onSurfaceVariant,
+            ),
+            message: '未能加载作品详情，仍可直接开始转换',
+            action: TextButton(
+              onPressed: () => _retryPreviewBook(request),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('重试'),
+            ),
+          ),
+        ],
         if (items.isNotEmpty) ...[
           const SizedBox(height: 12),
           Container(
@@ -196,97 +527,225 @@ class PreviewSheet extends StatelessWidget {
     );
   }
 
+  Widget _statusBanner(
+    BuildContext context, {
+    required Widget leading,
+    required String message,
+    Widget? action,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) >= 20;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: largeText && action != null
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: leading,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        message,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Align(alignment: Alignment.centerRight, child: action),
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                leading,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    message,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+                if (action != null) ...[const SizedBox(width: 8), action],
+              ],
+            ),
+    );
+  }
+
   Widget _buildEhPreviewList(
     BuildContext context,
     ScrollController controller,
     Map<dynamic, dynamic> preview,
   ) {
-    final tags = (preview['tags'] as List? ?? const []).cast<Map>();
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final rawTags = preview['tags'] is List
+        ? (preview['tags'] as List).whereType<Map>()
+        : const Iterable<Map>.empty();
+    final tags = <Map>[
+      for (final t in rawTags)
+        if ((_nonEmpty(t['display']) ??
+                _nonEmpty(t['raw']) ??
+                _nonEmpty(t['name'])) !=
+            null)
+          t,
+    ];
     const maxTags = 80;
-    final coverUrl = preview['cover_url'] as String?;
+    final coverUrl = _nonEmpty(preview['cover_url']);
     final cover = ehCoverParams(
-      task.options.accountName,
-      galleryProfileId: task.options.galleryProfileId,
-      site: task.parsed?.site ?? EhSite.ehentai,
+      widget.task.options.accountName,
+      galleryProfileId: widget.task.options.galleryProfileId,
+      site: widget.task.parsed?.site ?? EhSite.ehentai,
     );
+
+    final mainTitle =
+        _nonEmpty(preview['title']) ??
+        _nonEmpty(widget.task.meta?.title) ??
+        _nonEmpty(widget.task.url) ??
+        '画廊预览';
+    final titleJpn = _nonEmpty(preview['title_jpn']);
+    final showTitleJpn = titleJpn != null && titleJpn != mainTitle;
+    final authors = _stringList(preview['authors']);
+    final previewUrl = _nonEmpty(preview['url']) ?? _nonEmpty(widget.task.url);
+
+    final category = _nonEmpty(preview['category']);
+    final uploader = _nonEmpty(preview['uploader']);
+    final filecount = _nonEmpty(preview['filecount']);
+    final sizeHuman = _nonEmpty(preview['size_human']);
+    final sizeText = sizeHuman == null
+        ? null
+        : preview['size_estimated'] == true
+        ? '约 $sizeHuman'
+        : sizeHuman;
+    final ratingText = _formatRating(preview['rating']);
+
+    final metaChips = <Widget>[
+      if (category != null) _block('分类：$category'),
+      if (uploader != null) _block('上传者：$uploader'),
+      if (filecount != null) _block('页数：$filecount'),
+      if (sizeText != null) _block('体积：$sizeText'),
+      if (ratingText != null) _block('评分：$ratingText'),
+      _block('发布：${_fmtDate(preview['posted'])}'),
+    ];
 
     return ListView(
       controller: controller,
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
       children: [
-        if (coverUrl != null && coverUrl.isNotEmpty)
+        if (coverUrl != null)
           Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Center(
-              child: EhCoverImage(
-                url: coverUrl,
-                cookie: cover.cookie,
-                proxy: cover.proxy,
-                userAgent: cover.userAgent,
-                domainFronting: cover.fronting,
-                width: 180,
-                height: 250,
-                fit: BoxFit.contain,
-              ),
+            padding: const EdgeInsets.only(bottom: 10),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final coverWidth = constraints.maxWidth < 180
+                    ? constraints.maxWidth
+                    : 180.0;
+                final coverHeight = coverWidth * (250.0 / 180.0);
+                return Center(
+                  child: EhCoverImage(
+                    url: coverUrl,
+                    cookie: cover.cookie,
+                    proxy: cover.proxy,
+                    userAgent: cover.userAgent,
+                    domainFronting: cover.fronting,
+                    width: coverWidth,
+                    height: coverHeight,
+                    fit: BoxFit.contain,
+                  ),
+                );
+              },
             ),
           ),
         Text(
-          preview['title'] as String? ?? task.meta?.title ?? task.url,
-          style: const TextStyle(
+          mainTitle,
+          style: theme.textTheme.titleLarge?.copyWith(
             fontSize: 20,
             fontWeight: FontWeight.w600,
             height: 1.35,
           ),
         ),
-        if (preview['title_jpn'] is String &&
-            (preview['title_jpn'] as String).isNotEmpty)
+        if (showTitleJpn)
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text(
-              preview['title_jpn'] as String,
-              style: Theme.of(context).textTheme.bodyMedium,
+              titleJpn,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
             ),
           ),
-        const SizedBox(height: 8),
-        SelectableText(
-          preview['url'] as String? ?? task.url,
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            _chip('分类', preview['category']),
-            _chip('上传者', preview['uploader']),
-            _chip('页数', preview['filecount']?.toString()),
-            _chip(
-              '体积',
-              preview['size_human'] == null
-                  ? null
-                  : preview['size_estimated'] == true
-                  ? '约 ${preview['size_human']}'
-                  : preview['size_human'] as String?,
+        if (authors.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: '作者：',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  TextSpan(
+                    text: authors.join('、'),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurface,
+                    ),
+                  ),
+                ],
+              ),
             ),
-            _chip('评分', preview['rating']?.toString()),
-            _chip('发布', _fmtDate(preview['posted'] as int?)),
-          ],
-        ),
+          ),
+        if (previewUrl != null) ...[
+          const SizedBox(height: 8),
+          SelectableText(
+            previewUrl,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Wrap(spacing: 8, runSpacing: 8, children: metaChips),
         const SizedBox(height: 16),
         Text(
           '标签（${tags.length}${tags.length > maxTags ? '，显示前 $maxTags' : ''}）',
-          style: const TextStyle(fontWeight: FontWeight.w600, height: 1.35),
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w600,
+            height: 1.35,
+          ),
         ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            for (final t in tags.take(maxTags)) _tagChip(t),
-            if (tags.length > maxTags) _block('+${tags.length - maxTags}'),
-          ],
-        ),
+        if (tags.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final t in tags.take(maxTags)) _tagChip(t),
+              if (tags.length > maxTags) _block('+${tags.length - maxTags}'),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -294,29 +753,36 @@ class PreviewSheet extends StatelessWidget {
   Widget _infoRow(BuildContext context, String label, String value) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final labelStyle = theme.textTheme.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+      height: 1.4,
+    );
+    final valueStyle = theme.textTheme.bodyMedium?.copyWith(height: 1.4);
+    final largeText = MediaQuery.textScalerOf(context).scale(14) >= 19;
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 68,
-            child: Text(
-              label,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colors.onSurfaceVariant,
-                height: 1.4,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: SelectableText(
-              value,
-              style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
-            ),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (largeText || constraints.maxWidth < 280) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: labelStyle),
+                const SizedBox(height: 2),
+                SelectableText(value, style: valueStyle),
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: 72, child: Text(label, style: labelStyle)),
+              const SizedBox(width: 8),
+              Expanded(child: SelectableText(value, style: valueStyle)),
+            ],
+          );
+        },
       ),
     );
   }

@@ -1,6 +1,7 @@
-/// 图源搜索/列表结果行的轻量原生风格图文组件：
+/// 图源搜索/收藏/详情使用的原生风格图文组件：
 /// - 有封面时通过 [VeneraLibrary.thumbnail] 异步拉取缩略图，不独立发送用户 Cookies；
-/// - 固定紧凑尺寸（不超过 40-48dp），WiFi/大屏一致，标题与有限标签/副标题控制在两行以内；
+/// - 支持紧凑版（[expanded] = false）与详情版（[expanded] = true），展示封面、最多两行标题与
+///   副标题、作者、上传者、星级及可换行标签，并尊重个人标签颜色/背景/投票与深浅色对比度；
 /// - 基于 source.key/identityUrl/profileId/book.id 键控状态、取消上一请求，并带内存 LRU 与
 ///   并发去重/快速滚屏延迟加载，避免滚屏触发多次重建下载。
 library;
@@ -149,6 +150,34 @@ class _ThumbCache {
   }
 }
 
+class _TagDisplay {
+  const _TagDisplay({
+    required this.label,
+    required this.color,
+    required this.background,
+    required this.vote,
+  });
+
+  final String label;
+  final Color? color;
+  final Color? background;
+  final String? vote;
+
+  bool get hasRealStyle => color != null || background != null || vote != null;
+}
+
+class _TagColors {
+  const _TagColors({
+    required this.foreground,
+    required this.background,
+    required this.border,
+  });
+
+  final Color foreground;
+  final Color background;
+  final Color border;
+}
+
 class SourceBookLabel extends StatelessWidget {
   const SourceBookLabel({
     super.key,
@@ -156,12 +185,23 @@ class SourceBookLabel extends StatelessWidget {
     required this.book,
     this.library,
     this.profileId,
+    this.expanded = false,
   });
 
   final VeneraSource source;
   final VeneraBook book;
   final VeneraLibrary? library;
   final String? profileId;
+  final bool expanded;
+
+  static const int _compactMaxTags = 4;
+  static const int _expandedInitialMaxTags = 8;
+  static const double _compactCoverWidth = 52;
+  static const double _compactCoverHeight = 74;
+  static const double _expandedCoverWidth = 76;
+  static const double _expandedCoverHeight = 108;
+
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
 
   static final Expando<_ThumbCache> _caches = Expando<_ThumbCache>(
     'source_book_thumb_cache',
@@ -189,24 +229,270 @@ class SourceBookLabel extends StatelessWidget {
 
   static String _str(Object? value) => value == null ? '' : '$value';
 
-  static String? _buildSecondaryText(VeneraBook book, String title) {
+  static String _normalizeCompare(String value) {
+    return value.trim().replaceAll(_whitespacePattern, ' ').toLowerCase();
+  }
+
+  static String? _resolveSubtitle(VeneraBook book, String title) {
     final subtitle = book.subtitle?.trim();
-    final hasSubtitle =
-        subtitle != null && subtitle.isNotEmpty && subtitle != title;
-    final tags = <String>[];
+    if (subtitle == null || subtitle.isEmpty) return null;
+    if (_normalizeCompare(subtitle) == _normalizeCompare(title)) return null;
+    return subtitle;
+  }
+
+  static List<String> _resolveAuthors(VeneraBook book) {
+    final result = <String>[];
     final seen = <String>{};
+    for (final raw in book.authors) {
+      final author = raw.trim();
+      if (author.isEmpty) continue;
+      if (seen.add(author.toLowerCase())) {
+        result.add(author);
+      }
+    }
+    return result;
+  }
+
+  static String? _resolveUploader(VeneraBook book) {
+    final uploader = book.uploader?.trim();
+    if (uploader == null || uploader.isEmpty) return null;
+    return uploader;
+  }
+
+  static double? _resolveRating(VeneraBook book) {
+    final rating = book.rating;
+    if (rating == null || !rating.isFinite || rating < 0) return null;
+    return rating.clamp(0.0, 5.0).toDouble();
+  }
+
+  static Color? _parseHexColor(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+
+    final has0xPrefix = trimmed.startsWith('0x') || trimmed.startsWith('0X');
+    final hex = trimmed.startsWith('#')
+        ? trimmed.substring(1)
+        : has0xPrefix
+        ? trimmed.substring(2)
+        : trimmed;
+
+    final String argb;
+    if (hex.length == 3) {
+      argb = 'FF${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}';
+    } else if (hex.length == 4) {
+      argb =
+          '${hex[3]}${hex[3]}${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}';
+    } else if (hex.length == 6) {
+      argb = 'FF$hex';
+    } else if (hex.length == 8) {
+      argb = has0xPrefix ? hex : '${hex.substring(6, 8)}${hex.substring(0, 6)}';
+    } else {
+      return null;
+    }
+
+    final value = int.tryParse(argb, radix: 16);
+    if (value == null) return null;
+    final alpha = (value >> 24) & 0xFF;
+    if (alpha == 0) return null;
+    return Color(value);
+  }
+
+  static String? _normalizeVote(String? raw) {
+    final normalized = raw?.trim().toLowerCase();
+    if (normalized == 'up' || normalized == 'down') {
+      return normalized;
+    }
+    return null;
+  }
+
+  static List<_TagDisplay> _resolveTags(VeneraBook book) {
+    if (book.tags.isEmpty) return const <_TagDisplay>[];
+
+    final styles = book.tagStyles;
+    Map<String, _TagDisplay>? normalizedStyleLookup;
+    if (styles.isNotEmpty) {
+      normalizedStyleLookup = <String, _TagDisplay>{};
+      for (final entry in styles.entries) {
+        final key = entry.key.trim().toLowerCase();
+        if (key.isEmpty || normalizedStyleLookup.containsKey(key)) continue;
+        final style = entry.value;
+        final parsed = _TagDisplay(
+          label: entry.key.trim(),
+          color: _parseHexColor(style.color),
+          background: _parseHexColor(style.background),
+          vote: _normalizeVote(style.vote),
+        );
+        if (parsed.hasRealStyle) {
+          normalizedStyleLookup[key] = parsed;
+        }
+      }
+    }
+
+    final styled = <_TagDisplay>[];
+    final plain = <_TagDisplay>[];
+    final seen = <String>{};
+
     for (final raw in book.tags) {
       final tag = raw.trim();
-      if (tag.isEmpty || !seen.add(tag)) continue;
-      tags.add(tag);
-      if (tags.length >= 3) break;
+      if (tag.isEmpty) continue;
+      final normalizedKey = tag.toLowerCase();
+      if (!seen.add(normalizedKey)) continue;
+
+      final exact = styles[raw] ?? styles[tag];
+      Color? color = exact != null ? _parseHexColor(exact.color) : null;
+      Color? background = exact != null
+          ? _parseHexColor(exact.background)
+          : null;
+      String? vote = exact != null ? _normalizeVote(exact.vote) : null;
+      if (color == null &&
+          background == null &&
+          vote == null &&
+          normalizedStyleLookup != null) {
+        final fallback = normalizedStyleLookup[normalizedKey];
+        if (fallback != null) {
+          color = fallback.color;
+          background = fallback.background;
+          vote = fallback.vote;
+        }
+      }
+
+      final display = _TagDisplay(
+        label: tag,
+        color: color,
+        background: background,
+        vote: vote,
+      );
+      if (display.hasRealStyle) {
+        styled.add(display);
+      } else {
+        plain.add(display);
+      }
     }
-    if (hasSubtitle && tags.isNotEmpty) {
-      return '$subtitle · ${tags.take(2).join(' · ')}';
+
+    if (styled.isEmpty) return plain;
+    if (plain.isEmpty) return styled;
+    return <_TagDisplay>[...styled, ...plain];
+  }
+
+  static double _contrastRatio(Color a, Color b) {
+    final l1 = a.computeLuminance();
+    final l2 = b.computeLuminance();
+    final lighter = l1 > l2 ? l1 : l2;
+    final darker = l1 > l2 ? l2 : l1;
+    return (lighter + 0.05) / (darker + 0.05);
+  }
+
+  static Color _bestOnColor(Color background) {
+    const light = Color(0xFFFFFFFF);
+    const dark = Color(0xFF111827);
+    return _contrastRatio(light, background) >= _contrastRatio(dark, background)
+        ? light
+        : dark;
+  }
+
+  static Color _ensureContrast(
+    Color foreground,
+    Color background, {
+    double minContrast = 4.5,
+  }) {
+    final opaqueFg = foreground.withAlpha(0xFF);
+    if (_contrastRatio(opaqueFg, background) >= minContrast) {
+      return opaqueFg;
     }
-    if (hasSubtitle) return subtitle;
-    if (tags.isNotEmpty) return tags.join(' · ');
-    return null;
+
+    const lightFallback = Color(0xFFFFFFFF);
+    const darkFallback = Color(0xFF111827);
+    final lightTargetRatio = _contrastRatio(lightFallback, background);
+    final darkTargetRatio = _contrastRatio(darkFallback, background);
+    final lighten = lightTargetRatio >= darkTargetRatio;
+
+    final hsl = HSLColor.fromColor(opaqueFg);
+    Color best = opaqueFg;
+    double bestRatio = _contrastRatio(opaqueFg, background);
+    final startL = hsl.lightness;
+    final endL = lighten ? 0.96 : 0.08;
+
+    const steps = 16;
+    for (var i = 1; i <= steps; i++) {
+      final t = i / steps;
+      final nextL = (startL + (endL - startL) * t).clamp(0.0, 1.0);
+      final candidate = hsl.withLightness(nextL).toColor();
+      final ratio = _contrastRatio(candidate, background);
+      if (ratio > bestRatio) {
+        best = candidate;
+        bestRatio = ratio;
+      }
+      if (ratio >= minContrast) {
+        return candidate;
+      }
+    }
+
+    final fallback = lighten ? lightFallback : darkFallback;
+    final fallbackRatio = lighten ? lightTargetRatio : darkTargetRatio;
+    return fallbackRatio > bestRatio ? fallback : best;
+  }
+
+  static _TagColors _resolveTagColors(_TagDisplay tag, ThemeData theme) {
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final surface = cs.surface;
+
+    if (tag.background != null && tag.color != null) {
+      final bg = Color.alphaBlend(tag.background!, surface);
+      final rawFg = Color.alphaBlend(tag.color!, bg);
+      final fg = _ensureContrast(rawFg, bg);
+      final border = _contrastRatio(bg, surface) < 1.35
+          ? fg.withAlpha(90)
+          : bg.withAlpha(0xFF);
+      return _TagColors(foreground: fg, background: bg, border: border);
+    }
+
+    if (tag.background != null) {
+      final bg = Color.alphaBlend(tag.background!, surface);
+      final fg = _bestOnColor(bg);
+      final border = _contrastRatio(bg, surface) < 1.35
+          ? fg.withAlpha(80)
+          : bg.withAlpha(0xFF);
+      return _TagColors(foreground: fg, background: bg, border: border);
+    }
+
+    if (tag.color != null) {
+      final tint = tag.color!.withAlpha(isDark ? 48 : 28);
+      final bg = Color.alphaBlend(tint, surface);
+      final fg = _ensureContrast(tag.color!, bg);
+      return _TagColors(
+        foreground: fg,
+        background: bg,
+        border: fg.withAlpha(isDark ? 128 : 104),
+      );
+    }
+
+    if (tag.vote == 'up') {
+      final bg = cs.primaryContainer;
+      final fg = _ensureContrast(cs.onPrimaryContainer, bg);
+      return _TagColors(
+        foreground: fg,
+        background: bg,
+        border: cs.primary.withAlpha(isDark ? 128 : 96),
+      );
+    }
+
+    if (tag.vote == 'down') {
+      final bg = cs.errorContainer;
+      final fg = _ensureContrast(cs.onErrorContainer, bg);
+      return _TagColors(
+        foreground: fg,
+        background: bg,
+        border: cs.error.withAlpha(isDark ? 128 : 96),
+      );
+    }
+
+    return _TagColors(
+      foreground: cs.onSurfaceVariant,
+      background: cs.surfaceContainerHighest,
+      border: cs.outlineVariant.withAlpha(isDark ? 110 : 150),
+    );
   }
 
   @override
@@ -215,58 +501,422 @@ class SourceBookLabel extends StatelessWidget {
     final cs = theme.colorScheme;
     final trimmedTitle = book.title.trim();
     final title = trimmedTitle.isEmpty ? book.id : trimmedTitle;
-    final secondary = _buildSecondaryText(book, title);
+    final subtitle = _resolveSubtitle(book, title);
+    final authors = _resolveAuthors(book);
+    final uploader = _resolveUploader(book);
+    final rating = _resolveRating(book);
+    final tags = _resolveTags(book);
     final cover = book.cover?.trim();
     final hasCover = cover != null && cover.isNotEmpty;
+    final identityKey = identityKeyOf(source, book, profileId: profileId);
 
-    final textColumn = Column(
+    final titleStyle =
+        (expanded ? theme.textTheme.titleMedium : theme.textTheme.titleSmall)
+            ?.copyWith(
+              color: cs.onSurface,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
+            );
+    final secondaryStyle = theme.textTheme.bodySmall?.copyWith(
+      color: cs.onSurfaceVariant,
+      height: 1.3,
+    );
+
+    final metaItems = <Widget>[
+      if (rating != null) _SourceBookRating(rating: rating, expanded: expanded),
+      if (authors.isNotEmpty)
+        Text(
+          '作者：${authors.join('、')}',
+          maxLines: expanded ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
+          style: secondaryStyle,
+        ),
+      if (uploader != null)
+        Text(
+          '上传者：$uploader',
+          maxLines: expanded ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
+          style: secondaryStyle,
+        ),
+    ];
+
+    final headerChildren = <Widget>[
+      Text(
+        title,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: titleStyle,
+      ),
+      if (subtitle != null) ...[
+        SizedBox(height: expanded ? 4 : 2),
+        Text(
+          subtitle,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: secondaryStyle,
+        ),
+      ],
+      if (metaItems.isNotEmpty) ...[
+        SizedBox(height: expanded ? 6 : 4),
+        Wrap(
+          spacing: expanded ? 10 : 8,
+          runSpacing: expanded ? 4 : 3,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: metaItems,
+        ),
+      ],
+    ];
+
+    final tagSection = tags.isEmpty
+        ? null
+        : _SourceBookTagSection(
+            key: ValueKey<String>('tags\u0000$identityKey'),
+            identityKey: identityKey,
+            tags: tags,
+            expandedMode: expanded,
+          );
+
+    if (!hasCover) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ...headerChildren,
+          if (tagSection != null) ...[
+            SizedBox(height: expanded ? 10 : 6),
+            tagSection,
+          ],
+        ],
+      );
+    }
+
+    final cacheKey = '$identityKey\u0000$cover';
+    final effectiveLibrary = library ?? VeneraLibrary.instance;
+    final thumb = _SourceBookThumb(
+      key: ValueKey<String>(identityKey),
+      cacheKey: cacheKey,
+      source: source,
+      book: book,
+      library: effectiveLibrary,
+      width: expanded ? _expandedCoverWidth : _compactCoverWidth,
+      height: expanded ? _expandedCoverHeight : _compactCoverHeight,
+      borderRadius: expanded ? 8 : 6,
+    );
+
+    if (expanded) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              thumb,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: headerChildren,
+                ),
+              ),
+            ],
+          ),
+          if (tagSection != null) ...[const SizedBox(height: 10), tagSection],
+        ],
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        thumb,
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ...headerChildren,
+              if (tagSection != null) ...[
+                const SizedBox(height: 6),
+                tagSection,
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SourceBookRating extends StatelessWidget {
+  const _SourceBookRating({required this.rating, required this.expanded});
+
+  final double rating;
+  final bool expanded;
+
+  static String _format(double value) {
+    final clamped = value.clamp(0.0, 5.0).toDouble();
+    final two = clamped.toStringAsFixed(2);
+    if (two.endsWith('0')) {
+      return clamped.toStringAsFixed(1);
+    }
+    return two;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final starColor = isDark
+        ? const Color(0xFFFBBF24)
+        : const Color(0xFFB45309);
+    final emptyStarColor = cs.onSurfaceVariant.withAlpha(isDark ? 120 : 110);
+    final iconSize = expanded ? 15.0 : 13.0;
+    final halfSteps = (rating * 2).round().clamp(0, 10);
+    final label = _format(rating);
+
+    return Semantics(
+      label: '评分 $label 分（满分 5 分）',
+      child: ExcludeSemantics(
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 4,
+          runSpacing: 2,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List<Widget>.generate(5, (index) {
+                final threshold = (index + 1) * 2;
+                final IconData icon;
+                final Color color;
+                if (halfSteps >= threshold) {
+                  icon = Icons.star_rounded;
+                  color = starColor;
+                } else if (halfSteps == threshold - 1) {
+                  icon = Icons.star_half_rounded;
+                  color = starColor;
+                } else {
+                  icon = Icons.star_border_rounded;
+                  color = emptyStarColor;
+                }
+                return Icon(icon, size: iconSize, color: color);
+              }),
+            ),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: cs.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceBookTagSection extends StatefulWidget {
+  const _SourceBookTagSection({
+    super.key,
+    required this.identityKey,
+    required this.tags,
+    required this.expandedMode,
+  });
+
+  final String identityKey;
+  final List<_TagDisplay> tags;
+  final bool expandedMode;
+
+  @override
+  State<_SourceBookTagSection> createState() => _SourceBookTagSectionState();
+}
+
+class _SourceBookTagSectionState extends State<_SourceBookTagSection> {
+  bool _showAll = false;
+
+  @override
+  void didUpdateWidget(_SourceBookTagSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.identityKey != widget.identityKey ||
+        oldWidget.expandedMode != widget.expandedMode) {
+      _showAll = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final total = widget.tags.length;
+    if (total == 0) return const SizedBox.shrink();
+
+    final maxVisible = widget.expandedMode
+        ? (_showAll ? total : SourceBookLabel._expandedInitialMaxTags)
+        : SourceBookLabel._compactMaxTags;
+    final visibleCount = total > maxVisible ? maxVisible : total;
+    final remaining = total - visibleCount;
+    final canToggle =
+        widget.expandedMode && total > SourceBookLabel._expandedInitialMaxTags;
+
+    final chips = <Widget>[
+      for (var i = 0; i < visibleCount; i++)
+        _SourceBookTagChip(tag: widget.tags[i], expanded: widget.expandedMode),
+      if (!widget.expandedMode && remaining > 0)
+        Semantics(
+          label: '还有 $remaining 个标签',
+          child: ExcludeSemantics(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: cs.outlineVariant, width: 0.8),
+              ),
+              child: Text(
+                '+$remaining',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                  height: 1.2,
+                ),
+              ),
+            ),
+          ),
+        ),
+    ];
+
+    final wrap = Wrap(
+      spacing: widget.expandedMode ? 6 : 4,
+      runSpacing: widget.expandedMode ? 6 : 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: chips,
+    );
+
+    if (!canToggle) {
+      return wrap;
+    }
+
+    final toggleLabel = _showAll ? '收起标签' : '展开全部标签（+$remaining）';
+    return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          title,
-          maxLines: secondary == null ? 2 : 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            height: secondary == null ? 1.35 : 1.3,
-          ),
-        ),
-        if (secondary != null) ...[
-          const SizedBox(height: 2),
-          Text(
-            secondary,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: cs.onSurfaceVariant,
-              height: 1.25,
+        wrap,
+        const SizedBox(height: 6),
+        Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              setState(() {
+                _showAll = !_showAll;
+              });
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _showAll ? Icons.expand_less : Icons.expand_more,
+                    size: 16,
+                    color: cs.primary,
+                  ),
+                  const SizedBox(width: 2),
+                  Flexible(
+                    child: Text(
+                      toggleLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: cs.primary,
+                        fontWeight: FontWeight.w600,
+                        height: 1.2,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ],
+        ),
       ],
     );
+  }
+}
 
-    if (!hasCover) {
-      return textColumn;
-    }
+class _SourceBookTagChip extends StatelessWidget {
+  const _SourceBookTagChip({required this.tag, required this.expanded});
 
-    final identityKey = identityKeyOf(source, book, profileId: profileId);
-    final cacheKey = '$identityKey\u0000$cover';
-    final effectiveLibrary = library ?? VeneraLibrary.instance;
+  final _TagDisplay tag;
+  final bool expanded;
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        _SourceBookThumb(
-          key: ValueKey<String>(identityKey),
-          cacheKey: cacheKey,
-          source: source,
-          book: book,
-          library: effectiveLibrary,
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = SourceBookLabel._resolveTagColors(tag, theme);
+    final voteIcon = tag.vote == 'up'
+        ? Icons.thumb_up_alt_outlined
+        : tag.vote == 'down'
+        ? Icons.thumb_down_alt_outlined
+        : null;
+    final voteHint = tag.vote == 'up'
+        ? '，已赞同'
+        : tag.vote == 'down'
+        ? '，已反对'
+        : '';
+
+    return Semantics(
+      label: '${tag.label}$voteHint',
+      child: ExcludeSemantics(
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: expanded ? 8 : 6,
+            vertical: expanded ? 3 : 2,
+          ),
+          decoration: BoxDecoration(
+            color: colors.background,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: colors.border, width: 0.8),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (voteIcon != null) ...[
+                Icon(
+                  voteIcon,
+                  size: expanded ? 12 : 11,
+                  color: colors.foreground,
+                ),
+                const SizedBox(width: 3),
+              ],
+              Flexible(
+                child: Text(
+                  tag.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colors.foreground,
+                    fontWeight: tag.hasRealStyle
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-        const SizedBox(width: 10),
-        Expanded(child: textColumn),
-      ],
+      ),
     );
   }
 }
@@ -278,21 +928,24 @@ class _SourceBookThumb extends StatefulWidget {
     required this.source,
     required this.book,
     required this.library,
+    required this.width,
+    required this.height,
+    required this.borderRadius,
   });
 
   final String cacheKey;
   final VeneraSource source;
   final VeneraBook book;
   final VeneraLibrary library;
+  final double width;
+  final double height;
+  final double borderRadius;
 
   @override
   State<_SourceBookThumb> createState() => _SourceBookThumbState();
 }
 
 class _SourceBookThumbState extends State<_SourceBookThumb> {
-  static const double _width = 34;
-  static const double _height = 46;
-
   Uint8List? _bytes;
   bool _failed = false;
   int _loadSeq = 0;
@@ -424,18 +1077,25 @@ class _SourceBookThumbState extends State<_SourceBookThumb> {
   }
 
   Widget _placeholder(BuildContext context, {required bool failed}) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final iconSize = widget.width >= 70 ? 24.0 : 18.0;
     return Container(
-      width: _width,
-      height: _height,
+      width: widget.width,
+      height: widget.height,
       decoration: BoxDecoration(
         color: cs.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(widget.borderRadius),
+        border: Border.all(
+          color: cs.outlineVariant.withAlpha(isDark ? 96 : 130),
+          width: 0.75,
+        ),
       ),
       alignment: Alignment.center,
       child: Icon(
         failed ? Icons.broken_image_outlined : Icons.image_outlined,
-        size: 16,
+        size: iconSize,
         color: cs.outline,
       ),
     );
@@ -445,17 +1105,31 @@ class _SourceBookThumbState extends State<_SourceBookThumb> {
   Widget build(BuildContext context) {
     final bytes = _bytes;
     if (bytes != null) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(4),
-        child: Image.memory(
-          bytes,
-          width: _width,
-          height: _height,
-          fit: BoxFit.cover,
-          gaplessPlayback: true,
-          filterQuality: FilterQuality.low,
-          errorBuilder: (context, error, stackTrace) =>
-              _placeholder(context, failed: true),
+      final theme = Theme.of(context);
+      final cs = theme.colorScheme;
+      final isDark = theme.brightness == Brightness.dark;
+      return Container(
+        width: widget.width,
+        height: widget.height,
+        foregroundDecoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(widget.borderRadius),
+          border: Border.all(
+            color: cs.outlineVariant.withAlpha(isDark ? 96 : 130),
+            width: 0.75,
+          ),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(widget.borderRadius),
+          child: Image.memory(
+            bytes,
+            width: widget.width,
+            height: widget.height,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (context, error, stackTrace) =>
+                _placeholder(context, failed: true),
+          ),
         ),
       );
     }

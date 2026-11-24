@@ -28,10 +28,13 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
   bool get _isGuestActive =>
       _activeSource.profileId == VeneraLibrary.guestProfileId;
 
+  bool get _isEhGallery => widget.source.isEhGallery;
+
   bool get _canFormLogin =>
-      _capabilities != null &&
-      (_capabilities!.formLogin ||
-          (_capabilities!.login && !_capabilities!.webLogin));
+      _isEhGallery ||
+      (_capabilities != null &&
+          (_capabilities!.formLogin ||
+              (_capabilities!.login && !_capabilities!.webLogin)));
 
   bool get _canWebLogin => _capabilities != null && _capabilities!.webLogin;
 
@@ -44,13 +47,15 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
   final Map<String, _EhSiteCheckView> _siteChecks = {};
   final Map<String, _EhBalanceView> _balances = {};
   final Map<String, String> _balanceErrors = {};
-  String? _balanceLoadingProfile;
-  int _balanceEpoch = 0;
+  final Set<String> _balanceLoadingProfiles = {};
+  final Map<String, int> _balanceTokens = {};
 
-  bool get _isEhGallery => widget.source.isEhGallery;
+  final Map<String, _EhIgneousRefreshView> _igneousResults = {};
+  final Map<String, String> _igneousErrors = {};
+  final Set<String> _igneousLoadingProfiles = {};
+  final Map<String, int> _igneousTokens = {};
 
-  bool get _isDesktopPlatform =>
-      Platform.isLinux || Platform.isMacOS || Platform.isWindows;
+  int _ehRequestSeq = 0;
 
   @override
   void initState() {
@@ -66,11 +71,8 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       _legacyAccounts = const [];
       _legacyError = null;
       _importingLegacyId = null;
-      _siteChecks.clear();
-      _balances.clear();
-      _balanceErrors.clear();
-      _balanceLoadingProfile = null;
-      _balanceEpoch++;
+      _signedInMap = const {};
+      _clearAllEhState();
       _syncAccounts(rebuild: false);
       _capabilities = null;
       _capsError = null;
@@ -110,7 +112,27 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
         legacyError = _safeEhErrorText(e);
       }
     }
-    final validIds = {for (final account in accounts) account.id};
+    final enabledIds = {
+      for (final account in accounts)
+        if (account.enabled) account.id,
+    };
+    final staleIds =
+        <String>{
+          ..._siteChecks.keys,
+          ..._balances.keys,
+          ..._balanceErrors.keys,
+          ..._balanceLoadingProfiles,
+          ..._balanceTokens.keys,
+          ..._igneousResults.keys,
+          ..._igneousErrors.keys,
+          ..._igneousLoadingProfiles,
+          ..._igneousTokens.keys,
+        }..removeWhere(
+          (id) =>
+              enabledIds.contains(id) &&
+              (!_signedInMap.containsKey(id) ||
+                  _signedInMap[id] == signedIn[id]),
+        );
     void applyState() {
       _accounts = accounts;
       _activeSource = active;
@@ -118,13 +140,8 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       _proxySummaryMap = proxySummaries;
       _legacyAccounts = legacyAccounts;
       _legacyError = legacyError;
-      _siteChecks.removeWhere((id, _) => !validIds.contains(id));
-      _balances.removeWhere((id, _) => !validIds.contains(id));
-      _balanceErrors.removeWhere((id, _) => !validIds.contains(id));
-      if (_balanceLoadingProfile != null &&
-          !validIds.contains(_balanceLoadingProfile)) {
-        _balanceLoadingProfile = null;
-        _balanceEpoch++;
+      for (final id in staleIds) {
+        _clearProfileEhCache(id);
       }
     }
 
@@ -305,6 +322,7 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       ),
     );
     if (!mounted || result == null) return;
+    _clearProfileEhCache(account.id);
     _syncAccounts();
     if (_capsError != null && _activeSource.profileId == account.id) {
       _loadCapabilities();
@@ -481,6 +499,9 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       }
       _syncAccounts();
       if (loggedIn == true) {
+        if (_capsError != null) {
+          _loadCapabilities();
+        }
         _showSnack('「$name」已登录');
       }
     } finally {
@@ -525,37 +546,42 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
     _siteChecks.remove(profileId);
     _balances.remove(profileId);
     _balanceErrors.remove(profileId);
-    if (_balanceLoadingProfile == profileId) {
-      _balanceLoadingProfile = null;
-      _balanceEpoch++;
-    }
+    _balanceLoadingProfiles.remove(profileId);
+    _balanceTokens.remove(profileId);
+    _igneousResults.remove(profileId);
+    _igneousErrors.remove(profileId);
+    _igneousLoadingProfiles.remove(profileId);
+    _igneousTokens.remove(profileId);
   }
 
-  String _accountDisplayNameById(String profileId) {
-    for (final account in _accounts) {
-      if (account.id == profileId) {
-        return _displayName(account);
-      }
-    }
-    return _profileLabel(profileId);
+  void _clearAllEhState() {
+    _siteChecks.clear();
+    _balances.clear();
+    _balanceErrors.clear();
+    _balanceLoadingProfiles.clear();
+    _balanceTokens.clear();
+    _igneousResults.clear();
+    _igneousErrors.clear();
+    _igneousLoadingProfiles.clear();
+    _igneousTokens.clear();
   }
 
-  Future<void> _fetchActiveBalance() async {
-    if (!_isEhGallery || _busy || _isGuestActive) return;
-    final target = VeneraLibrary.instance.activeSource(widget.source);
+  Future<void> _fetchBalance(VeneraAccount account) async {
+    if (!_isEhGallery || _busy || !account.enabled) return;
+    final profileId = account.id;
+    final target = widget.source.withProfile(profileId);
     if (target.profileId == VeneraLibrary.guestProfileId) return;
-    final profileId = target.profileId;
-    if (_balanceLoadingProfile == profileId) return;
+    if (_balanceLoadingProfiles.contains(profileId)) return;
 
-    final epoch = ++_balanceEpoch;
+    final token = ++_ehRequestSeq;
     setState(() {
-      _balanceLoadingProfile = profileId;
+      _balanceTokens[profileId] = token;
+      _balanceLoadingProfiles.add(profileId);
       _balanceErrors.remove(profileId);
     });
     try {
-      final account = VeneraLibrary.instance.galleryAccount(target);
-      final result = await AccountBalanceChecker().check(account);
-      if (!mounted || epoch != _balanceEpoch) return;
+      final result = await VeneraLibrary.instance.galleryBalance(target);
+      if (!mounted || _balanceTokens[profileId] != token) return;
       setState(() {
         _balances[profileId] = _EhBalanceView(
           gp: result.gp == null ? null : '${result.gp}',
@@ -568,40 +594,48 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
         _balanceErrors.remove(profileId);
       });
     } catch (e) {
-      if (!mounted || epoch != _balanceEpoch) return;
+      if (!mounted || _balanceTokens[profileId] != token) return;
       final msg = _safeEhErrorText(e);
-      setState(() => _balanceErrors[profileId] = msg);
-      _showSnack('余额查询失败：$msg', isError: true);
+      setState(() {
+        _balances.remove(profileId);
+        _balanceErrors[profileId] = msg;
+      });
+      _showSnack('「${_displayName(account)}」余额查询失败：$msg', isError: true);
     } finally {
-      if (mounted && epoch == _balanceEpoch) {
-        setState(() => _balanceLoadingProfile = null);
+      if (mounted && _balanceTokens[profileId] == token) {
+        setState(() => _balanceLoadingProfiles.remove(profileId));
       }
     }
   }
 
-  Future<void> _openEhInspectPage() async {
-    if (!_isEhGallery || _busy || _isGuestActive) return;
-    final target = VeneraLibrary.instance.activeSource(widget.source);
+  Future<void> _openEhInspectPage(VeneraAccount account) async {
+    if (!_isEhGallery || _busy || !account.enabled) return;
+    final profileId = account.id;
+    final target = widget.source.withProfile(profileId);
     if (target.profileId == VeneraLibrary.guestProfileId) return;
-    final profileId = target.profileId;
-    final accountLabel = _accountDisplayNameById(profileId);
+    final accountLabel = _displayName(account);
+    final sourceSnapshot = widget.source;
 
     setState(() => _navigating = true);
     try {
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => _EhAccountInspectPage(
+            target: target,
             accountLabel: accountLabel,
-            loadAccount: () => VeneraLibrary.instance.galleryAccount(target),
             initialSiteCheck: _siteChecks[profileId],
             initialBalance: _balances[profileId],
+            runSiteCheckOnInit: true,
+            runBalanceCheckOnInit: false,
             onSiteCheckUpdated: (siteCheck) {
-              if (!mounted) return;
+              if (!mounted || widget.source != sourceSnapshot) return;
               setState(() => _siteChecks[profileId] = siteCheck);
             },
             onBalanceUpdated: (balance) {
-              if (!mounted) return;
+              if (!mounted || widget.source != sourceSnapshot) return;
               setState(() {
+                _balanceTokens.remove(profileId);
+                _balanceLoadingProfiles.remove(profileId);
                 _balances[profileId] = balance;
                 _balanceErrors.remove(profileId);
               });
@@ -618,131 +652,48 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
     }
   }
 
-  Future<void> _importCookieIntoActive(
-    VeneraSource target,
-    EhCookie cookie, {
-    required String sourceLabel,
-  }) async {
-    if (!_isEhGallery || _mutating) return;
+  Future<void> _refreshIgneous(VeneraAccount account) async {
+    if (!_isEhGallery || _busy || !account.enabled) return;
+    final profileId = account.id;
+    final target = widget.source.withProfile(profileId);
     if (target.profileId == VeneraLibrary.guestProfileId) return;
-    final name = _accountDisplayNameById(target.profileId);
+    if (_igneousLoadingProfiles.contains(profileId)) return;
 
-    setState(() => _mutating = true);
+    final token = ++_ehRequestSeq;
+    setState(() {
+      _igneousTokens[profileId] = token;
+      _igneousLoadingProfiles.add(profileId);
+      _igneousResults.remove(profileId);
+      _igneousErrors.remove(profileId);
+    });
     try {
-      await VeneraLibrary.instance.importGalleryCookie(target, cookie);
-      if (!mounted) return;
-      _clearProfileEhCache(target.profileId);
-      _syncAccounts();
-      if (_capsError != null) {
-        _loadCapabilities();
-      }
-      final hasEx = (cookie.igneous ?? '').trim().isNotEmpty;
+      final issued = await VeneraLibrary.instance.refreshIgneous(target);
+      if (!mounted || _igneousTokens[profileId] != token) return;
+      final name = _displayName(account);
+      setState(() {
+        _igneousResults[profileId] = _EhIgneousRefreshView(
+          issued: issued,
+          checkedAt: DateTime.now(),
+        );
+        _igneousErrors.remove(profileId);
+        _siteChecks.remove(profileId);
+      });
       _showSnack(
-        hasEx
-            ? '已从$sourceLabel为「$name」导入 Cookie（含 ExHentai 凭据）'
-            : '已从$sourceLabel为「$name」导入 Cookie',
+        issued ? '「$name」刷新 igneous：已获取站点签发值' : '「$name」刷新 igneous：站点未签发',
       );
     } catch (e) {
-      if (!mounted) return;
-      _syncAccounts();
-      _showSnack('导入 Cookie 失败：${_safeEhErrorText(e)}', isError: true);
+      if (!mounted || _igneousTokens[profileId] != token) return;
+      final msg = _safeEhErrorText(e);
+      setState(() {
+        _igneousResults.remove(profileId);
+        _igneousErrors[profileId] = msg;
+      });
+      _showSnack('「${_displayName(account)}」刷新 igneous 失败：$msg', isError: true);
     } finally {
-      if (mounted) {
-        setState(() => _mutating = false);
+      if (mounted && _igneousTokens[profileId] == token) {
+        setState(() => _igneousLoadingProfiles.remove(profileId));
       }
     }
-  }
-
-  Future<void> _importCookieFromClipboard() async {
-    if (!_isEhGallery || _busy || _isGuestActive) return;
-    final target = VeneraLibrary.instance.activeSource(widget.source);
-    if (target.profileId == VeneraLibrary.guestProfileId) return;
-
-    EhCookie? cookie;
-    setState(() => _navigating = true);
-    try {
-      final data = await Clipboard.getData(Clipboard.kTextPlain);
-      if (!mounted) return;
-      final rawText = data?.text?.trim() ?? '';
-      if (rawText.isEmpty) {
-        _showSnack('剪贴板为空，请先复制 E-Hentai Cookie 后再试', isError: true);
-        return;
-      }
-      final parsed = _parseClipboardEhCookie(rawText);
-      if (parsed == null) {
-        _showSnack(
-          '剪贴板中未识别到有效的 E-Hentai Cookie（需包含 ipb_member_id 与 ipb_pass_hash）',
-          isError: true,
-        );
-        return;
-      }
-      final name = _accountDisplayNameById(target.profileId);
-      final alreadySignedIn = _signedInMap[target.profileId] ?? false;
-      if (alreadySignedIn) {
-        final confirmed = await _confirmAction(
-          title: '覆盖当前账号 Cookie',
-          message: '当前账号「$name」已有登录状态，导入剪贴板 Cookie 将覆盖现有登录凭据，是否继续？',
-          confirmLabel: '覆盖并导入',
-        );
-        if (!mounted || !confirmed) return;
-      }
-      cookie = parsed;
-    } catch (e) {
-      if (!mounted) return;
-      _showSnack('读取剪贴板失败：${_safeEhErrorText(e)}', isError: true);
-      return;
-    } finally {
-      if (mounted) {
-        setState(() => _navigating = false);
-      }
-    }
-
-    if (!mounted) return;
-    await _importCookieIntoActive(target, cookie, sourceLabel: '剪贴板');
-  }
-
-  Future<void> _importCookieFromBrowser() async {
-    if (!_isEhGallery || !_isDesktopPlatform || _busy || _isGuestActive) {
-      return;
-    }
-    final target = VeneraLibrary.instance.activeSource(widget.source);
-    if (target.profileId == VeneraLibrary.guestProfileId) return;
-
-    EhCookie? cookie;
-    setState(() => _navigating = true);
-    try {
-      cookie = await showModalBottomSheet<EhCookie>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (_) => const BrowserImportSheet(),
-      );
-      if (!mounted || cookie == null) return;
-      final name = _accountDisplayNameById(target.profileId);
-      final alreadySignedIn = _signedInMap[target.profileId] ?? false;
-      if (alreadySignedIn) {
-        final confirmed = await _confirmAction(
-          title: '覆盖当前账号 Cookie',
-          message: '当前账号「$name」已有登录状态，从桌面浏览器导入的 Cookie 将覆盖现有登录凭据，是否继续？',
-          confirmLabel: '覆盖并导入',
-        );
-        if (!mounted || !confirmed) {
-          cookie = null;
-          return;
-        }
-      }
-    } catch (e) {
-      if (!mounted) return;
-      _showSnack('打开浏览器导入失败：${_safeEhErrorText(e)}', isError: true);
-      return;
-    } finally {
-      if (mounted) {
-        setState(() => _navigating = false);
-      }
-    }
-
-    if (!mounted) return;
-    await _importCookieIntoActive(target, cookie, sourceLabel: '桌面浏览器');
   }
 
   Future<void> _importLegacyAccount(Account legacy) async {
@@ -779,283 +730,39 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
     }
   }
 
-  Widget _buildEhActiveToolsSection(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final profileId = _activeSource.profileId;
-    final isGuest = _isGuestActive;
-    final signedIn = !isGuest && (_signedInMap[profileId] ?? false);
-    final siteCheck = isGuest ? null : _siteChecks[profileId];
-    final balance = isGuest ? null : _balances[profileId];
-    final balanceError = isGuest ? null : _balanceErrors[profileId];
-    final isLoadingBalance = !isGuest && _balanceLoadingProfile == profileId;
-    final activeName = isGuest ? '访客模式' : _accountDisplayNameById(profileId);
-    final checkedUsername = siteCheck?.username?.trim() ?? '';
-
-    return WorkspaceSection(
-      title: '当前账号校验与 Cookie 导入',
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    isGuest ? Icons.person_off_outlined : Icons.shield_outlined,
-                    size: 20,
-                    color: isGuest ? cs.onSurfaceVariant : cs.primary,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      isGuest ? '当前为访客模式' : '当前账号：$activeName',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (!isGuest) ...[
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _StatusBadge(
-                      label: signedIn ? '已登录' : '未登录',
-                      icon: signedIn ? Icons.verified_user_outlined : null,
-                      backgroundColor: signedIn
-                          ? cs.secondaryContainer
-                          : cs.surface,
-                      foregroundColor: signedIn
-                          ? cs.onSecondaryContainer
-                          : cs.onSurfaceVariant,
-                      borderColor: signedIn ? null : cs.outlineVariant,
-                    ),
-                    if (siteCheck != null) ...[
-                      _StatusBadge(
-                        label: siteCheck.loggedIn ? '站点校验有效' : '站点校验无效',
-                        backgroundColor: siteCheck.loggedIn
-                            ? cs.primaryContainer
-                            : cs.errorContainer,
-                        foregroundColor: siteCheck.loggedIn
-                            ? cs.onPrimaryContainer
-                            : cs.onErrorContainer,
-                      ),
-                      _StatusBadge(
-                        label: siteCheck.exhentaiOk
-                            ? 'ExHentai 可用'
-                            : 'ExHentai 不可用',
-                        backgroundColor: siteCheck.exhentaiOk
-                            ? cs.secondaryContainer
-                            : cs.surface,
-                        foregroundColor: siteCheck.exhentaiOk
-                            ? cs.onSecondaryContainer
-                            : cs.onSurfaceVariant,
-                        borderColor: siteCheck.exhentaiOk
-                            ? null
-                            : cs.outlineVariant,
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-              const SizedBox(height: 10),
-              if (isGuest)
-                Text(
-                  '请先新建或启用一个账号，再进行站点校验、余额查询或 Cookie 导入。',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    height: 1.45,
-                  ),
-                )
-              else if (isLoadingBalance)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: cs.outlineVariant.withAlpha(110)),
-                  ),
-                  child: Row(
-                    children: [
-                      const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          '正在查询当前账号余额…',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else if (balanceError != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.errorContainer,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: cs.error.withAlpha(90)),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.error_outline,
-                        size: 18,
-                        color: cs.onErrorContainer,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '余额查询失败：$balanceError',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: cs.onErrorContainer,
-                            height: 1.4,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: _busy ? null : _fetchActiveBalance,
-                        child: const Text('重试'),
-                      ),
-                    ],
-                  ),
-                )
-              else if (siteCheck != null || balance != null)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: cs.outlineVariant.withAlpha(110)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (siteCheck != null)
-                        Text(
-                          '最近校验：${siteCheck.loggedIn ? '登录有效' : '登录无效'}'
-                          '${checkedUsername.isNotEmpty ? '（$checkedUsername）' : ''}'
-                          ' · ExHentai ${siteCheck.exhentaiOk ? '可用' : '不可用'}'
-                          ' · ${_formatInspectTime(siteCheck.checkedAt)}',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: cs.onSurface,
-                            height: 1.4,
-                          ),
-                        ),
-                      if (siteCheck != null && balance != null)
-                        const SizedBox(height: 8),
-                      if (balance != null) ...[
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            _EhMetricChip(
-                              label: 'GP',
-                              value: balance.gp ?? '未获取',
-                            ),
-                            _EhMetricChip(
-                              label: 'Credits',
-                              value: balance.credits ?? '未获取',
-                            ),
-                            if (balance.hath != null)
-                              _EhMetricChip(
-                                label: 'Hath',
-                                value: balance.hath!,
-                              ),
-                          ],
-                        ),
-                        if (!balance.complete && balance.notes.isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            _redactCookieTokens(balance.notes.join('；')),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: cs.onSurfaceVariant,
-                              height: 1.4,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ],
-                  ),
-                )
-              else
-                Text(
-                  signedIn
-                      ? '可随时校验当前账号的 E-Hentai / ExHentai 访问状态与余额，或重新导入 Cookie。为保护安全，页面不会明文展示 Cookie。'
-                      : '当前账号尚未登录，可使用上方「网页登录」，或直接从剪贴板 / 桌面浏览器导入 Cookie。',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    height: 1.45,
-                  ),
-                ),
-              const SizedBox(height: 12),
-              Divider(height: 1, color: cs.outlineVariant.withAlpha(110)),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: _busy || isGuest ? null : _openEhInspectPage,
-                    icon: const Icon(Icons.fact_check_outlined, size: 17),
-                    label: const Text('站点校验'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _busy || isGuest || isLoadingBalance
-                        ? null
-                        : _fetchActiveBalance,
-                    icon: const Icon(
-                      Icons.account_balance_wallet_outlined,
-                      size: 17,
-                    ),
-                    label: Text(isLoadingBalance ? '查询中...' : '查询余额'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _busy || isGuest
-                        ? null
-                        : _importCookieFromClipboard,
-                    icon: const Icon(Icons.content_paste_outlined, size: 17),
-                    label: const Text('剪贴板导入 Cookie'),
-                  ),
-                  if (_isDesktopPlatform)
-                    OutlinedButton.icon(
-                      onPressed: _busy || isGuest
-                          ? null
-                          : _importCookieFromBrowser,
-                      icon: const Icon(
-                        Icons.desktop_windows_outlined,
-                        size: 17,
-                      ),
-                      label: const Text('桌面浏览器导入'),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
+  Widget _buildAccountCard(VeneraAccount account, {required bool isCurrent}) {
+    final id = account.id;
+    return _AccountCard(
+      key: ValueKey(id),
+      account: account,
+      accountSource: widget.source.withProfile(id),
+      displayName: _displayName(account),
+      isCurrent: isCurrent,
+      isEhGallery: _isEhGallery,
+      signedIn: _signedInMap[id] ?? false,
+      proxySummary: _proxySummaryMap[id],
+      loadingCaps: _loadingCaps && _capabilities == null,
+      canFormLogin: _canFormLogin,
+      canWebLogin: _canWebLogin,
+      busy: _busy,
+      siteCheck: _siteChecks[id],
+      balance: _balances[id],
+      balanceError: _balanceErrors[id],
+      loadingBalance: _balanceLoadingProfiles.contains(id),
+      igneousRefresh: _igneousResults[id],
+      igneousError: _igneousErrors[id],
+      refreshingIgneous: _igneousLoadingProfiles.contains(id),
+      onSelect: () => _selectAccount(account),
+      onToggleEnabled: (enabled) => _toggleAccountEnabled(account, enabled),
+      onFormLogin: () => _openLoginPage(account, web: false),
+      onWebLogin: () => _openLoginPage(account, web: true),
+      onSiteCheck: () => _openEhInspectPage(account),
+      onFetchBalance: () => _fetchBalance(account),
+      onRefreshIgneous: () => _refreshIgneous(account),
+      onLogout: () => _confirmLogout(account),
+      onProxy: () => _openProxyDialog(account),
+      onRename: () => _openRenameDialog(account),
+      onRemove: () => _confirmRemove(account),
     );
   }
 
@@ -1338,42 +1045,23 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
                     ? [_buildEmptyState(context)]
                     : [
                         for (var i = 0; i < _accounts.length; i++)
-                          _AccountCard(
-                            key: ValueKey(_accounts[i].id),
-                            account: _accounts[i],
-                            displayName: _displayName(_accounts[i]),
+                          _buildAccountCard(
+                            _accounts[i],
                             isCurrent: i == currentIndex,
-                            signedIn: _signedInMap[_accounts[i].id] ?? false,
-                            proxySummary: _proxySummaryMap[_accounts[i].id],
-                            loadingCaps: _loadingCaps && _capabilities == null,
-                            canFormLogin: _canFormLogin,
-                            canWebLogin: _canWebLogin,
-                            busy: _busy,
-                            onSelect: () => _selectAccount(_accounts[i]),
-                            onToggleEnabled: (enabled) =>
-                                _toggleAccountEnabled(_accounts[i], enabled),
-                            onFormLogin: () =>
-                                _openLoginPage(_accounts[i], web: false),
-                            onWebLogin: () =>
-                                _openLoginPage(_accounts[i], web: true),
-                            onLogout: () => _confirmLogout(_accounts[i]),
-                            onProxy: () => _openProxyDialog(_accounts[i]),
-                            onRename: () => _openRenameDialog(_accounts[i]),
-                            onRemove: () => _confirmRemove(_accounts[i]),
                           ),
                       ],
               ),
-              if (_isEhGallery) ...[
+              if (_isEhGallery &&
+                  (_legacyError != null || _legacyAccounts.isNotEmpty)) ...[
                 const SizedBox(height: 16),
-                _buildEhActiveToolsSection(context),
-                if (_legacyError != null || _legacyAccounts.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  _buildLegacyAccountsSection(context),
-                ],
+                _buildLegacyAccountsSection(context),
               ],
             ],
           ),
-          if (_loadingCaps || _mutating || _balanceLoadingProfile != null)
+          if (_loadingCaps ||
+              _mutating ||
+              _balanceLoadingProfiles.isNotEmpty ||
+              _igneousLoadingProfiles.isNotEmpty)
             const Positioned(
               top: 0,
               left: 0,
@@ -1390,18 +1078,30 @@ class _AccountCard extends StatelessWidget {
   const _AccountCard({
     super.key,
     required this.account,
+    required this.accountSource,
     required this.displayName,
     required this.isCurrent,
+    required this.isEhGallery,
     required this.signedIn,
     required this.proxySummary,
     required this.loadingCaps,
     required this.canFormLogin,
     required this.canWebLogin,
     required this.busy,
+    this.siteCheck,
+    this.balance,
+    this.balanceError,
+    this.loadingBalance = false,
+    this.igneousRefresh,
+    this.igneousError,
+    this.refreshingIgneous = false,
     required this.onSelect,
     required this.onToggleEnabled,
     required this.onFormLogin,
     required this.onWebLogin,
+    this.onSiteCheck,
+    this.onFetchBalance,
+    this.onRefreshIgneous,
     required this.onLogout,
     required this.onProxy,
     required this.onRename,
@@ -1409,22 +1109,247 @@ class _AccountCard extends StatelessWidget {
   });
 
   final VeneraAccount account;
+  final VeneraSource accountSource;
   final String displayName;
   final bool isCurrent;
+  final bool isEhGallery;
   final bool signedIn;
   final String? proxySummary;
   final bool loadingCaps;
   final bool canFormLogin;
   final bool canWebLogin;
   final bool busy;
+  final _EhSiteCheckView? siteCheck;
+  final _EhBalanceView? balance;
+  final String? balanceError;
+  final bool loadingBalance;
+  final _EhIgneousRefreshView? igneousRefresh;
+  final String? igneousError;
+  final bool refreshingIgneous;
   final VoidCallback onSelect;
   final ValueChanged<bool> onToggleEnabled;
   final VoidCallback onFormLogin;
   final VoidCallback onWebLogin;
+  final VoidCallback? onSiteCheck;
+  final VoidCallback? onFetchBalance;
+  final VoidCallback? onRefreshIgneous;
   final VoidCallback onLogout;
   final VoidCallback onProxy;
   final VoidCallback onRename;
   final VoidCallback onRemove;
+
+  Widget _buildInlineError(
+    BuildContext context, {
+    required String message,
+    required VoidCallback? onRetry,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: cs.errorContainer,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: cs.error.withAlpha(90)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.error_outline, size: 17, color: cs.onErrorContainer),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: cs.onErrorContainer,
+                height: 1.4,
+              ),
+            ),
+          ),
+          if (onRetry != null) ...[
+            const SizedBox(width: 8),
+            TextButton(onPressed: onRetry, child: const Text('重试')),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget? _buildEhStatusPanel(BuildContext context) {
+    if (!isEhGallery || !account.enabled) return null;
+    final siteCheck = this.siteCheck;
+    final balance = this.balance;
+    final balanceError = this.balanceError;
+    final igneousRefresh = this.igneousRefresh;
+    final igneousError = this.igneousError;
+    final hasAny =
+        siteCheck != null ||
+        loadingBalance ||
+        balanceError != null ||
+        balance != null ||
+        refreshingIgneous ||
+        igneousError != null ||
+        igneousRefresh != null;
+    if (!hasAny) return null;
+
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final items = <Widget>[];
+
+    if (siteCheck != null) {
+      final checkedUsername = siteCheck.username?.trim() ?? '';
+      items.add(
+        Text(
+          '最近校验：${siteCheck.loggedIn ? '登录有效' : '登录无效'}'
+          '${checkedUsername.isNotEmpty ? '（$checkedUsername）' : ''}'
+          ' · ExHentai ${siteCheck.exhentaiOk ? '可用' : '不可用'}'
+          ' · ${_formatInspectTime(siteCheck.checkedAt)}',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: cs.onSurface,
+            height: 1.4,
+          ),
+        ),
+      );
+    }
+
+    if (loadingBalance) {
+      items.add(
+        Row(
+          children: [
+            const SizedBox(
+              width: 15,
+              height: 15,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '正在查询余额…',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    } else if (balanceError != null) {
+      items.add(
+        _buildInlineError(
+          context,
+          message: '余额查询失败：$balanceError',
+          onRetry: busy ? null : onFetchBalance,
+        ),
+      );
+    } else if (balance != null) {
+      items.add(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                _EhMetricChip(label: 'GP', value: balance.gp ?? '未获取'),
+                _EhMetricChip(
+                  label: 'Credits',
+                  value: balance.credits ?? '未获取',
+                ),
+                if (balance.hath != null)
+                  _EhMetricChip(label: 'Hath', value: balance.hath!),
+              ],
+            ),
+            if (balance.notes.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                _redactCookieTokens(balance.notes.join('；')),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    if (refreshingIgneous) {
+      items.add(
+        Row(
+          children: [
+            const SizedBox(
+              width: 15,
+              height: 15,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '正在刷新 igneous…',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    } else if (igneousError != null) {
+      items.add(
+        _buildInlineError(
+          context,
+          message: '刷新 igneous 失败：$igneousError',
+          onRetry: busy ? null : onRefreshIgneous,
+        ),
+      );
+    } else if (igneousRefresh != null) {
+      items.add(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              igneousRefresh.issued
+                  ? Icons.check_circle_outline
+                  : Icons.info_outline,
+              size: 16,
+              color: igneousRefresh.issued ? cs.primary : cs.onSurfaceVariant,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '刷新 igneous：'
+                '${igneousRefresh.issued ? '已获取站点签发值' : '站点未签发'}'
+                ' · ${_formatInspectTime(igneousRefresh.checkedAt)}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurface,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cs.outlineVariant.withAlpha(110)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const SizedBox(height: 8),
+            items[i],
+          ],
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1435,6 +1360,9 @@ class _AccountCard extends StatelessWidget {
     final initial = trimmedName.isEmpty
         ? '?'
         : trimmedName.characters.first.toUpperCase();
+    final siteCheck = this.siteCheck;
+    final igneousRefresh = this.igneousRefresh;
+    final ehStatusPanel = _buildEhStatusPanel(context);
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
@@ -1527,8 +1455,44 @@ class _AccountCard extends StatelessWidget {
                   backgroundColor: cs.tertiaryContainer,
                   foregroundColor: cs.onTertiaryContainer,
                 ),
+              if (isEhGallery && account.enabled && siteCheck != null) ...[
+                _StatusBadge(
+                  label: siteCheck.loggedIn ? '站点校验有效' : '站点校验无效',
+                  backgroundColor: siteCheck.loggedIn
+                      ? cs.primaryContainer
+                      : cs.errorContainer,
+                  foregroundColor: siteCheck.loggedIn
+                      ? cs.onPrimaryContainer
+                      : cs.onErrorContainer,
+                ),
+                _StatusBadge(
+                  label: siteCheck.exhentaiOk ? 'ExHentai 可用' : 'ExHentai 不可用',
+                  backgroundColor: siteCheck.exhentaiOk
+                      ? cs.secondaryContainer
+                      : cs.surface,
+                  foregroundColor: siteCheck.exhentaiOk
+                      ? cs.onSecondaryContainer
+                      : cs.onSurfaceVariant,
+                  borderColor: siteCheck.exhentaiOk ? null : cs.outlineVariant,
+                ),
+              ],
+              if (isEhGallery && account.enabled && igneousRefresh != null)
+                _StatusBadge(
+                  label: igneousRefresh.issued ? 'igneous 已签发' : 'igneous 未签发',
+                  backgroundColor: igneousRefresh.issued
+                      ? cs.secondaryContainer
+                      : cs.surface,
+                  foregroundColor: igneousRefresh.issued
+                      ? cs.onSecondaryContainer
+                      : cs.onSurfaceVariant,
+                  borderColor: igneousRefresh.issued ? null : cs.outlineVariant,
+                ),
             ],
           ),
+          if (ehStatusPanel != null) ...[
+            const SizedBox(height: 10),
+            ehStatusPanel,
+          ],
           const SizedBox(height: 14),
           Wrap(
             spacing: 8,
@@ -1545,11 +1509,7 @@ class _AccountCard extends StatelessWidget {
                 OutlinedButton.icon(
                   onPressed: busy ? null : onFormLogin,
                   icon: const Icon(Icons.login, size: 17),
-                  label: Text(
-                    bothLoginModes
-                        ? (signedIn ? '重新登录' : '账号登录')
-                        : (signedIn ? '重新登录' : '登录'),
-                  ),
+                  label: Text(signedIn ? '重新登录' : '账号登录'),
                 ),
               if (account.enabled && canWebLogin)
                 OutlinedButton.icon(
@@ -1577,6 +1537,55 @@ class _AccountCard extends StatelessWidget {
                     ),
                   ),
                 ),
+              if (account.enabled &&
+                  accountSource.profileId != VeneraLibrary.guestProfileId)
+                IgnorePointer(
+                  ignoring: busy,
+                  child: ExcludeFocus(
+                    excluding: busy,
+                    child: Opacity(
+                      opacity: busy ? 0.5 : 1,
+                      child: _SourceProbeButton(
+                        source: accountSource,
+                        account: true,
+                      ),
+                    ),
+                  ),
+                ),
+              if (account.enabled && isEhGallery) ...[
+                OutlinedButton.icon(
+                  onPressed: busy ? null : onSiteCheck,
+                  icon: const Icon(Icons.fact_check_outlined, size: 17),
+                  label: const Text('站点校验'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy || loadingBalance ? null : onFetchBalance,
+                  icon: loadingBalance
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(
+                          Icons.account_balance_wallet_outlined,
+                          size: 17,
+                        ),
+                  label: Text(loadingBalance ? '查询中...' : '查询余额'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy || refreshingIgneous
+                      ? null
+                      : onRefreshIgneous,
+                  icon: refreshingIgneous
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh, size: 17),
+                  label: Text(refreshingIgneous ? '刷新中...' : '刷新 igneous'),
+                ),
+              ],
               if (signedIn)
                 TextButton.icon(
                   onPressed: busy ? null : onLogout,
@@ -1812,6 +1821,13 @@ class _EhBalanceView {
   final DateTime checkedAt;
 }
 
+class _EhIgneousRefreshView {
+  const _EhIgneousRefreshView({required this.issued, required this.checkedAt});
+
+  final bool issued;
+  final DateTime checkedAt;
+}
+
 class _EhMetricChip extends StatelessWidget {
   const _EhMetricChip({required this.label, required this.value});
 
@@ -2014,18 +2030,22 @@ class _LegacyAccountTile extends StatelessWidget {
 
 class _EhAccountInspectPage extends StatefulWidget {
   const _EhAccountInspectPage({
+    required this.target,
     required this.accountLabel,
-    required this.loadAccount,
     this.initialSiteCheck,
     this.initialBalance,
+    this.runSiteCheckOnInit = true,
+    this.runBalanceCheckOnInit = false,
     this.onSiteCheckUpdated,
     this.onBalanceUpdated,
   });
 
+  final VeneraSource target;
   final String accountLabel;
-  final Account Function() loadAccount;
   final _EhSiteCheckView? initialSiteCheck;
   final _EhBalanceView? initialBalance;
+  final bool runSiteCheckOnInit;
+  final bool runBalanceCheckOnInit;
   final ValueChanged<_EhSiteCheckView>? onSiteCheckUpdated;
   final ValueChanged<_EhBalanceView>? onBalanceUpdated;
 
@@ -2035,12 +2055,12 @@ class _EhAccountInspectPage extends StatefulWidget {
 
 class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
   _EhSiteCheckView? _siteCheck;
-  bool _siteLoading = true;
+  bool _siteLoading = false;
   String? _siteError;
   int _siteEpoch = 0;
 
   _EhBalanceView? _balance;
-  bool _balanceLoading = true;
+  bool _balanceLoading = false;
   String? _balanceError;
   int _balanceEpoch = 0;
 
@@ -2051,8 +2071,14 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
     super.initState();
     _siteCheck = widget.initialSiteCheck;
     _balance = widget.initialBalance;
-    _runSiteCheck(initial: true);
-    _runBalanceCheck(initial: true);
+    if (widget.runSiteCheckOnInit) {
+      _siteLoading = true;
+      _runSiteCheck(initial: true);
+    }
+    if (widget.runBalanceCheckOnInit) {
+      _balanceLoading = true;
+      _runBalanceCheck(initial: true);
+    }
   }
 
   Future<void> _runSiteCheck({bool initial = false}) async {
@@ -2065,8 +2091,13 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
       });
     }
     try {
-      final account = await Future<Account>.microtask(widget.loadAccount);
-      final result = await AccountChecker().check(account);
+      if (initial) {
+        await Future<void>.microtask(() {});
+        if (!mounted || epoch != _siteEpoch) return;
+      }
+      final result = await VeneraLibrary.instance.checkGallerySites(
+        widget.target,
+      );
       if (!mounted || epoch != _siteEpoch) return;
       final view = _EhSiteCheckView(
         loggedIn: result.loggedIn,
@@ -2100,8 +2131,11 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
       });
     }
     try {
-      final account = await Future<Account>.microtask(widget.loadAccount);
-      final result = await AccountBalanceChecker().check(account);
+      if (initial) {
+        await Future<void>.microtask(() {});
+        if (!mounted || epoch != _balanceEpoch) return;
+      }
+      final result = await VeneraLibrary.instance.galleryBalance(widget.target);
       if (!mounted || epoch != _balanceEpoch) return;
       final view = _EhBalanceView(
         gp: result.gp == null ? null : '${result.gp}',
@@ -2350,6 +2384,23 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                     label: const Text('重新校验'),
                   ),
                 ),
+              ] else ...[
+                Text(
+                  '尚未执行站点校验，可点击下方按钮校验 E-Hentai 登录状态与 ExHentai 访问权限。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _runSiteCheck,
+                    icon: const Icon(Icons.fact_check_outlined, size: 17),
+                    label: const Text('站点校验'),
+                  ),
+                ),
               ],
             ],
           ),
@@ -2495,6 +2546,26 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                     label: const Text('重新查询'),
                   ),
                 ),
+              ] else ...[
+                Text(
+                  '尚未查询余额，可点击下方按钮获取 GP / Credits / Hath。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _runBalanceCheck,
+                    icon: const Icon(
+                      Icons.account_balance_wallet_outlined,
+                      size: 17,
+                    ),
+                    label: const Text('查询余额'),
+                  ),
+                ),
               ],
             ],
           ),
@@ -2549,7 +2620,7 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '当前账号：${widget.accountLabel}',
+                              '账号：${widget.accountLabel}',
                               style: theme.textTheme.titleSmall?.copyWith(
                                 fontWeight: FontWeight.w600,
                               ),

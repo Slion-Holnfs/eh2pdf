@@ -18,6 +18,7 @@ import 'source_book_label.dart';
 import 'browser_import_sheet.dart';
 part 'source_accounts_page.dart';
 part 'source_panel_batch.dart';
+part 'source_probe_button.dart';
 
 enum _EntryTab { id, link }
 
@@ -777,15 +778,35 @@ class _SourcePanelState extends State<SourcePanel> {
     }
   }
 
+  VeneraBook? _detailsFallbackBook;
+  int? _detailsFallbackGen;
+  int? _detailsFallbackSessionGen;
+
+  VeneraBook? get _currentDetailsFallbackBook =>
+      (_detailsFallbackBook != null &&
+          _detailsInput != null &&
+          _detailsFallbackGen == _detailsGen &&
+          _detailsFallbackSessionGen == _sessionGen)
+      ? _detailsFallbackBook
+      : null;
+
+  void _clearDetailsFallback() {
+    _detailsFallbackBook = null;
+    _detailsFallbackGen = null;
+    _detailsFallbackSessionGen = null;
+  }
+
   Future<void> _openDetails(
     String rawInput, {
     required bool byLink,
     String? titleHint,
+    VeneraBook? fallbackBook,
   }) async {
     final input = rawInput.trim();
     if (input.isEmpty) {
       setState(() {
         _clearDetailsState();
+        _clearDetailsFallback();
         _detailsError = byLink ? '请输入作品链接' : '请输入作品 ID';
       });
       return;
@@ -793,21 +814,30 @@ class _SourcePanelState extends State<SourcePanel> {
     final sGen = _sessionGen;
     final gen = ++_detailsGen;
     final source = _activeSource;
+    final effectiveTitleHint = titleHint?.trim().isNotEmpty == true
+        ? titleHint
+        : (fallbackBook != null && fallbackBook.title.trim().isNotEmpty
+              ? fallbackBook.title
+              : titleHint);
     setState(() {
       _details = null;
       _detailsInput = input;
       _detailsByLink = byLink;
-      _detailsTitleHint = titleHint;
+      _detailsTitleHint = effectiveTitleHint;
+      _detailsFallbackBook = fallbackBook;
+      _detailsFallbackGen = gen;
+      _detailsFallbackSessionGen = sGen;
       _detailsError = null;
       _detailsLoading = true;
       _selectedChapters = {};
       _submitting = false;
     });
     try {
-      final d = byLink
+      final fetched = byLink
           ? await VeneraLibrary.instance.detailsByLink(source, input)
           : await VeneraLibrary.instance.detailsById(source, input);
       if (!mounted || sGen != _sessionGen || gen != _detailsGen) return;
+      final d = fetched.withFallback(fallbackBook);
       setState(() {
         _details = d;
         _detailsLoading = false;
@@ -883,6 +913,7 @@ class _SourcePanelState extends State<SourcePanel> {
           bookTitle,
           options,
           quality: quality,
+          metadata: d,
         );
         if (!mounted || sGen != _sessionGen) return;
         _showSnack('已加入任务：$bookTitle');
@@ -917,6 +948,7 @@ class _SourcePanelState extends State<SourcePanel> {
           '$bookTitle - $chTitle',
           options,
           quality: quality,
+          metadata: d,
         );
         count++;
       }
@@ -980,13 +1012,6 @@ class _SourcePanelState extends State<SourcePanel> {
   Widget _buildHomeHeader(ThemeData theme) {
     final caps = _caps;
     final busy = _capsLoading || _qualityBusy;
-    final showActions =
-        caps != null &&
-        (caps.search ||
-            caps.favorites ||
-            _hasLoginCapability(caps) ||
-            caps.settings ||
-            (caps.quality != null && caps.quality!.options.isNotEmpty));
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1020,50 +1045,51 @@ class _SourcePanelState extends State<SourcePanel> {
             children: [_buildAccountStatusChip(theme, showLoginState: true)],
           ),
         ],
-        if (showActions) ...[
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (caps.search)
-                FilledButton.tonalIcon(
-                  onPressed: busy
-                      ? null
-                      : () => _openBrowsePage(_SourcePanelMode.search),
-                  icon: const Icon(Icons.search, size: 16),
-                  label: const Text('搜索'),
-                  style: _compactBtnStyle,
-                ),
-              if (caps.favorites)
-                FilledButton.tonalIcon(
-                  onPressed: busy
-                      ? null
-                      : () => _openBrowsePage(_SourcePanelMode.favorites),
-                  icon: const Icon(Icons.bookmarks_outlined, size: 16),
-                  label: const Text('收藏夹'),
-                  style: _compactBtnStyle,
-                ),
-              if (_hasLoginCapability(caps))
-                OutlinedButton.icon(
-                  onPressed: busy ? null : _openAccountsPage,
-                  icon: const Icon(Icons.manage_accounts_outlined, size: 16),
-                  label: const Text('账号管理'),
-                  style: _compactBtnStyle,
-                ),
-              if (caps.settings)
-                OutlinedButton.icon(
-                  onPressed: busy ? null : _openSettings,
-                  icon: const Icon(Icons.tune, size: 16),
-                  label: const Text('图源设置'),
-                  style: _compactBtnStyle,
-                ),
-              if (caps.quality != null && caps.quality!.options.isNotEmpty)
-                _buildQualityControl(theme, caps.quality!, busy),
-            ],
-          ),
-        ],
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (caps != null && caps.search)
+              FilledButton.tonalIcon(
+                onPressed: busy
+                    ? null
+                    : () => _openBrowsePage(_SourcePanelMode.search),
+                icon: const Icon(Icons.search, size: 16),
+                label: const Text('搜索'),
+                style: _compactBtnStyle,
+              ),
+            if (caps != null && caps.favorites)
+              FilledButton.tonalIcon(
+                onPressed: busy
+                    ? null
+                    : () => _openBrowsePage(_SourcePanelMode.favorites),
+                icon: const Icon(Icons.bookmarks_outlined, size: 16),
+                label: const Text('收藏夹'),
+                style: _compactBtnStyle,
+              ),
+            if (caps != null && _hasLoginCapability(caps))
+              OutlinedButton.icon(
+                onPressed: busy ? null : _openAccountsPage,
+                icon: const Icon(Icons.manage_accounts_outlined, size: 16),
+                label: const Text('账号管理'),
+                style: _compactBtnStyle,
+              ),
+            if (caps != null && caps.settings)
+              OutlinedButton.icon(
+                onPressed: busy ? null : _openSettings,
+                icon: const Icon(Icons.tune, size: 16),
+                label: const Text('图源设置'),
+                style: _compactBtnStyle,
+              ),
+            if (caps != null &&
+                caps.quality != null &&
+                caps.quality!.options.isNotEmpty)
+              _buildQualityControl(theme, caps.quality!, busy),
+            _SourceProbeButton(source: _activeSource),
+          ],
+        ),
       ],
     );
   }
@@ -1783,6 +1809,8 @@ class _SourcePanelState extends State<SourcePanel> {
   Widget _buildDetailsCard(ThemeData theme) {
     final cs = theme.colorScheme;
     final d = _details;
+    final fallbackBook = _currentDetailsFallbackBook;
+    final headerBook = d ?? fallbackBook;
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -1795,25 +1823,38 @@ class _SourcePanelState extends State<SourcePanel> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
+            crossAxisAlignment: headerBook != null
+                ? CrossAxisAlignment.start
+                : CrossAxisAlignment.center,
             children: [
               Expanded(
-                child: Text(
-                  d != null
-                      ? (d.title.trim().isEmpty ? d.id : d.title.trim())
-                      : (_detailsTitleHint?.trim().isNotEmpty == true
+                child: headerBook != null
+                    ? SourceBookLabel(
+                        source: _activeSource,
+                        book: headerBook,
+                        profileId: VeneraLibrary.instance.thumbnailSessionKey(
+                          _activeSource,
+                        ),
+                        expanded: true,
+                      )
+                    : Text(
+                        _detailsTitleHint?.trim().isNotEmpty == true
                             ? _detailsTitleHint!.trim()
-                            : '作品详情'),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                            : '作品详情',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
               ),
               IconButton(
                 tooltip: '关闭',
                 visualDensity: VisualDensity.compact,
-                onPressed: () => setState(_clearDetailsState),
+                onPressed: () => setState(() {
+                  _clearDetailsState();
+                  _clearDetailsFallback();
+                }),
                 icon: const Icon(Icons.close, size: 18),
               ),
             ],
@@ -1823,7 +1864,8 @@ class _SourcePanelState extends State<SourcePanel> {
               padding: EdgeInsets.symmetric(vertical: 14),
               child: Center(child: CircularProgressIndicator(strokeWidth: 2.5)),
             )
-          else if (_detailsError != null)
+          else if (_detailsError != null) ...[
+            if (headerBook != null) const SizedBox(height: 8),
             _buildErrorBox(
               theme,
               _detailsError!,
@@ -1833,12 +1875,14 @@ class _SourcePanelState extends State<SourcePanel> {
                       _detailsInput!,
                       byLink: _detailsByLink,
                       titleHint: _detailsTitleHint,
+                      fallbackBook: fallbackBook,
                     ),
-            )
-          else if (d != null) ...[
+            ),
+          ] else if (d != null) ...[
+            const SizedBox(height: 8),
             if (d.chapters.isEmpty)
               Padding(
-                padding: const EdgeInsets.only(top: 4, bottom: 10),
+                padding: const EdgeInsets.only(bottom: 10),
                 child: Text(
                   '无分章节，将整本加入转换任务。',
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -2028,6 +2072,7 @@ class _SourcePanelState extends State<SourcePanel> {
                 source: _activeSource,
                 comicId: d.id,
                 comicTitle: d.title,
+                metadata: d,
                 scopeToken: (
                   ArchiveIdentityToken(_caps),
                   _caps,
@@ -2231,10 +2276,74 @@ class _LoginDialogState extends State<_LoginDialog> {
   List<bool> _obscure = const [];
   bool _loading = true;
   bool _submitting = false;
+  bool _importingCookie = false;
+  String? _importingSource;
+  bool _loadFailed = false;
+  bool _errorCanRetryLoad = false;
   String? _error;
   int _loadEpoch = 0;
 
   bool get _isGuest => widget.source.profileId == VeneraLibrary.guestProfileId;
+  bool get _isEhGallery => widget.source.isEhGallery;
+  bool get _canImportEhCookie => _isEhGallery && !_isGuest;
+  bool get _isDesktop =>
+      Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+  bool get _busy => _submitting || _importingCookie;
+
+  String get _accountDisplayName {
+    final label = widget.accountLabel?.trim();
+    if (label != null && label.isNotEmpty) return label;
+    return _profileLabel(widget.source.profileId);
+  }
+
+  String _sanitizeError(
+    Object error, {
+    Iterable<String> extraSecrets = const [],
+  }) {
+    var text = _safeEhErrorText(error);
+    for (final raw in extraSecrets) {
+      final secret = raw.trim();
+      if (secret.length >= 4 && text.contains(secret)) {
+        text = text.replaceAll(secret, '***');
+      }
+    }
+    return text;
+  }
+
+  List<String> _extraCookieSecrets(EhCookie cookie, [String? rawText]) {
+    final secrets = <String>[];
+    final igneous = cookie.igneous?.trim() ?? '';
+    if (igneous.length >= 4) {
+      secrets.add(igneous);
+    }
+    if (rawText != null && rawText.isNotEmpty) {
+      final trimmed = rawText.trim();
+      if (trimmed.length >= 8) {
+        secrets.add(trimmed);
+      }
+      final secretPair = RegExp(
+        r'''(?:ipb_pass_hash|igneous|sk|pass_hash|cookie)["']?\s*[:=]\s*["']?([^;\s,"'}]+)''',
+        caseSensitive: false,
+      );
+      for (final match in secretPair.allMatches(rawText)) {
+        final value = match.group(1)?.trim() ?? '';
+        if (value.length >= 4) {
+          secrets.add(value);
+        }
+      }
+      final memberPair = RegExp(
+        r'''(?:ipb_member_id|member_id)["']?\s*[:=]\s*["']?([^;\s,"'}]+)''',
+        caseSensitive: false,
+      );
+      for (final match in memberPair.allMatches(rawText)) {
+        final value = match.group(1)?.trim() ?? '';
+        if (value.length >= 5) {
+          secrets.add(value);
+        }
+      }
+    }
+    return secrets;
+  }
 
   @override
   void initState() {
@@ -2265,12 +2374,15 @@ class _LoginDialogState extends State<_LoginDialog> {
   }
 
   Future<void> _load({bool initial = false}) async {
+    if (!initial && _busy) return;
     final epoch = ++_loadEpoch;
     if (!initial) {
       final oldCtrls = _ctrls;
       if (!mounted) return;
       setState(() {
         _loading = true;
+        _loadFailed = false;
+        _errorCanRetryLoad = false;
         _error = null;
         _fields = const [];
         _ctrls = const [];
@@ -2290,40 +2402,249 @@ class _LoginDialogState extends State<_LoginDialog> {
         _ctrls = nextCtrls;
         _obscure = nextObscure;
         _loading = false;
+        _loadFailed = false;
+        _errorCanRetryLoad = false;
         _error = null;
       });
     } catch (e) {
       if (!mounted || epoch != _loadEpoch) return;
       setState(() {
         _loading = false;
-        _error = _errorText(e);
+        _loadFailed = true;
+        _errorCanRetryLoad = true;
+        _error = _sanitizeError(e);
       });
     }
   }
 
   Future<void> _submit() async {
-    if (_submitting || _fields.isEmpty || _isGuest) return;
+    if (_busy || _fields.isEmpty || _isGuest) return;
     if (_ctrls.every((c) => c.text.trim().isEmpty)) {
-      setState(() => _error = '请填写登录信息');
+      setState(() {
+        _errorCanRetryLoad = false;
+        _error = '请填写登录信息';
+      });
       return;
     }
+    final values = [for (final c in _ctrls) c.text];
+    final secretInputs = <String>[
+      for (var i = 0; i < _fields.length; i++)
+        if (_isSecretField(_fields[i], allFields: _fields) &&
+            values[i].trim().length >= 6)
+          values[i].trim(),
+    ];
     setState(() {
       _submitting = true;
+      _errorCanRetryLoad = false;
       _error = null;
     });
     try {
-      await VeneraLibrary.instance.login(widget.source, [
-        for (final c in _ctrls) c.text,
-      ]);
+      await VeneraLibrary.instance.login(widget.source, values);
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _submitting = false;
-        _error = _errorText(e);
+        _errorCanRetryLoad = false;
+        _error = _sanitizeError(e, extraSecrets: secretInputs);
       });
     }
+  }
+
+  Future<bool> _confirmCookieOverwrite({required String sourceLabel}) async {
+    final accountName = _accountDisplayName;
+    final detail = sourceLabel == '剪贴板'
+        ? '当前账号「$accountName」已有登录状态，导入剪贴板 Cookie 将覆盖现有登录凭据，是否继续？'
+        : '当前账号「$accountName」已有登录状态，从$sourceLabel导入的 Cookie 将覆盖现有登录凭据，是否继续？';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('覆盖当前账号 Cookie'),
+        content: Text(detail),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('覆盖并导入'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<bool> _applyImportedCookie(
+    EhCookie cookie, {
+    required String sourceLabel,
+    String? rawText,
+  }) async {
+    if (!_canImportEhCookie) return false;
+    final secrets = _extraCookieSecrets(cookie, rawText);
+    try {
+      if (VeneraLibrary.instance.isSignedIn(widget.source)) {
+        final confirmed = await _confirmCookieOverwrite(
+          sourceLabel: sourceLabel,
+        );
+        if (!mounted || !confirmed) return false;
+      }
+      await VeneraLibrary.instance.importGalleryCookie(widget.source, cookie);
+      if (!mounted) return false;
+      Navigator.of(context).pop(true);
+      return true;
+    } catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        _errorCanRetryLoad = false;
+        _error = '导入 Cookie 失败：${_sanitizeError(e, extraSecrets: secrets)}';
+      });
+      return false;
+    }
+  }
+
+  Future<void> _importCookieFromClipboard() async {
+    if (!_canImportEhCookie || _busy) return;
+    setState(() {
+      _importingCookie = true;
+      _importingSource = '剪贴板';
+      _errorCanRetryLoad = false;
+      _error = null;
+    });
+    var succeeded = false;
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      if (!mounted) return;
+      final rawText = data?.text?.trim() ?? '';
+      if (rawText.isEmpty) {
+        setState(() {
+          _errorCanRetryLoad = false;
+          _error = '剪贴板为空，请先复制 E-Hentai Cookie 后再试';
+        });
+        return;
+      }
+      final cookie = _parseClipboardEhCookie(rawText);
+      if (cookie == null) {
+        setState(() {
+          _errorCanRetryLoad = false;
+          _error =
+              '剪贴板中未识别到有效的 E-Hentai Cookie（需包含 ipb_member_id 与 ipb_pass_hash）';
+        });
+        return;
+      }
+      succeeded = await _applyImportedCookie(
+        cookie,
+        sourceLabel: '剪贴板',
+        rawText: rawText,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorCanRetryLoad = false;
+        _error = '读取剪贴板失败：${_sanitizeError(e)}';
+      });
+    } finally {
+      if (mounted && !succeeded) {
+        setState(() {
+          _importingCookie = false;
+          _importingSource = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _importCookieFromBrowser() async {
+    if (!_canImportEhCookie || !_isDesktop || _busy) return;
+    setState(() {
+      _importingCookie = true;
+      _importingSource = '桌面浏览器';
+      _errorCanRetryLoad = false;
+      _error = null;
+    });
+    var succeeded = false;
+    try {
+      final cookie = await showModalBottomSheet<EhCookie>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => const BrowserImportSheet(),
+      );
+      if (!mounted || cookie == null) return;
+      succeeded = await _applyImportedCookie(cookie, sourceLabel: '桌面浏览器');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorCanRetryLoad = false;
+        _error = '打开浏览器导入失败：${_sanitizeError(e)}';
+      });
+    } finally {
+      if (mounted && !succeeded) {
+        setState(() {
+          _importingCookie = false;
+          _importingSource = null;
+        });
+      }
+    }
+  }
+
+  Widget _buildEhCookieImportSection(ThemeData theme, ColorScheme cs) {
+    final importingClipboard = _importingCookie && _importingSource == '剪贴板';
+    final importingBrowser = _importingCookie && _importingSource == '桌面浏览器';
+    return WorkspaceSection(
+      title: 'Cookie 导入',
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              _isDesktop
+                  ? '可从剪贴板或桌面浏览器导入当前账号的 E-Hentai Cookie（需包含 ipb_member_id 与 ipb_pass_hash，可选 igneous）。'
+                  : '可从剪贴板导入当前账号的 E-Hentai Cookie（需包含 ipb_member_id 与 ipb_pass_hash，可选 igneous）。',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: cs.onSurfaceVariant,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _importCookieFromClipboard,
+                  icon: importingClipboard
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.content_paste_outlined, size: 18),
+                  label: Text(
+                    importingClipboard ? '正在导入剪贴板 Cookie...' : '从剪贴板导入 Cookie',
+                  ),
+                ),
+                if (_isDesktop)
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _importCookieFromBrowser,
+                    icon: importingBrowser
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.public_outlined, size: 18),
+                    label: Text(
+                      importingBrowser ? '正在从桌面浏览器导入...' : '从桌面浏览器导入',
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   @override
@@ -2334,7 +2655,7 @@ class _LoginDialogState extends State<_LoginDialog> {
     final accountLabel = widget.accountLabel?.trim();
     final canSubmit = !_loading && _fields.isNotEmpty;
     final submitButton = FilledButton(
-      onPressed: _submitting ? null : _submit,
+      onPressed: _busy ? null : _submit,
       child: _submitting
           ? const Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -2380,7 +2701,7 @@ class _LoginDialogState extends State<_LoginDialog> {
                               : MainAxisAlignment.start,
                           children: [
                             OutlinedButton(
-                              onPressed: _submitting
+                              onPressed: _busy
                                   ? null
                                   : () => Navigator.of(context).pop(),
                               child: const Text('取消'),
@@ -2429,9 +2750,12 @@ class _LoginDialogState extends State<_LoginDialog> {
               if (_error != null)
                 _LoginErrorBanner(
                   message: _error!,
-                  onRetry: _isGuest ? null : _load,
-                )
-              else
+                  onRetry: (!_isGuest && _errorCanRetryLoad && !_busy)
+                      ? _load
+                      : null,
+                ),
+              if (!_isGuest && !_loadFailed) ...[
+                if (_error != null) const SizedBox(height: 16),
                 WorkspaceSection(
                   title: '登录凭据',
                   children: [
@@ -2444,11 +2768,17 @@ class _LoginDialogState extends State<_LoginDialog> {
                     ),
                   ],
                 ),
+              ],
+              if (_canImportEhCookie) ...[
+                if (_error != null || (!_isGuest && !_loadFailed))
+                  const SizedBox(height: 16),
+                _buildEhCookieImportSection(theme, cs),
+              ],
               const SizedBox(height: 12),
               Align(
                 alignment: Alignment.centerLeft,
                 child: OutlinedButton(
-                  onPressed: () => Navigator.of(context).pop(),
+                  onPressed: _busy ? null : () => Navigator.of(context).pop(),
                   child: const Text('返回'),
                 ),
               ),
@@ -2467,7 +2797,7 @@ class _LoginDialogState extends State<_LoginDialog> {
                         if (i > 0) const SizedBox(height: 14),
                         TextField(
                           controller: _ctrls[i],
-                          enabled: !_submitting,
+                          enabled: !_busy,
                           obscureText: _obscure[i],
                           autocorrect: false,
                           enableSuggestions: false,
@@ -2483,7 +2813,7 @@ class _LoginDialogState extends State<_LoginDialog> {
                             suffixIcon:
                                 _isSecretField(_fields[i], allFields: _fields)
                                 ? IconButton(
-                                    onPressed: _submitting
+                                    onPressed: _busy
                                         ? null
                                         : () => setState(
                                             () => _obscure[i] = !_obscure[i],
@@ -2504,6 +2834,10 @@ class _LoginDialogState extends State<_LoginDialog> {
                   ),
                 ],
               ),
+              if (_canImportEhCookie) ...[
+                const SizedBox(height: 16),
+                _buildEhCookieImportSection(theme, cs),
+              ],
             ],
           ],
         ),

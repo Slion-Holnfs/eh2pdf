@@ -61,14 +61,15 @@ void main() {
       );
       expect(titleFinder, findsOneWidget);
 
-      final tileFinder = find.ancestor(
-        of: titleFinder,
-        matching: find.byType(ListTile),
+      final group = find.byWidgetPredicate(
+        (widget) =>
+            widget is Column &&
+            widget.children.whereType<Text>().any(
+              (title) => title.data?.startsWith('同时封装任务：') == true,
+            ),
       );
-      expect(tileFinder, findsOneWidget);
-
       final sliderFinder = find.descendant(
-        of: tileFinder,
+        of: group,
         matching: find.byType(Slider),
       );
       expect(sliderFinder, findsOneWidget);
@@ -91,14 +92,7 @@ void main() {
 
         final updatedTitle = find.text('同时封装任务：1（当前设备上限 $cap）');
         expect(updatedTitle, findsOneWidget);
-        final updatedTile = find.ancestor(
-          of: updatedTitle,
-          matching: find.byType(ListTile),
-        );
-        expect(updatedTile, findsOneWidget);
-        final updatedSlider = tester.widget<Slider>(
-          find.descendant(of: updatedTile, matching: find.byType(Slider)),
-        );
+        final updatedSlider = tester.widget<Slider>(sliderFinder);
         expect(updatedSlider.value, 1.0);
       }
     }
@@ -123,7 +117,7 @@ void main() {
 
     await tester.scrollUntilVisible(
       find.text('统一图片尺寸'),
-      250,
+      -250,
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.text('归档'), findsNothing);

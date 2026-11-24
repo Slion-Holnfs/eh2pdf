@@ -7,6 +7,27 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
+  test(
+      'a restored source profile alone cannot be overwritten by creating a new vault',
+      () async {
+    final temp = await Directory.systemTemp.createTemp('vault-orphan-');
+    addTearDown(() => temp.delete(recursive: true));
+    final data = Directory(p.join(temp.path, 'data'));
+    final config = Directory(p.join(temp.path, 'config'));
+    final profile =
+        File(p.join(data.path, 'venera', 'profiles', 'one', 'settings.json'));
+    CredentialVault.attach(Uint8List.fromList(List.generate(32, (i) => i)));
+    CredentialVault.writeJson(profile, {'token': 'old-account'}, 'profile');
+    final before = profile.readAsBytesSync();
+    await expectLater(
+        CredentialVault.unlock(config,
+            dataDirectory: data, passphrase: 'new-password-attempt'),
+        throwsA(isA<VaultException>()
+            .having((e) => e.message, 'message', contains('vault-v1.json'))));
+    expect(File(p.join(config.path, 'vault-v1.json')).existsSync(), isFalse);
+    expect(profile.readAsBytesSync(), before);
+  });
+
   test('authenticated records bind the purpose and reject tampering', () {
     CredentialVault.attach(Uint8List.fromList(List.generate(32, (i) => i)));
     final one = CredentialVault.encrypt('private-token', 'account/one');

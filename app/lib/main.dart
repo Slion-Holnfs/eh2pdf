@@ -51,6 +51,7 @@ Future<void> main() async {
     VaultGate(
       unlock: (password) => CredentialVault.unlock(
         Directory(Config.configDirPath),
+        dataDirectory: Directory(Config.dataDirPath),
         passphrase: password,
         androidKey: (op, data) async =>
             (await const MethodChannel('org.slion.eh2pdf/vault')

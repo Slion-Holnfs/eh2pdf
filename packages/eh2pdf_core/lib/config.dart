@@ -74,6 +74,15 @@ class Config {
     // cache paths only if we can identify an existing EH To PDF workspace.
     if (File(p.join(xdg, 'eh2pdf.log')).existsSync() ||
         File(p.join(xdg, '.credentials-v1')).existsSync()) return xdg;
+    final profiles = Directory(p.join(xdg, 'venera', 'profiles'));
+    try {
+      if (profiles.existsSync() &&
+          profiles.listSync(followLinks: false).whereType<Directory>().any(
+                (d) => RegExp(r'^[a-f0-9]{64}$').hasMatch(p.basename(d.path)),
+              )) return xdg;
+    } on FileSystemException {
+      // Shared data belonging to another application can be unreadable.
+    }
     final previous = File(p.join(xdg, 'download_options.json'));
     if (previous.existsSync()) {
       try {
@@ -88,7 +97,42 @@ class Config {
         // A shared XDG directory can contain unreadable files.
       }
     }
-    return directory;
+    return _hasLegacyGalleryCache(Directory(p.join(xdg, 'cache')))
+        ? xdg
+        : directory;
+  }
+
+  // A CLI-only installation can have interrupted downloads without ever
+  // creating the GUI's preferences, log or queue.
+  static bool _hasLegacyGalleryCache(Directory cache) {
+    if (!cache.existsSync()) return false;
+    final resumeName = RegExp(r'^\.(?:aah[.\w-]*|official-[\w-]+)\.json$');
+    try {
+      for (final book
+          in cache.listSync(followLinks: false).whereType<Directory>()) {
+        final gid = int.tryParse(p.basename(book.path));
+        if (gid == null) continue;
+        for (final file
+            in book.listSync(followLinks: false).whereType<File>()) {
+          final name = p.basename(file.path);
+          if (name != 'manifest.json' && !resumeName.hasMatch(name)) continue;
+          try {
+            final value = jsonDecode(file.readAsStringSync());
+            if (value is Map &&
+                value['gid'] == gid &&
+                value['token'] is String &&
+                (name == 'manifest.json'
+                    ? value['pages'] is List
+                    : value['url'] is String)) return true;
+          } on FormatException {
+            continue;
+          }
+        }
+      }
+    } on FileSystemException {
+      // A directory in the shared cache can be private to another program.
+    }
+    return false;
   }
 
   /// 默认缓存根目录:Android 在外部应用目录下(可经系统选择器改),

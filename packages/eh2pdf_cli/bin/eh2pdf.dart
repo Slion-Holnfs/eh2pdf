@@ -38,8 +38,10 @@ Future<void> main(List<String> args) async {
 
 Future<void> _unlockCredentials() async {
   final dir = Directory(Config.configDirPath);
+  final data = Directory(Config.dataDirPath);
   try {
     await CredentialVault.unlock(dir,
+        dataDirectory: data,
         passphrase: Platform.environment['EH2PDF_VAULT_PASSPHRASE']);
   } on VaultPasswordRequired catch (e) {
     if (!stdin.hasTerminal)
@@ -58,7 +60,7 @@ Future<void> _unlockCredentials() async {
         stderr.writeln();
         if (again != pass) throw const VaultException('两次密码不一致');
       }
-      await CredentialVault.unlock(dir, passphrase: pass);
+      await CredentialVault.unlock(dir, dataDirectory: data, passphrase: pass);
     } finally {
       stdin.echoMode = echo;
     }

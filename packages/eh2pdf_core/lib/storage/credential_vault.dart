@@ -61,6 +61,34 @@ Future<Uint8List> _derive(String pass, Uint8List salt) => Isolate.run(() {
 typedef AndroidVault = Future<Uint8List> Function(
     String operation, Uint8List input);
 
+Future<bool> _hasEncryptedRecords(Directory config, Directory? data) async {
+  const header = 'eh2pdf:enc:';
+  bool sealed(File file) {
+    if (!file.existsSync()) return false;
+    final input = file.openSync();
+    try {
+      return ascii.decode(input.readSync(header.length), allowInvalid: true) ==
+          header;
+    } finally {
+      input.closeSync();
+    }
+  }
+
+  if (sealed(File(p.join(config.path, 'config.json')))) return true;
+  if (data == null) return false;
+  for (final name in ['jobs.json', 'search_history.json', 'eh2pdf.log']) {
+    if (sealed(File(p.join(data.path, name)))) return true;
+  }
+  final sources = Directory(p.join(data.path, 'venera'));
+  if (await sources.exists()) {
+    await for (final entry
+        in sources.list(recursive: true, followLinks: false)) {
+      if (entry is File && sealed(entry)) return true;
+    }
+  }
+  return false;
+}
+
 class CredentialVault {
   static Uint8List? _key;
   static const prefix = 'eh2pdf:enc:1:';
@@ -72,27 +100,17 @@ class CredentialVault {
   }
 
   static Future<void> unlock(Directory directory,
-      {String? passphrase, AndroidVault? androidKey}) async {
+      {Directory? dataDirectory,
+      String? passphrase,
+      AndroidVault? androidKey}) async {
     await directory.create(recursive: true);
     final file = File(p.join(directory.path, 'vault-v1.json'));
     final lock = await File('${file.path}.lock').open(mode: FileMode.append);
     try {
       await lock.lock(FileLock.blockingExclusive);
       final existing = file.existsSync();
-      if (!existing) {
-        final cfg = File(p.join(directory.path, 'config.json'));
-        if (cfg.existsSync()) {
-          final input = cfg.openSync();
-          try {
-            if (ascii.decode(input.readSync(prefix.length),
-                    allowInvalid: true) ==
-                prefix) {
-              throw const VaultException('现有配置已加密，请恢复对应的 vault-v1.json 和原解锁凭据');
-            }
-          } finally {
-            input.closeSync();
-          }
-        }
+      if (!existing && await _hasEncryptedRecords(directory, dataDirectory)) {
+        throw const VaultException('现有数据已加密，请恢复对应的 vault-v1.json 和原解锁凭据');
       }
       final Map<String, dynamic> m = existing
           ? jsonDecode(await file.readAsString()) as Map<String, dynamic>

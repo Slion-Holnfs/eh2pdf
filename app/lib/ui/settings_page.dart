@@ -435,35 +435,57 @@ class _SettingsPageState extends State<SettingsPage> {
                         setState(() => _maxConcurrency = v.round()),
                   ),
                 ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    Platform.isAndroid
-                        ? '同时封装任务：1（移动端内存限制）'
-                        : '同时封装任务：$_packConcurrency',
-                  ),
-                  subtitle: Slider(
-                    min: 1,
-                    max: 16,
-                    divisions: 15,
-                    value: Platform.isAndroid ? 1 : _packConcurrency.toDouble(),
-                    label: Platform.isAndroid ? '1' : '$_packConcurrency',
-                    onChanged: Platform.isAndroid
-                        ? null
-                        : (v) => setState(() => _packConcurrency = v.round()),
-                  ),
+                Builder(
+                  builder: (_) {
+                    final packCap = effectivePdfPackConcurrency(16)
+                        .clamp(1, 16)
+                        .toInt();
+                    final packVal = effectivePdfPackConcurrency(
+                      _packConcurrency,
+                    ).clamp(1, packCap).toInt();
+                    final canEdit = packCap > 1;
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        packCap < 16
+                            ? '同时封装任务：$packVal（当前设备上限 $packCap）'
+                            : '同时封装任务：$packVal',
+                      ),
+                      subtitle: Slider(
+                        min: 1,
+                        max: packCap.toDouble(),
+                        divisions: canEdit ? packCap - 1 : null,
+                        value: packVal.toDouble(),
+                        label: '$packVal',
+                        onChanged: canEdit
+                            ? (v) =>
+                                  setState(() => _packConcurrency = v.round())
+                            : null,
+                      ),
+                    );
+                  },
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text('单任务图片并发：$_directConcurrency'),
-                  subtitle: Slider(
-                    min: 1,
-                    max: 16,
-                    divisions: 15,
-                    value: _directConcurrency.toDouble(),
-                    label: '$_directConcurrency',
-                    onChanged: (v) =>
-                        setState(() => _directConcurrency = v.round()),
+                  subtitle: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Slider(
+                        min: 1,
+                        max: 16,
+                        divisions: 15,
+                        value: _directConcurrency.toDouble(),
+                        label: '$_directConcurrency',
+                        onChanged: (v) =>
+                            setState(() => _directConcurrency = v.round()),
+                      ),
+                      const Text(
+                        '原生直下与普通图源图片下载共用此设置；有状态的图源钩子会顺序处理。',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ],
                   ),
                 ),
                 Row(

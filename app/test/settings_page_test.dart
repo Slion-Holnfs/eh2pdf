@@ -32,6 +32,78 @@ void main() {
     );
   });
 
+  testWidgets('Android 封装滑块按设备内存限制且显示与换设备不写盘', (tester) async {
+    final original = PdfConcurrency.current;
+    addTearDown(() => PdfConcurrency.current = original);
+
+    const cases = [
+      (ram: 2048, cap: 1, editable: false),
+      (ram: 4096, cap: 2, editable: true),
+    ];
+
+    for (final (:ram, :cap, :editable) in cases) {
+      PdfConcurrency.current = PdfConcurrency.forDevice(
+        android: true,
+        processors: 8,
+        memoryMiB: ram,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(key: ValueKey(ram), home: const SettingsPage()),
+      );
+      await tester.pumpAndSettle();
+
+      final titleFinder = find.text('同时封装任务：$cap（当前设备上限 $cap）');
+      await tester.scrollUntilVisible(
+        titleFinder,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(titleFinder, findsOneWidget);
+
+      final tileFinder = find.ancestor(
+        of: titleFinder,
+        matching: find.byType(ListTile),
+      );
+      expect(tileFinder, findsOneWidget);
+
+      final sliderFinder = find.descendant(
+        of: tileFinder,
+        matching: find.byType(Slider),
+      );
+      expect(sliderFinder, findsOneWidget);
+
+      final slider = tester.widget<Slider>(sliderFinder);
+      expect(slider.max, cap.toDouble());
+      expect(slider.value, cap.toDouble());
+      expect(tmp.listSync(), isEmpty);
+
+      if (!editable) {
+        expect(slider.onChanged, isNull);
+      } else {
+        expect(slider.onChanged, isNotNull);
+        await tester.ensureVisible(sliderFinder);
+        await tester.pumpAndSettle();
+
+        final rect = tester.getRect(sliderFinder);
+        await tester.drag(sliderFinder, Offset(-rect.width, 0));
+        await tester.pumpAndSettle();
+
+        final updatedTitle = find.text('同时封装任务：1（当前设备上限 $cap）');
+        expect(updatedTitle, findsOneWidget);
+        final updatedTile = find.ancestor(
+          of: updatedTitle,
+          matching: find.byType(ListTile),
+        );
+        expect(updatedTile, findsOneWidget);
+        final updatedSlider = tester.widget<Slider>(
+          find.descendant(of: updatedTile, matching: find.byType(Slider)),
+        );
+        expect(updatedSlider.value, 1.0);
+      }
+    }
+  });
+
   testWidgets('归档线程与图片尺寸规范化使用安全默认值', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();

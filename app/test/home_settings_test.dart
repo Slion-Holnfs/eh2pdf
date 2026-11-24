@@ -37,30 +37,81 @@ void main() {
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 
-  test('直下模式 → mode=direct, source=auto, 尺寸/封面透传', () {
+  test('new tasks keep the selected explicit route and account', () {
     const h = HomeSettings(mode: 'direct', imageSize: 'original');
-    final o = h.toOptions();
-    expect(o.mode, 'direct');
-    expect(o.source, 'auto');
-    expect(o.imageSize, 'original');
-    expect(o.requireConfirm, isTrue);
+    expect(h.toOptions().mode, 'direct');
+    expect(h.toOptions().imageSize, 'original');
+    final selected = h.copyWith(
+      mode: 'archive',
+      archiveSource: 'official',
+      dltype: 'res',
+    );
+    final opts = selected.toOptions(accountName: 'B');
+    expect(
+      [opts.mode, opts.source, opts.dltype, opts.accountName],
+      ['archive', 'official', 'res', 'B'],
+    );
+    expect(
+      HomeSettings.fromJson(selected.toJson()).toOptions().source,
+      'official',
+    );
   });
 
-  test('归档模式 → source 取设置页「归档来源」(official)', () async {
-    await Config(settings: AppSettings(archiveSource: 'official')).save();
-    const h = HomeSettings(mode: 'archive', dltype: 'res');
-    final o = h.toOptions();
-    expect(o.mode, 'archive');
-    expect(o.source, 'official');
-    expect(o.dltype, 'res');
+  test('migrates global archive preferences once and preserves explicit home choices', () async {
+    final file = File('${Config.dataDirPath}/download_options.json');
+    if (file.existsSync()) file.deleteSync();
+    await const Config(
+      settings: AppSettings(archiveSource: 'official', archiveDltype: 'res'),
+    ).save();
+    final home = HomeSettings.load();
+    expect(home.archiveSource, 'official');
+    expect(home.dltype, 'res');
+    expect(file.existsSync(), isTrue);
+    await const Config(
+      settings: AppSettings(archiveSource: 'aah', archiveDltype: 'org'),
+    ).save();
+    expect(HomeSettings.load().archiveSource, 'official');
+    expect(HomeSettings.load().dltype, 'res');
+    file.writeAsStringSync(
+      jsonEncode({
+        'mode': 'auto',
+        'archiveSource': 'auto',
+        'imageSize': 'original',
+        'cbz': true,
+      }),
+    );
+    final migrated = HomeSettings.load();
+    expect(
+      [migrated.mode, migrated.archiveSource, migrated.imageSize, migrated.cbz],
+      ['direct', 'aah', 'resample', true],
+    );
+    expect(jsonDecode(file.readAsStringSync()), migrated.toJson());
+    final strict = HomeSettings.fromJson({
+      'mode': 'archive',
+      'archiveSource': 'auto',
+      'dltype': 'res',
+    }).toOptions();
+    expect(
+      [strict.mode, strict.source, strict.dltype],
+      ['archive', 'aah', 'res'],
+    );
   });
 
-  test('自动模式 → source=auto(自动链由 core 决定)', () {
-    const h = HomeSettings(mode: 'auto', imageSize: 'original', cbz: true);
-    final o = h.toOptions();
-    expect(o.mode, 'auto');
-    expect(o.source, 'auto');
-    expect(o.imageSize, 'resample');
-    expect(o.cbz, isTrue);
-  });
+  test(
+    'rapid archive thread changes persist the latest choice and other settings',
+    () async {
+      await const Config(
+        settings: AppSettings(packConcurrency: 7, jpegQuality: 89),
+      ).save();
+      await Future.wait([
+        AppState.instance.setArchiveConcurrency(2),
+        AppState.instance.setArchiveConcurrency(9),
+      ]);
+      final s = Config.load().settings;
+      expect(
+        [s.archiveConcurrency, s.packConcurrency, s.jpegQuality],
+        [9, 7, 89],
+      );
+    },
+  );
 }

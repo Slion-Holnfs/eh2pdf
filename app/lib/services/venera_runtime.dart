@@ -8,13 +8,21 @@ class _Runtime {
     Directory session,
     bool trackSession,
     Map<String, Object?> taskSettings,
-  ) : host = _Host(
-        session,
-        _profile(root, source),
-        _client(settings),
-        trackSession,
-        taskSettings,
-      );
+    int generation, {
+    required bool allowDisabled,
+  }) : host = _Host(
+         session,
+         _profileLocation(root, source),
+         _client(settings),
+         trackSession,
+         taskSettings,
+         () {
+           if (_accountGeneration(root, source, allowDisabled: allowDisabled) !=
+               generation) {
+             throw StateError('图源账号状态已改变');
+           }
+         },
+       );
   final Directory root;
   final VeneraSource source;
   final _Host host;
@@ -133,6 +141,7 @@ class _Runtime {
         }
         final extension = detectImageExt(data);
         final file = File('$base.$extension');
+        host.checkSession();
         _atomic(file, data);
         _write(marker, extension);
         return file.path;
@@ -230,7 +239,7 @@ function capabilities(s) {
     favorites: !!(f?.loadComics || f?.loadNext),
     folders: !!(f?.multiFolder && f?.loadFolders),
     login: form || web, formLogin: form,
-    webLogin: web && !form, loggedIn: s.isLogged, settings: Object.keys(settings).length !== 0, quality: qualityField(settings),
+    webLogin: web, loggedIn: s.isLogged, settings: Object.keys(settings).length !== 0, quality: qualityField(settings),
   };
 }
 

@@ -17,6 +17,8 @@ import 'package:path/path.dart' as p;
 import 'package:pointycastle/export.dart' as pc;
 import 'package:uuid/uuid.dart';
 
+part 'venera_accounts.dart';
+part 'venera_recents.dart';
 part 'venera_host.dart';
 part 'venera_runtime.dart';
 
@@ -27,10 +29,18 @@ class VeneraSource {
     this.version,
     this.scriptUrl, {
     this.profileId = 'default',
+    this.repository,
   });
   final String key, name, version, scriptUrl, profileId;
-  VeneraSource withProfile(String id) =>
-      VeneraSource(key, name, version, scriptUrl, profileId: id);
+  final String? repository;
+  VeneraSource withProfile(String id) => VeneraSource(
+    key,
+    name,
+    version,
+    scriptUrl,
+    profileId: id,
+    repository: repository,
+  );
 }
 
 class VeneraBook {
@@ -192,8 +202,10 @@ File _settingsFile(Directory profile) =>
 class VeneraLibrary {
   const VeneraLibrary();
   static const instance = VeneraLibrary();
+  static const guestProfileId = '\u0000guest';
   Directory get _dir => Directory(p.join(Config.dataDirPath, 'venera'));
-  Future<List<String>> repositories() async =>
+  Future<List<String>> repositories() async => _repositories();
+  List<String> _repositories() =>
       (_read(File(p.join(_dir.path, 'repositories.json'))) as List?)
           ?.cast<String>() ??
       [_defaultIndex];
@@ -234,6 +246,7 @@ class VeneraLibrary {
           name,
           row['version']?.toString() ?? '',
           script.toString(),
+          repository: url.toString(),
         ),
       );
     }
@@ -252,22 +265,30 @@ class VeneraLibrary {
   }
 
   Future<void> rememberSource(VeneraSource? source) async {
-    _write(
-      File(p.join(_dir.path, 'recent.json')),
-      source == null ? null : [source.key, source.scriptUrl],
-    );
+    final items = [
+      source,
+      ...recentSources().where(
+        (s) => s?.key != source?.key || s?.scriptUrl != source?.scriptUrl,
+      ),
+    ].take(3);
+    _write(File(p.join(_dir.path, 'recent.json')), {
+      'sources': [
+        for (final item in items)
+          if (item == null)
+            null
+          else
+            {
+              'key': item.key,
+              'name': item.name,
+              'url': item.scriptUrl,
+              'version': item.version,
+              if (item.repository != null) 'repository': item.repository,
+            },
+      ],
+    });
   }
 
-  Future<VeneraSource?> lastSource() async {
-    final last = _read(File(p.join(_dir.path, 'recent.json')));
-    if (last is! List || last.length != 2) return null;
-    for (final repo in await repositories()) {
-      for (final s in cachedCatalog(repo)) {
-        if (s.key == last[0] && s.scriptUrl == last[1]) return s;
-      }
-    }
-    return null;
-  }
+  Future<VeneraSource?> lastSource() async => recentSources().firstOrNull;
 
   static final _inFlight = <String, Future<List<VeneraSource>>>{};
   Future<List<VeneraSource>> catalog(String repository) {
@@ -331,21 +352,11 @@ class VeneraLibrary {
     String operation, [
     List args = const [],
   ]) => _runSource(_dir.path, source, operation, args);
-  File _profileNames(VeneraSource s) =>
-      _slot(_dir, 'profile_names', jsonEncode([s.key, s.scriptUrl]));
   Future<List<String>> profiles(VeneraSource s) async => [
-    'default',
-    ...?(_read(_profileNames(s)) as List?)?.cast<String>(),
+    for (final account in accounts(s)) account.id,
   ];
   Future<void> addProfile(VeneraSource s, String name) async {
-    final id = name.trim();
-    if (id.isEmpty || id.length > 100 || id.contains(RegExp(r'[\x00-\x1f]'))) {
-      throw const FormatException('无效的档案名称');
-    }
-    final file = _profileNames(s);
-    final names = (_read(file) as List?)?.cast<String>() ?? [];
-    if (id == 'default' || names.contains(id)) throw StateError('档案已存在');
-    _write(file, [...names, id]);
+    _addAccount(s, name, name.trim());
   }
 
   Future<VeneraCapabilities> capabilities(VeneraSource s) async =>
@@ -409,6 +420,7 @@ class VeneraLibrary {
   Future<Map<String, dynamic>> settings(VeneraSource s) async =>
       Map<String, dynamic>.from(await _call(s, 'settings'));
   Future<void> saveSettings(VeneraSource s, Map<String, dynamic> values) async {
+    final generation = _accountGeneration(_dir, s);
     final fields = await settings(s);
     for (final e in values.entries) {
       final definition = fields[e.key];
@@ -425,6 +437,9 @@ class VeneraLibrary {
             _ => false,
           };
       if (!valid) throw FormatException('图源未提供该设置或选项：${e.key}');
+    }
+    if (_accountGeneration(_dir, s) != generation) {
+      throw StateError('图源账号状态已改变');
     }
     final file = _settingsFile(_profile(_dir, s));
     final previous = (_read(file) as Map?)?.cast<String, dynamic>() ?? {};
@@ -445,12 +460,15 @@ class VeneraLibrary {
   // Publish a new session only after the provider accepts it. In-flight workers
   // retain their original directory and cannot repopulate a signed-out profile.
   Future<void> _signIn(VeneraSource s, String operation, List args) async {
+    if (s.profileId == guestProfileId) throw StateError('请选择用于登录的账号');
+    final generation = _accountGeneration(_dir, s);
     final profile = _profile(_dir, s);
     final previous = _activeSession(profile);
     final next = _newSession(profile);
     try {
       await _runSource(_dir.path, s, operation, args, session: next);
-      if (_activeSession(profile).path != previous.path) {
+      if (_accountGeneration(_dir, s) != generation ||
+          _activeSession(profile).path != previous.path) {
         throw StateError('账号状态已改变，请重新登录');
       }
       _publishSession(profile, next);
@@ -462,6 +480,8 @@ class VeneraLibrary {
   }
 
   Future<void> logout(VeneraSource s) async {
+    if (s.profileId == guestProfileId) throw StateError('请选择账号');
+    _accountGeneration(_dir, s, allowDisabled: true);
     final profile = _profile(_dir, s);
     final previous = _activeSession(profile);
     _publishSession(profile, _newSession(profile));
@@ -501,21 +521,23 @@ class VeneraLibrary {
   }
 }
 
-Directory _profile(Directory root, VeneraSource s) {
-  final parent = Directory(p.join(root.path, 'profiles'))
-    ..createSync(recursive: true);
-  final profile = Directory(
-    p.join(
-      parent.path,
-      _hash(
-        jsonEncode([
-          s.key,
-          s.scriptUrl,
-          if (s.profileId != 'default') s.profileId,
-        ]),
-      ),
+Directory _profileLocation(Directory root, VeneraSource s) => Directory(
+  p.join(
+    root.path,
+    'profiles',
+    _hash(
+      jsonEncode([
+        s.key,
+        s.scriptUrl,
+        if (s.profileId != 'default') s.profileId,
+      ]),
     ),
-  );
+  ),
+);
+
+Directory _profile(Directory root, VeneraSource s) {
+  final profile = _profileLocation(root, s);
+  final parent = profile.parent..createSync(recursive: true);
   if (!profile.existsSync()) {
     // createTemp uses a private directory mode on POSIX, including for login data.
     final temp = parent.createTempSync('.new-');
@@ -566,6 +588,9 @@ Future<dynamic> _runSource(
   Map<String, Object?> taskSettings = const {},
   void Function(int, int)? progress,
 }) async {
+  final base = Directory(root);
+  final generation = _accountGeneration(base, s, allowDisabled: op == 'logout');
+  final sessionDir = session ?? _activeSession(_profile(base, s));
   final port = ReceivePort(), result = Completer<dynamic>();
   final idle = Duration(minutes: op == 'download' ? 3 : 2);
   Timer? timer, deadline;
@@ -611,32 +636,39 @@ Future<dynamic> _runSource(
         result.completeError(StateError(event.first.toString()));
     }
   });
-  final worker = await Isolate.spawn(
-    _sourceWorker,
-    [
-      root,
-      s,
-      op,
-      args,
-      port.sendPort,
-      _networkSettings(),
-      (session ?? _activeSession(_profile(Directory(root), s))).path,
-      session == null,
-      taskSettings,
-    ],
-    onError: port.sendPort,
-    onExit: port.sendPort,
-  );
-  heartbeat();
-  if (cancel != null) unawaited(cancel.whenCancel.then(abort));
+  Isolate? worker;
   try {
-    return await result.future;
+    worker = await Isolate.spawn(
+      _sourceWorker,
+      [
+        root,
+        s,
+        op,
+        args,
+        port.sendPort,
+        _networkSettings(),
+        sessionDir.path,
+        session == null,
+        taskSettings,
+        generation,
+      ],
+      onError: port.sendPort,
+      onExit: port.sendPort,
+    );
+    heartbeat();
+    if (cancel != null) unawaited(cancel.whenCancel.then(abort));
+    final value = await result.future;
+    if (_accountGeneration(base, s, allowDisabled: op == 'logout') !=
+        generation) {
+      throw StateError('图源账号状态已改变');
+    }
+    return value;
   } finally {
     timer?.cancel();
     deadline?.cancel();
     await sub.cancel();
     port.close();
-    worker.kill(priority: Isolate.immediate);
+    worker?.kill(priority: Isolate.immediate);
   }
 }
 
@@ -650,6 +682,8 @@ Future<void> _sourceWorker(List request) async {
     Directory(request[6]),
     request[7],
     request[8],
+    request[9] as int,
+    allowDisabled: request[2] == 'logout',
   );
   final control = ReceivePort();
   final interrupted = Completer<void>();
@@ -659,7 +693,9 @@ Future<void> _sourceWorker(List request) async {
   });
   port.send(['control', control.sendPort]);
   Future<dynamic> run() async {
+    runtime.host.checkSession();
     await runtime.open();
+    runtime.host.checkSession();
     if (runtime.host.stopped) throw StateError('已取消');
     if (request[2] == 'download') {
       final a = request[3] as List;

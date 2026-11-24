@@ -40,16 +40,30 @@ class AppState extends ChangeNotifier {
   void updateHomeSettings(HomeSettings s) {
     homeSettings = s;
     try {
-      final file = File('${Config.dataDirPath}/download_options.json');
-      file.parent.createSync(recursive: true);
-      final temp = File('${file.path}.tmp');
-      temp.writeAsStringSync(jsonEncode(s.toJson()), flush: true);
-      if (Platform.isWindows && file.existsSync()) file.deleteSync();
-      temp.renameSync(file.path);
+      s.save();
     } catch (error) {
       AppLog.instance.warning('下载配置保存失败：$error');
     }
     notifyListeners();
+  }
+
+  Future<void> _archiveSave = Future.value();
+  Future<void> setArchiveConcurrency(int value) {
+    RangeError.checkValueInInterval(value, 1, 16, 'archiveConcurrency');
+    final change = _archiveSave.then((_) async {
+      final cfg = Config.load();
+      final json = cfg.settings.toJson();
+      (json['archive'] as Map)['concurrency'] = value;
+      await Config(
+        accounts: cfg.accounts,
+        aahKeys: cfg.aahKeys,
+        settings: AppSettings.fromJson(json),
+      ).save();
+      CoordinatorHost.instance.reloadConfig();
+      notifyListeners();
+    });
+    _archiveSave = change.then<void>((_) {}, onError: (Object _) {});
+    return change;
   }
 
   List<ConvertTask> get tasks {
@@ -73,12 +87,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     try {
-      final file = File('${Config.dataDirPath}/download_options.json');
-      if (await file.exists()) {
-        homeSettings = HomeSettings.fromJson(
-          jsonDecode(await file.readAsString()) as Map<String, dynamic>,
-        );
-      }
+      homeSettings = HomeSettings.load();
     } catch (_) {}
     CoordinatorHost.instance.events.listen(_onEvent);
     PlatformServices.onCancelAll = () async {
@@ -338,44 +347,80 @@ class HomeSettings {
     'mode': mode,
     'imageSize': imageSize,
     'dltype': dltype,
-    if (archiveSource != null) 'archiveSource': archiveSource,
+    'archiveSource': archiveSource,
     'cover': cover,
     'cbz': cbz,
     'confirm': confirm,
     'reviewPages': reviewPages,
   };
 
-  factory HomeSettings.fromJson(Map<String, dynamic> json) => HomeSettings(
-    mode: const ['direct', 'archive', 'auto'].contains(json['mode'])
-        ? json['mode'] as String
-        : 'direct',
-    imageSize: json['imageSize'] == 'original' ? 'original' : 'resample',
-    archiveSource:
-        const ['auto', 'aah', 'official'].contains(json['archiveSource'])
-        ? json['archiveSource'] as String
-        : null,
-    dltype: json['dltype'] == 'res' ? 'res' : 'org',
+  static File get _file => File('${Config.dataDirPath}/download_options.json');
+
+  static HomeSettings load() {
+    final file = _file;
+    final json = file.existsSync()
+        ? jsonDecode(file.readAsStringSync()) as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final options = HomeSettings.fromJson(json, legacy: Config.load().settings);
+    if (json['mode'] != options.mode ||
+        json['archiveSource'] != options.archiveSource ||
+        json['dltype'] != options.dltype) {
+      options.save();
+    }
+    return options;
+  }
+
+  void save() {
+    final file = _file;
+    file.parent.createSync(recursive: true);
+    final temp = File(
+      '${file.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    try {
+      temp.writeAsStringSync(jsonEncode(toJson()), flush: true);
+      temp.renameSync(file.path);
+    } finally {
+      if (temp.existsSync()) temp.deleteSync();
+    }
+  }
+
+  factory HomeSettings.fromJson(
+    Map<String, dynamic> json, {
+    AppSettings legacy = const AppSettings(),
+  }) => HomeSettings(
+    mode: json['mode'] == 'archive' ? 'archive' : 'direct',
+    imageSize: json['mode'] != 'auto' && json['imageSize'] == 'original'
+        ? 'original'
+        : 'resample',
+    archiveSource: (json['archiveSource'] ?? legacy.archiveSource) == 'official'
+        ? 'official'
+        : 'aah',
+    dltype: (json['dltype'] ?? legacy.archiveDltype) == 'res' ? 'res' : 'org',
     cover: json['cover'] is bool ? json['cover'] as bool : true,
     cbz: json['cbz'] == true,
     reviewPages: json['reviewPages'] != false,
     confirm: json['confirm'] is bool ? json['confirm'] as bool : true,
   );
+
   const HomeSettings({
-    this.mode = 'direct',
-    this.imageSize = 'resample',
-    this.archiveSource,
+    String mode = 'direct',
+    String imageSize = 'resample',
+    String archiveSource = 'aah',
     this.dltype = 'org',
     this.cover = true,
     this.cbz = false,
     this.confirm = true,
     this.reviewPages = true,
-  });
+  }) : mode = mode == 'archive' ? 'archive' : 'direct',
+       imageSize = mode != 'auto' && imageSize == 'original'
+           ? 'original'
+           : 'resample',
+       archiveSource = archiveSource == 'official' ? 'official' : 'aah';
 
-  /// auto(直下→AAH→官方回退)| direct | archive。
   final String mode;
   final String imageSize;
   final String dltype;
-  final String? archiveSource;
+  final String archiveSource;
   final bool cover;
   final bool cbz;
   final bool confirm;
@@ -401,18 +446,12 @@ class HomeSettings {
     reviewPages: reviewPages ?? this.reviewPages,
   );
 
-  /// 生成任务选项:下载源与首页提交完全一致
-  /// (归档模式以设置页「归档来源」为准)。
   ConvertOptions toOptions({String? accountName}) => ConvertOptions(
     accountName: accountName,
     mode: mode,
-    source: mode == 'archive'
-        ? (archiveSource ?? Config.load().settings.archiveSource)
-        : 'auto',
+    source: archiveSource,
     dltype: dltype,
-    // 自动模式固定从更省流量、更稳定的重采样直下开始；直下模式才应用
-    // 用户显式选择的图片尺寸，避免隐藏状态造成结果不确定。
-    imageSize: mode == 'auto' ? 'resample' : imageSize,
+    imageSize: imageSize,
     cover: cover,
     cbz: cbz,
     requireConfirm: confirm,
@@ -421,13 +460,7 @@ class HomeSettings {
 
   /// 简短描述(站点导入界面展示「按首页设置入队」)。
   String get label => switch (mode) {
-    'archive' =>
-      '归档·${switch (archiveSource ?? Config.load().settings.archiveSource) {
-        'official' => '官方',
-        'aah' => 'AAH',
-        _ => '自动',
-      }}',
-    'direct' => imageSize == 'original' ? '直下·原图' : '直下·重采样',
-    _ => '自动',
+    'archive' => archiveSource == 'official' ? '归档·官方' : '归档·AAH',
+    _ => imageSize == 'original' ? '直下·原图' : '直下·重采样',
   };
 }

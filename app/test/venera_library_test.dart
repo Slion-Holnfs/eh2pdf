@@ -17,7 +17,7 @@ void main() {
   late String root;
   final image = img.encodePng(img.Image(width: 8, height: 12));
   var served = 0;
-  String? servedQuality;
+  String? servedQuality, servedAccount;
   Completer<void>? entered, release;
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('venera-library-');
@@ -25,6 +25,8 @@ void main() {
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     root = 'http://127.0.0.1:${server.port}';
     served = 0;
+    entered = release = null;
+    servedAccount = null;
     server.listen((req) async {
       final res = req.response;
       switch (req.uri.path) {
@@ -116,6 +118,10 @@ class Fixture extends ComicSource {
             if (release != null) await release!.future;
             served++;
             servedQuality = req.headers.value('x-quality');
+            servedAccount = req.cookies
+                .where((c) => c.name == 'active')
+                .firstOrNull
+                ?.value;
             res.add(image);
           }
         default:
@@ -173,6 +179,7 @@ class Fixture extends ComicSource {
     await seedSdk();
     final sources = await library.catalog('$root/catalog');
     final source = sources.first;
+    await library.addProfile(source, 'B');
     final accountB = source.withProfile('B');
     final web = sources.last;
     expect((await library.settings(web)).containsKey('image_quality'), isFalse);
@@ -205,7 +212,6 @@ class Fixture extends ComicSource {
     ], everyElement(true));
     expect(capabilities.loggedIn, isFalse);
     await expectLater(library.favorites(source), throwsStateError);
-    await library.addProfile(source, 'B');
     expect(await library.profiles(source), ['default', 'B']);
     expect(await library.profiles(web), ['default']);
     await library.login(source, ['A', 'valid']);
@@ -269,6 +275,143 @@ class Fixture extends ComicSource {
       fields.last: 'valid',
     });
     expect((await library.capabilities(web)).loggedIn, isTrue);
+  }, skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false);
+
+  test('recent workspaces restore the most recent three including the built-in source offline', () async {
+    await library.setRepositories(['$root/catalog']);
+    final sources = await library.catalog('$root/catalog');
+    final recent = File(p.join(Config.dataDirPath, 'venera', 'recent.json'));
+    recent.writeAsStringSync(
+      jsonEncode([sources.first.key, sources.first.scriptUrl]),
+    );
+    expect(library.recentSources().single?.name, sources.first.name);
+    await library.rememberSource(null);
+    await library.rememberSource(sources.last);
+    await library.rememberSource(sources.first.withProfile('alternate'));
+    expect(library.recentSources().map((s) => s?.key), ['test', 'other', null]);
+    await library.rememberSource(null);
+    expect(library.recentSources().map((s) => s?.key), [null, 'test', 'other']);
+    final extra = VeneraSource(
+      'test',
+      'Same key, distinct URL',
+      '1',
+      '$root/another.js',
+    );
+    await library.rememberSource(extra);
+    expect(library.recentSources().map((s) => s?.scriptUrl), [
+      extra.scriptUrl,
+      null,
+      sources.first.scriptUrl,
+    ]);
+    await server.close(force: true);
+    expect(
+      const VeneraLibrary().recentSources().first?.scriptUrl,
+      extra.scriptUrl,
+    );
+    await library.setRepositories([]);
+    expect(library.recentSources().map((s) => s?.scriptUrl), [
+      extra.scriptUrl,
+      null,
+    ]);
+    recent.writeAsStringSync('truncated');
+    await library.rememberSource(null);
+    expect(library.recentSources(), [null]);
+  });
+
+  test('migrates old account IDs, keeps metadata source-scoped and allows a clean guest', () async {
+    final src = VeneraSource('shared', 'first', '1', '$root/one.js');
+    final other = VeneraSource('shared', 'second', '1', '$root/two.js');
+    final names = File(
+      p.join(
+        Config.dataDirPath,
+        'venera',
+        'profile_names',
+        sha256
+            .convert(utf8.encode(jsonEncode([src.key, src.scriptUrl])))
+            .toString(),
+      ),
+    );
+    names.parent.createSync(recursive: true);
+    names.writeAsStringSync(jsonEncode(['B']));
+    expect(library.accounts(src).map((a) => a.id), ['default', 'B']);
+    library.selectProfile(src, 'B');
+    library.renameAccount(src, 'B', 'Reader');
+    expect(const VeneraLibrary().activeSource(src).profileId, 'B');
+    expect(library.accounts(other).single.id, 'default');
+    expect(() => library.createAccount(src, 'Reader'), throwsStateError);
+    final added = library.createAccount(src, 'C');
+    expect(added.id, isNot('C'));
+    library.setAccountEnabled(src, 'B', false);
+    expect(library.activeSource(src).profileId, 'default');
+    expect(() => library.selectProfile(src, 'B'), throwsStateError);
+    await library.removeAccount(src, 'default');
+    expect(library.activeSource(src).profileId, added.id);
+    library.setAccountEnabled(src, added.id, false);
+    expect(library.activeSource(src).profileId, VeneraLibrary.guestProfileId);
+    await expectLater(
+      library.login(library.activeSource(src), ['a', 'b']),
+      throwsStateError,
+    );
+    await library.removeAccount(src, 'B');
+    final sameName = library.createAccount(src, 'Reader');
+    expect(sameName.id, isNot('B'));
+    expect(library.activeSource(src).profileId, sameName.id);
+    expect(library.accounts(other).single.enabled, isTrue);
+  });
+
+  test('queued downloads keep their login after renaming and switching; disabled generations cannot finish', () async {
+    await seedSdk();
+    final src = (await library.catalog('$root/catalog')).first;
+    final account = library.createAccount(src, 'Reader');
+    final scoped = src.withProfile(account.id);
+    await library.login(src, ['A', 'valid']);
+    await library.login(scoped, ['B', 'valid']);
+    library.selectProfile(src, account.id);
+    expect(library.isSignedIn(scoped), isTrue);
+    final request = SourceRequest(
+      scriptUrl: src.scriptUrl,
+      key: src.key,
+      version: src.version,
+      profileId: library.activeSource(src).profileId,
+      comicId: '42',
+      chapterId: 'ep',
+      title: 'book',
+    );
+    library.renameAccount(src, account.id, 'Renamed');
+    library.selectProfile(src, 'default');
+    await library.download(
+      SourceRequest.fromJson(request.toJson()),
+      Directory(p.join(temp.path, 'queued')),
+      CancelToken(),
+      (_, _) {},
+    );
+    expect(servedAccount, 'B');
+    entered = Completer<void>();
+    release = Completer<void>();
+    final dest = Directory(p.join(temp.path, 'inflight'));
+    final interrupted = expectLater(
+      library.download(request, dest, CancelToken(), (_, _) {}),
+      throwsStateError,
+    );
+    await entered!.future.timeout(const Duration(seconds: 5));
+    library.setAccountEnabled(src, account.id, false);
+    library.setAccountEnabled(src, account.id, true);
+    release!.complete();
+    await interrupted;
+    expect(dest.listSync().where((e) => e.path.endsWith('.png')), isEmpty);
+    expect(
+      (await library.favorites(scoped, folder: 'reading')).books.single.title,
+      'B',
+    );
+    await library.removeAccount(src, account.id);
+    final replacement = library.createAccount(src, 'Renamed');
+    expect(replacement.id, isNot(account.id));
+    await expectLater(
+      library.download(request, dest, CancelToken(), (_, _) {}),
+      throwsStateError,
+    );
+    expect(library.isSignedIn(src), isTrue);
+    expect(library.isSignedIn(src.withProfile(replacement.id)), isFalse);
   }, skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false);
 
   for (final mode in ['plain', 'hook', 'customFetch', 'failure']) {

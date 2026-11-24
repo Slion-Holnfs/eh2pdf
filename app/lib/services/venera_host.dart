@@ -26,6 +26,7 @@ class _Host {
     this.http,
     this.trackSession,
     this.taskSettings,
+    this.validateAccount,
   ) : cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
   final Directory dir, settingsDir;
   final _Cookies cookies;
@@ -39,7 +40,9 @@ class _Host {
       {};
   final Map<String, Object?> taskSettings;
   final bool trackSession;
+  final void Function() validateAccount;
   void checkSession() {
+    validateAccount();
     if (stopped ||
         (trackSession && _activeSession(settingsDir).path != dir.path)) {
       throw StateError('图源账号会话已结束');
@@ -327,6 +330,7 @@ class _Host {
         continue;
       }
       final bytes = await _readBody(res, 64 << 20);
+      checkSession();
       final responseHeaders = <String, String>{};
       res.headers.forEach(
         (name, values) => responseHeaders[name] = values.join(','),

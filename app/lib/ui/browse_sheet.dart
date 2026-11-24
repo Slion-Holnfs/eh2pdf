@@ -34,7 +34,14 @@ bool shouldRequestNextBrowsePage({
 }) => hasMore && !loading && extentAfter <= threshold;
 
 class BrowseSheet extends StatefulWidget {
-  const BrowseSheet({super.key});
+  const BrowseSheet({
+    super.key,
+    this.initialKind = 'favorites',
+    this.initialAccount,
+  });
+
+  final String initialKind;
+  final String? initialAccount;
 
   @override
   State<BrowseSheet> createState() => _BrowseSheetState();
@@ -66,12 +73,28 @@ class _BrowseSheetState extends State<BrowseSheet> {
   List<Account> get _accounts =>
       Config.load().accounts.where((a) => a.enabled).toList();
 
+  String? _resolveAccount(List<Account> accounts) {
+    if (accounts.isEmpty) return null;
+    if (_account != null && accounts.any((a) => a.name == _account)) {
+      return _account;
+    }
+    return accounts.first.name;
+  }
+
   @override
   void initState() {
     super.initState();
     AppState.instance.addListener(_onState);
     _scrollController.addListener(_onScroll);
-    _account = _accounts.isEmpty ? null : _accounts.first.name;
+    _kind = widget.initialKind == 'search' ? 'search' : 'favorites';
+    _awaitingKind = _kind;
+    final accounts = _accounts;
+    if (widget.initialAccount != null &&
+        accounts.any((a) => a.name == widget.initialAccount)) {
+      _account = widget.initialAccount;
+    } else {
+      _account = accounts.isEmpty ? null : accounts.first.name;
+    }
     _fetch(reset: true);
     _loadTagDb();
     _loadSearchHistory();
@@ -393,8 +416,12 @@ class _BrowseSheetState extends State<BrowseSheet> {
         if (_selected.contains(e.gid)) e.galleryUrl,
     ];
     if (urls.isEmpty) return;
-    // 遵循首页设置的规则(模式/尺寸/封面/CBZ/确认),而非写死默认值
-    state.submitBatch(urls, AppState.instance.homeSettings.toOptions());
+    _account = _resolveAccount(_accounts);
+    // 遵循首页设置的规则(模式/尺寸/封面/CBZ/确认)并绑定选中的账号
+    state.submitBatch(
+      urls,
+      state.homeSettings.toOptions(accountName: _account),
+    );
     Navigator.of(context).pop();
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text('已加入 ${urls.length} 个任务')));
@@ -403,6 +430,11 @@ class _BrowseSheetState extends State<BrowseSheet> {
   @override
   Widget build(BuildContext context) {
     final state = AppState.instance;
+    final accounts = _accounts;
+    final selectedAccount = _resolveAccount(accounts);
+    if (selectedAccount != _account) {
+      _account = selectedAccount;
+    }
     final screenHeight = MediaQuery.of(context).size.height;
     final shortWindow = screenHeight < 480;
     return SafeArea(
@@ -414,21 +446,37 @@ class _BrowseSheetState extends State<BrowseSheet> {
               padding: EdgeInsets.fromLTRB(16, shortWindow ? 4 : 8, 12, 6),
               child: Row(
                 children: [
-                  const Text(
-                    '从站点导入',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+                  const Expanded(
+                    child: Text(
+                      '从站点导入',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
-                  const Spacer(),
-                  if (_accounts.isNotEmpty)
+                  if (accounts.isNotEmpty) ...[
+                    const SizedBox(width: 8),
                     DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
                         isDense: true,
-                        value: _account,
+                        value: selectedAccount,
                         items: [
-                          for (final a in _accounts)
+                          for (final a in accounts)
                             DropdownMenuItem(
                               value: a.name,
-                              child: Text(a.name),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 150,
+                                ),
+                                child: Text(
+                                  a.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
                             ),
                         ],
                         onChanged: state.browseLoading
@@ -439,6 +487,7 @@ class _BrowseSheetState extends State<BrowseSheet> {
                               },
                       ),
                     ),
+                  ],
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.close),
@@ -668,8 +717,10 @@ class _BrowseSheetState extends State<BrowseSheet> {
                     label: Text('加入所选（${_selected.length}）'),
                   );
                   final summary = Text(
-                    '使用首页配置：${AppState.instance.homeSettings.label}',
+                    '使用首页配置：${AppState.instance.homeSettings.label}'
+                    '${selectedAccount != null ? ' · $selectedAccount' : ''}',
                     style: Theme.of(context).textTheme.bodySmall,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   );
                   if (compact) {

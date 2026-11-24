@@ -1,6 +1,7 @@
-/// 主页工作台：批量 URL 提交、下载策略与输出配置、惰性任务队列及批量控制。
+/// 主页图源平级工作台：中性首页与图源切换、共享输出/校序/质量配置、本地导入及任务队列。
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -11,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/local_folder.dart';
+import '../services/venera_library.dart';
 import '../state.dart';
 import 'accounts_page.dart';
 import 'adaptive.dart';
@@ -20,7 +22,8 @@ import 'keys_page.dart';
 import 'page_order_page.dart';
 import 'preview_sheet.dart';
 import 'settings_page.dart';
-import 'source_library_page.dart';
+import 'source_panel.dart';
+import 'workspace_picker.dart';
 
 bool selectionHasCancellableTasks(Iterable<ConvertTask> tasks) => tasks.any(
   (t) =>
@@ -42,21 +45,67 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final _urlController = TextEditingController();
   final _urlFocus = FocusNode();
+  final _mobileScrollController = ScrollController();
+  final _queueHeaderKey = GlobalKey();
   String _defaultArchiveSource = Config.load().settings.archiveSource;
   final Set<String> _selected = {};
   _QueueFilter _filter = _QueueFilter.all;
 
+  bool _pickingFolder = false;
+  bool _nativeSelected = false;
+  VeneraSource? _selectedSource;
+  String? _selectedSourceName;
+  VeneraSource? _lastSource;
+  String? _ehAccount;
+  String? _inputError;
+  StreamSubscription<List<VeneraSource>>? _catalogSub;
+  List<VeneraSource> _catalogSources = const [];
+  int _catalogEpoch = 0;
+  bool _catalogHadError = false;
+
   HomeSettings get _home => AppState.instance.homeSettings;
+  bool get _hasActiveSource => _nativeSelected || _selectedSource != null;
+
+  List<Account> get _enabledAccounts =>
+      Config.load().accounts.where((a) => a.enabled).toList(growable: false);
+
+  String? _resolveEhAccount(List<Account> accounts) {
+    if (accounts.isEmpty) return null;
+    if (_ehAccount != null && accounts.any((a) => a.name == _ehAccount)) {
+      return _ehAccount;
+    }
+    return accounts.first.name;
+  }
+
+  String get _activeSourceLabel {
+    if (_nativeSelected) {
+      final name = _selectedSourceName?.trim();
+      return (name != null && name.isNotEmpty) ? name : 'E-Hentai / ExHentai';
+    }
+    final name = _selectedSourceName?.trim();
+    if (name != null && name.isNotEmpty) return name;
+    final src = _selectedSource;
+    if (src != null) {
+      return src.name.isNotEmpty ? src.name : src.key;
+    }
+    return '';
+  }
 
   @override
   void initState() {
     super.initState();
     AppState.instance.addListener(_onState);
+    _ehAccount = _resolveEhAccount(_enabledAccounts);
+    _loadLastSource();
+    _watchCatalogPreview();
   }
 
   @override
   void dispose() {
+    _catalogSub?.cancel();
+    _catalogSub = null;
     AppState.instance.removeListener(_onState);
+    _mobileScrollController.dispose();
     _urlFocus.dispose();
     _urlController.dispose();
     super.dispose();
@@ -73,35 +122,183 @@ class _HomePageState extends State<HomePage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  List<String> _parseInputUrls(String raw) => raw
-      .split('\n')
-      .map((e) => e.trim())
-      .where((e) => e.isNotEmpty)
-      .toList(growable: false);
-
-  void _submit() {
-    final urls = _parseInputUrls(_urlController.text);
-    if (urls.isEmpty) {
-      _snack('请输入至少一个图廊 URL');
-      return;
+  Future<void> _loadLastSource() async {
+    try {
+      final source = await Future<VeneraSource?>.sync(
+        () => VeneraLibrary.instance.lastSource(),
+      );
+      if (!mounted || source == null) return;
+      setState(() => _lastSource = source);
+    } catch (_) {
+      // 忽略读取失败，保持中性首页可用
     }
-    final hasAccount = Config.load().accounts.any((a) => a.enabled);
-    if (!hasAccount) {
-      _snack('请先添加并启用账号');
-      return;
-    }
-    AppState.instance.submitBatch(urls, _home.toOptions());
-    _urlController.clear();
-    _snack('已加入 ${urls.length} 个任务');
   }
 
-  bool _pickingFolder = false;
+  void _activateVeneraSource(VeneraSource source, {String? displayName}) {
+    final name = (displayName != null && displayName.trim().isNotEmpty)
+        ? displayName.trim()
+        : (source.name.isNotEmpty ? source.name : source.key);
+    Future<void>.sync(() => VeneraLibrary.instance.rememberSource(source))
+        .catchError((_) {});
+    setState(() {
+      _nativeSelected = false;
+      _selectedSource = source;
+      _selectedSourceName = name;
+      _lastSource = source;
+    });
+  }
 
-  void _openSourceLibrary() {
-    Navigator.push<void>(
-      context,
-      MaterialPageRoute<void>(builder: (_) => SourceLibraryPage()),
+  void _clearActiveSource() {
+    setState(() {
+      _nativeSelected = false;
+      _selectedSource = null;
+      _selectedSourceName = null;
+    });
+  }
+
+  void _watchCatalogPreview({bool reset = false}) {
+    _catalogSub?.cancel();
+    _catalogSub = null;
+    final epoch = ++_catalogEpoch;
+    if (reset && mounted && (_catalogSources.isNotEmpty || _catalogHadError)) {
+      setState(() {
+        _catalogSources = const [];
+        _catalogHadError = false;
+      });
+    } else {
+      _catalogHadError = false;
+    }
+    var listening = false;
+    try {
+      _catalogSub = VeneraLibrary.instance.watchCatalogPreview().listen(
+        (sources) {
+          if (!mounted || epoch != _catalogEpoch) return;
+          final next = List<VeneraSource>.unmodifiable(sources);
+          if (!listening && !reset) {
+            _catalogSources = next;
+            return;
+          }
+          setState(() => _catalogSources = next);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!mounted || epoch != _catalogEpoch) return;
+          if (!listening && !reset) {
+            _catalogHadError = true;
+            return;
+          }
+          if (!_catalogHadError) {
+            setState(() => _catalogHadError = true);
+          }
+        },
+        cancelOnError: false,
+      );
+      listening = true;
+    } catch (_) {
+      if (reset && mounted) {
+        setState(() => _catalogHadError = true);
+      } else {
+        _catalogHadError = true;
+      }
+    }
+  }
+
+  String _nonEmptyOr(String? value, String fallback) {
+    final trimmed = value?.trim();
+    return (trimmed != null && trimmed.isNotEmpty) ? trimmed : fallback;
+  }
+
+  String _sourceLabel(VeneraSource source) =>
+      _nonEmptyOr(source.name, source.key);
+
+  String _choiceLabel(WorkspaceChoice choice) {
+    final source = choice.source;
+    final fallback = choice.native
+        ? 'E-Hentai / ExHentai'
+        : (source != null ? _sourceLabel(source) : '');
+    return _nonEmptyOr(choice.name, fallback);
+  }
+
+  int _compareNames(String a, String b) {
+    final lower = a.toLowerCase().compareTo(b.toLowerCase());
+    return lower != 0 ? lower : a.compareTo(b);
+  }
+
+  List<WorkspaceChoice> _buildQuickChoices() {
+    final external =
+        [for (final source in _catalogSources) WorkspaceChoice.source(source)]
+          ..sort((a, b) {
+            final byName = _compareNames(_choiceLabel(a), _choiceLabel(b));
+            if (byName != 0) return byName;
+            return _compareNames(a.source?.key ?? '', b.source?.key ?? '');
+          });
+    return <WorkspaceChoice>[WorkspaceChoice.native(), ...external.take(5)]
+      ..sort((a, b) => _compareNames(_choiceLabel(a), _choiceLabel(b)));
+  }
+
+  void _applyWorkspaceChoice(WorkspaceChoice picked) {
+    if (picked.native) {
+      setState(() {
+        _nativeSelected = true;
+        _selectedSource = null;
+        _selectedSourceName = picked.name;
+        _ehAccount = _resolveEhAccount(_enabledAccounts);
+      });
+      return;
+    }
+    final source = picked.source;
+    if (source != null) {
+      _activateVeneraSource(source, displayName: picked.name);
+    }
+  }
+
+  Future<void> _pickSource() async {
+    final picked = await pickWorkspaceSource(context);
+    if (!mounted) return;
+    if (picked != null) {
+      _applyWorkspaceChoice(picked);
+    }
+    _watchCatalogPreview(reset: true);
+  }
+
+  void _submitEh() {
+    final parsed = parseEhGalleryInputs(_urlController.text);
+    if (parsed.errors.isNotEmpty) {
+      final details = parsed.errors
+          .take(3)
+          .map((e) => '第 ${e.line} 行：${e.reason}')
+          .join('\n');
+      final msg = parsed.errors.length > 3
+          ? '$details\n…共 ${parsed.errors.length} 行格式有误'
+          : details;
+      setState(() => _inputError = msg);
+      _snack(
+        parsed.errors.length == 1
+            ? msg
+            : '有 ${parsed.errors.length} 条输入格式有误，请按提示修改',
+      );
+      return;
+    }
+    if (parsed.urls.isEmpty) {
+      const msg = '请输入至少一个画廊链接或 gid/token';
+      setState(() => _inputError = msg);
+      _snack(msg);
+      return;
+    }
+    final accounts = _enabledAccounts;
+    if (accounts.isEmpty) {
+      _snack('请先添加并启用 EH 账号');
+      return;
+    }
+    final accountName = _resolveEhAccount(accounts);
+    AppState.instance.submitBatch(
+      parsed.urls,
+      _home.toOptions(accountName: accountName),
     );
+    _urlController.clear();
+    if (_inputError != null) {
+      setState(() => _inputError = null);
+    }
+    _snack('已加入 ${parsed.urls.length} 个任务');
   }
 
   Future<void> _pickLocalFolder() async {
@@ -123,189 +320,12 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Widget _buildSourceImports(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-
-    Widget entryTile({
-      required Key key,
-      required IconData icon,
-      required Color iconBg,
-      required Color iconFg,
-      required String title,
-      required String subtitle,
-      required VoidCallback? onTap,
-      bool busy = false,
-    }) {
-      return Material(
-        color: colors.surfaceContainerLow,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: colors.outlineVariant),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: key,
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: iconBg,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      alignment: Alignment.center,
-                      child: busy
-                          ? SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: iconFg,
-                              ),
-                            )
-                          : Icon(icon, size: 15, color: iconFg),
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: colors.onSurface,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 16,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                    fontSize: 11,
-                    height: 1.25,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    final veneraTile = entryTile(
-      key: const ValueKey('openSourceLibraryButton'),
-      icon: Icons.auto_stories_rounded,
-      iconBg: colors.primaryContainer,
-      iconFg: colors.onPrimaryContainer,
-      title: 'Venera 图源',
-      subtitle: '浏览多站图源并导入',
-      onTap: _openSourceLibrary,
-    );
-    final localTile = entryTile(
-      key: const ValueKey('pickLocalFolderButton'),
-      icon: Icons.folder_open_rounded,
-      iconBg: colors.secondaryContainer,
-      iconFg: colors.onSecondaryContainer,
-      title: '本地文件夹',
-      subtitle: _pickingFolder ? '正在打开目录选择器…' : '选图目录，校序转 PDF',
-      onTap: _pickingFolder ? null : _pickLocalFolder,
-      busy: _pickingFolder,
-    );
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Text(
-              '更多来源',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: colors.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '图源与本地目录无需 EH 账号',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.end,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                  fontSize: 11,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        LayoutBuilder(
-          builder: (_, constraints) {
-            if (constraints.maxWidth < 300) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [veneraTile, const SizedBox(height: 8), localTile],
-              );
-            }
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: veneraTile),
-                const SizedBox(width: 8),
-                Expanded(child: localTile),
-              ],
-            );
-          },
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          child: Row(
-            children: [
-              Expanded(child: Divider(height: 1, color: colors.outlineVariant)),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Text(
-                  'EH 链接',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              Expanded(child: Divider(height: 1, color: colors.outlineVariant)),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   Future<void> _pasteClipboard() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
     final text = data?.text?.trim() ?? '';
     if (text.isEmpty) {
-      _snack('剪贴板中没有可用链接');
+      _snack('剪贴板中没有可用内容');
       return;
     }
     final current = _urlController.text.trim();
@@ -313,7 +333,29 @@ class _HomePageState extends State<HomePage> {
     _urlController.selection = TextSelection.collapsed(
       offset: _urlController.text.length,
     );
+    if (_inputError != null) {
+      setState(() => _inputError = null);
+    }
     _urlFocus.requestFocus();
+  }
+
+  void _scrollToQueue() {
+    final ctx = _queueHeaderKey.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOut,
+      );
+      return;
+    }
+    if (_mobileScrollController.hasClients) {
+      _mobileScrollController.animateTo(
+        _mobileScrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOut,
+      );
+    }
   }
 
   // ------------------------------------------------------------ 队列管理菜单
@@ -463,20 +505,29 @@ class _HomePageState extends State<HomePage> {
 
   // ------------------------------------------------------------ 路由与菜单
 
-  void _openImport() => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    constraints: const BoxConstraints(maxWidth: 980),
-    builder: (_) => const BrowseSheet(),
-  );
+  void _openEhBrowse({String initialKind = 'favorites'}) {
+    final accountName = _resolveEhAccount(_enabledAccounts);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 980),
+      builder: (_) =>
+          BrowseSheet(initialKind: initialKind, initialAccount: accountName),
+    );
+  }
+
+  Future<void> _openAccounts() => _openPage(const AccountsPage());
 
   Future<void> _openPage(Widget page) async {
     await Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (_) => page));
-    if (mounted && page is SettingsPage) {
+    if (!mounted) return;
+    if (page is SettingsPage) {
       setState(
         () => _defaultArchiveSource = Config.load().settings.archiveSource,
       );
+    } else if (page is AccountsPage) {
+      setState(() => _ehAccount = _resolveEhAccount(_enabledAccounts));
     }
   }
 
@@ -534,50 +585,6 @@ class _HomePageState extends State<HomePage> {
     ],
   );
 
-  Widget _navigationMenu() => PopupMenuButton<String>(
-    tooltip: '管理',
-    icon: const Icon(Icons.more_vert_rounded),
-    onSelected: (value) {
-      switch (value) {
-        case 'accounts':
-          _openPage(const AccountsPage());
-        case 'keys':
-          _openPage(const KeysPage());
-        case 'settings':
-          _openPage(const SettingsPage());
-      }
-    },
-    itemBuilder: (_) => const [
-      PopupMenuItem(
-        value: 'accounts',
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.people_outline),
-          title: Text('账号管理'),
-        ),
-      ),
-      PopupMenuItem(
-        value: 'keys',
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.key_outlined),
-          title: Text('归档密钥'),
-        ),
-      ),
-      PopupMenuItem(
-        value: 'settings',
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.tune_rounded),
-          title: Text('设置'),
-        ),
-      ),
-    ],
-  );
-
   List<ConvertTask> _filterTasks(List<ConvertTask> all) {
     return switch (_filter) {
       _QueueFilter.all => all,
@@ -625,7 +632,6 @@ class _HomePageState extends State<HomePage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final desktop = constraints.maxWidth >= AppBreakpoints.wide;
-        // 横屏短窗口（如 800×360）自动启用左右分栏，避免输入区占满首屏高度
         final splitView =
             desktop ||
             (constraints.maxWidth >= AppBreakpoints.medium &&
@@ -633,10 +639,24 @@ class _HomePageState extends State<HomePage> {
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('EH To PDF'),
+            title: const Text('图源工作台'),
             actions: [
-              if (!desktop) _navigationMenu(),
-              const SizedBox(width: 6),
+              if (!splitView && tasks.isNotEmpty)
+                TextButton.icon(
+                  onPressed: _scrollToQueue,
+                  icon: const Icon(
+                    Icons.format_list_bulleted_rounded,
+                    size: 18,
+                  ),
+                  label: Text('队列 ${tasks.length}'),
+                ),
+              if (!desktop)
+                IconButton(
+                  tooltip: '设置',
+                  icon: const Icon(Icons.tune_rounded),
+                  onPressed: () => _openPage(const SettingsPage()),
+                ),
+              const SizedBox(width: 4),
             ],
           ),
           body: desktop
@@ -662,19 +682,14 @@ class _HomePageState extends State<HomePage> {
                           label: Text('工作台'),
                         ),
                         NavigationRailDestination(
-                          icon: Icon(Icons.public_outlined),
-                          selectedIcon: Icon(Icons.public_rounded),
-                          label: Text('站点导入'),
+                          icon: Icon(Icons.travel_explore_outlined),
+                          selectedIcon: Icon(Icons.travel_explore_rounded),
+                          label: Text('图源'),
                         ),
                         NavigationRailDestination(
-                          icon: Icon(Icons.people_outline),
-                          selectedIcon: Icon(Icons.people_rounded),
-                          label: Text('账号'),
-                        ),
-                        NavigationRailDestination(
-                          icon: Icon(Icons.key_outlined),
-                          selectedIcon: Icon(Icons.key_rounded),
-                          label: Text('密钥'),
+                          icon: Icon(Icons.folder_open_outlined),
+                          selectedIcon: Icon(Icons.folder_open_rounded),
+                          label: Text('本地'),
                         ),
                         NavigationRailDestination(
                           icon: Icon(Icons.tune_outlined),
@@ -685,12 +700,10 @@ class _HomePageState extends State<HomePage> {
                       onDestinationSelected: (i) {
                         switch (i) {
                           case 1:
-                            _openImport();
+                            _pickSource();
                           case 2:
-                            _openPage(const AccountsPage());
+                            _pickLocalFolder();
                           case 3:
-                            _openPage(const KeysPage());
-                          case 4:
                             _openPage(const SettingsPage());
                         }
                       },
@@ -814,7 +827,7 @@ class _HomePageState extends State<HomePage> {
         visibleTasks.every((t) => _selected.contains(t.id));
 
     final header = Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -834,6 +847,7 @@ class _HomePageState extends State<HomePage> {
                       style: theme.textTheme.labelMedium?.copyWith(
                         fontFeatures: const [FontFeature.tabularFigures()],
                         color: colors.onSurfaceVariant,
+                        height: 1.4,
                       ),
                     ),
                   ],
@@ -855,7 +869,7 @@ class _HomePageState extends State<HomePage> {
                   failed > 0))
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.only(top: 2, bottom: 2),
+              padding: const EdgeInsets.only(top: 4, bottom: 2),
               child: Row(
                 children: [
                   _filterChip('全部 (${tasks.length})', _QueueFilter.all),
@@ -878,24 +892,31 @@ class _HomePageState extends State<HomePage> {
       ),
     );
 
+    final workspacePane = _buildWorkspacePane(context);
+
     final queue = CustomScrollView(
+      controller: splitView ? null : _mobileScrollController,
       slivers: [
         if (!splitView)
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: _buildComposer(desktop: desktop),
+              padding: const EdgeInsets.only(bottom: 16),
+              child: workspacePane,
             ),
           ),
-        SliverToBoxAdapter(child: header),
+        SliverToBoxAdapter(
+          child: splitView
+              ? header
+              : KeyedSubtree(key: _queueHeaderKey, child: header),
+        ),
         if (visibleTasks.isEmpty)
           SliverToBoxAdapter(
             child: Card(
-              margin: const EdgeInsets.only(top: 4, bottom: 12),
+              margin: const EdgeInsets.only(top: 4, bottom: 16),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
-                  vertical: 24,
+                  vertical: 26,
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -907,21 +928,22 @@ class _HomePageState extends State<HomePage> {
                       size: 28,
                       color: colors.onSurfaceVariant,
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     Text(
                       tasks.isEmpty
                           ? (state.ready ? '队列空闲' : '正在启动')
                           : '当前筛选下无任务',
                       style: theme.textTheme.titleSmall,
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 6),
                     Text(
                       tasks.isEmpty
-                          ? (state.ready ? '输入画廊链接或从站点导入后即可开始转换' : '正在恢复持久化队列…')
+                          ? (state.ready ? '选择图源或导入本地文件夹后即可开始转换' : '正在恢复持久化队列…')
                           : '切换到「全部」查看其余 ${tasks.length} 个任务',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: colors.onSurfaceVariant,
+                        height: 1.5,
                       ),
                     ),
                     if (tasks.isNotEmpty && _filter != _QueueFilter.all) ...[
@@ -939,7 +961,7 @@ class _HomePageState extends State<HomePage> {
           )
         else
           SliverPadding(
-            padding: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.only(bottom: 20),
             sliver: SliverList.builder(
               addAutomaticKeepAlives: false,
               itemCount: visibleTasks.length,
@@ -962,7 +984,7 @@ class _HomePageState extends State<HomePage> {
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: splitView ? 1480 : 720),
+          constraints: BoxConstraints(maxWidth: splitView ? 1520 : 760),
           child: Padding(
             padding: EdgeInsets.fromLTRB(
               desktop ? 24 : 12,
@@ -973,25 +995,27 @@ class _HomePageState extends State<HomePage> {
             child: splitView
                 ? LayoutBuilder(
                     builder: (_, paneConstraints) {
-                      final leftWidth = desktop
-                          ? (paneConstraints.maxWidth * .38).clamp(380.0, 480.0)
-                          : (paneConstraints.maxWidth * .44).clamp(
-                              300.0,
-                              380.0,
+                      final queueWidth = desktop
+                          ? (paneConstraints.maxWidth * 0.36).clamp(
+                              340.0,
+                              460.0,
+                            )
+                          : (paneConstraints.maxWidth * 0.42).clamp(
+                              260.0,
+                              340.0,
                             );
                       return Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          SizedBox(
-                            width: leftWidth,
+                          Expanded(
                             child: SingleChildScrollView(
                               primary: false,
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: _buildComposer(desktop: desktop),
+                              padding: const EdgeInsets.only(bottom: 20),
+                              child: workspacePane,
                             ),
                           ),
                           SizedBox(width: desktop ? 20 : 12),
-                          Expanded(child: queue),
+                          SizedBox(width: queueWidth, child: queue),
                         ],
                       );
                     },
@@ -1016,12 +1040,338 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildComposer({required bool desktop}) {
+  Widget _buildWorkspacePane(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildSourceBar(context),
+        if (_nativeSelected) ...[
+          const SizedBox(height: 12),
+          _buildNativeWorkspace(context),
+        ] else if (_selectedSource != null) ...[
+          const SizedBox(height: 12),
+          _buildExternalSourceWorkspace(_selectedSource!),
+        ],
+        const SizedBox(height: 12),
+        _buildSharedOutputCard(context),
+      ],
+    );
+  }
+
+  Widget _buildSourceBar(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    final localButton = OutlinedButton.icon(
+      key: const ValueKey('pickLocalFolderButton'),
+      onPressed: _pickingFolder ? null : _pickLocalFolder,
+      icon: _pickingFolder
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.folder_open_rounded, size: 18),
+      label: Text(_pickingFolder ? '正在打开目录…' : '本地文件夹'),
+    );
+
+    if (!_hasActiveSource) {
+      final quickChoices = _buildQuickChoices();
+      final totalSources = 1 + _catalogSources.length;
+      final last = _lastSource;
+      final lastLabel =
+          last != null &&
+              (_catalogHadError ||
+                  _catalogSources.any(
+                    (s) =>
+                        s == last || (s.key == last.key && s.name == last.name),
+                  ))
+          ? _sourceLabel(last)
+          : null;
+      return Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '图源入口',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(height: 1.3),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '共 $totalSources 个可用图源',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final choice in quickChoices)
+                    FilledButton.tonalIcon(
+                      onPressed: () => _applyWorkspaceChoice(choice),
+                      icon: Icon(
+                        choice.native
+                            ? Icons.language_rounded
+                            : Icons.auto_stories_rounded,
+                        size: 18,
+                      ),
+                      label: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 180),
+                        child: Text(
+                          _choiceLabel(choice),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    key: const ValueKey('pickWorkspaceSourceButton'),
+                    onPressed: _pickSource,
+                    icon: const Icon(Icons.travel_explore_rounded, size: 18),
+                    label: const Text('全部图源'),
+                  ),
+                  if (last != null && lastLabel != null)
+                    OutlinedButton.icon(
+                      key: const ValueKey('restoreLastSourceButton'),
+                      onPressed: () => _activateVeneraSource(last),
+                      icon: const Icon(Icons.history_rounded, size: 18),
+                      label: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 180),
+                        child: Text(
+                          '恢复上次：$lastLabel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  localButton,
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    _nativeSelected
+                        ? Icons.language_rounded
+                        : Icons.auto_stories_rounded,
+                    size: 19,
+                    color: colors.onPrimaryContainer,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _activeSourceLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          height: 1.3,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _nativeSelected ? '原生图源上下文' : '图源工作区',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  key: const ValueKey('clearWorkspaceSourceButton'),
+                  tooltip: '返回未选图源',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                  onPressed: _clearActiveSource,
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  key: const ValueKey('pickWorkspaceSourceButton'),
+                  onPressed: _pickSource,
+                  icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                  label: const Text('切换图源'),
+                ),
+                localButton,
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSharedOutputCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final options = _home;
+    final update = AppState.instance.updateHomeSettings;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Text(
+                  '导出设置',
+                  style: theme.textTheme.titleSmall?.copyWith(height: 1.35),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '全图源与本地目录共用',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: colors.outlineVariant),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.picture_as_pdf_outlined,
+                        size: 14,
+                        color: colors.primary,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'PDF 必出',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: colors.onSurface,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                FilterChip(
+                  label: const Text('导出 CBZ'),
+                  selected: options.cbz,
+                  onSelected: (v) => update(options.copyWith(cbz: v)),
+                ),
+                FilterChip(
+                  label: const Text('保留封面'),
+                  selected: options.cover,
+                  onSelected: (v) => update(options.copyWith(cover: v)),
+                ),
+                FilterChip(
+                  label: const Text('合成前校序'),
+                  tooltip: '合成 PDF 前调整页面顺序',
+                  selected: options.reviewPages,
+                  onSelected: (v) => update(options.copyWith(reviewPages: v)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExternalSourceWorkspace(VeneraSource source) {
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: KeyedSubtree(
+          key: ValueKey(source.key),
+          child: SourcePanel(source: source),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNativeWorkspace(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final options = _home;
     final source = options.archiveSource ?? _defaultArchiveSource;
     final update = AppState.instance.updateHomeSettings;
+    final accounts = _enabledAccounts;
+    final activeAccount = _resolveEhAccount(accounts);
+    if (activeAccount != _ehAccount) {
+      _ehAccount = activeAccount;
+    }
 
     final modeRouteHint = switch (options.mode) {
       'auto' => '直下重采样 → AAH 原图 → 官方原图',
@@ -1033,63 +1383,118 @@ class _HomePageState extends State<HomePage> {
       _ => options.imageSize == 'original' ? '原图优先，受限时降级' : '1280px 重采样直连',
     };
 
-    Widget choiceSection(
-      String title,
-      Map<String, String> labels,
-      String value,
-      ValueChanged<String> change, {
-      String? trailingText,
-    }) => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(child: Text(title, style: theme.textTheme.labelLarge)),
-            if (trailingText != null) ...[
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  trailingText,
-                  textAlign: TextAlign.right,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 6),
-        SegmentedButton<String>(
-          segments: [
-            for (final entry in labels.entries)
-              ButtonSegment(
-                value: entry.key,
-                label: Text(entry.value, textAlign: TextAlign.center),
-              ),
-          ],
-          selected: {value},
-          showSelectedIcon: false,
-          onSelectionChanged: (values) => change(values.first),
-        ),
-      ],
-    );
-
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.enter, control: true): _submit,
-        const SingleActivator(LogicalKeyboardKey.enter, meta: true): _submit,
+        const SingleActivator(LogicalKeyboardKey.enter, control: true):
+            _submitEh,
+        const SingleActivator(LogicalKeyboardKey.enter, meta: true): _submitEh,
       },
       child: Card(
         margin: EdgeInsets.zero,
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildSourceImports(context),
+              if (accounts.isEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.errorContainer.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.person_off_outlined,
+                        size: 18,
+                        color: colors.error,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '尚未启用 EH 账号，请先添加并启用账号',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.error,
+                            height: 1.45,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _openAccounts,
+                        child: const Text('去配置'),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                DropdownButtonFormField<String>(
+                  key: ValueKey((
+                    'eh_account',
+                    activeAccount,
+                    accounts.map((a) => a.name).join('\u0000'),
+                  )),
+                  isExpanded: true,
+                  initialValue: activeAccount,
+                  decoration: const InputDecoration(
+                    labelText: 'EH 账号',
+                    isDense: true,
+                  ),
+                  items: [
+                    for (final a in accounts)
+                      DropdownMenuItem(
+                        value: a.name,
+                        child: Text(
+                          a.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() => _ehAccount = v);
+                    }
+                  },
+                ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('ehBrowseFavoritesButton'),
+                    onPressed: () => _openEhBrowse(initialKind: 'favorites'),
+                    icon: const Icon(Icons.bookmarks_outlined, size: 17),
+                    label: const Text('收藏夹'),
+                  ),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('ehBrowseSearchButton'),
+                    onPressed: () => _openEhBrowse(initialKind: 'search'),
+                    icon: const Icon(Icons.search_rounded, size: 17),
+                    label: const Text('站内搜索'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('ehAccountsButton'),
+                    onPressed: _openAccounts,
+                    icon: const Icon(Icons.people_outline, size: 17),
+                    label: const Text('账号管理'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('ehKeysButton'),
+                    onPressed: () => _openPage(const KeysPage()),
+                    icon: const Icon(Icons.key_outlined, size: 17),
+                    label: const Text('归档密钥'),
+                  ),
+                ],
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Divider(height: 1),
+              ),
               OverflowBar(
                 alignment: MainAxisAlignment.spaceBetween,
                 spacing: 8,
@@ -1098,26 +1503,34 @@ class _HomePageState extends State<HomePage> {
                   ValueListenableBuilder<TextEditingValue>(
                     valueListenable: _urlController,
                     builder: (_, value, _) {
-                      final count = _parseInputUrls(value.text).length;
+                      final parsed = parseEhGalleryInputs(value.text);
+                      final hasErr = parsed.errors.isNotEmpty;
+                      final hasAny = parsed.urls.isNotEmpty || hasErr;
                       return Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text('画廊链接', style: theme.textTheme.titleMedium),
-                          if (count > 0) ...[
+                          Text('画廊链接 / 标识', style: theme.textTheme.titleMedium),
+                          if (hasAny) ...[
                             const SizedBox(width: 6),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 6,
-                                vertical: 1,
+                                vertical: 2,
                               ),
                               decoration: BoxDecoration(
-                                color: colors.primaryContainer,
+                                color: hasErr
+                                    ? colors.errorContainer
+                                    : colors.primaryContainer,
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
-                                '$count 条',
+                                hasErr
+                                    ? '${parsed.urls.length} 有效 · ${parsed.errors.length} 有误'
+                                    : '${parsed.urls.length} 条',
                                 style: theme.textTheme.labelSmall?.copyWith(
-                                  color: colors.onPrimaryContainer,
+                                  color: hasErr
+                                      ? colors.onErrorContainer
+                                      : colors.onPrimaryContainer,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
@@ -1140,7 +1553,12 @@ class _HomePageState extends State<HomePage> {
                                 tooltip: '清空输入',
                                 visualDensity: VisualDensity.compact,
                                 icon: const Icon(Icons.clear_rounded, size: 18),
-                                onPressed: _urlController.clear,
+                                onPressed: () {
+                                  _urlController.clear();
+                                  if (_inputError != null) {
+                                    setState(() => _inputError = null);
+                                  }
+                                },
                               ),
                       ),
                       OutlinedButton.icon(
@@ -1148,87 +1566,81 @@ class _HomePageState extends State<HomePage> {
                         icon: const Icon(Icons.content_paste_rounded, size: 15),
                         label: const Text('粘贴'),
                       ),
-                      if (!desktop)
-                        TextButton.icon(
-                          onPressed: _openImport,
-                          icon: const Icon(Icons.public_rounded, size: 15),
-                          label: const Text('站点导入'),
-                        ),
                     ],
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               TextField(
                 key: const ValueKey('galleryUrlInput'),
                 controller: _urlController,
                 focusNode: _urlFocus,
                 minLines: 3,
                 maxLines: 6,
-                decoration: const InputDecoration(
-                  hintText: '粘贴 E-Hentai / ExHentai 链接，每行一条',
+                style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                onChanged: (_) {
+                  if (_inputError != null) {
+                    setState(() => _inputError = null);
+                  }
+                },
+                decoration: InputDecoration(
+                  hintText: '粘贴 E-Hentai / ExHentai 画廊、/s/ 图页链接或 gid/token（如 123456/0123456789），每行一条',
+                  hintMaxLines: 2,
+                  helperText: '支持批量提交，Ctrl/Cmd + Enter 快捷入队',
+                  helperMaxLines: 2,
+                  errorText: _inputError,
+                  errorMaxLines: 4,
                 ),
               ),
-              const SizedBox(height: 12),
-              choiceSection(
-                '下载方式',
-                const {'auto': '自动', 'direct': '直下', 'archive': '归档'},
-                options.mode,
-                (v) => update(options.copyWith(mode: v)),
+              const SizedBox(height: 14),
+              _buildChoiceSection(
+                context,
+                title: '下载方式',
+                labels: const {'auto': '自动', 'direct': '直下', 'archive': '归档'},
+                value: options.mode,
+                onChanged: (v) => update(options.copyWith(mode: v)),
                 trailingText: modeRouteHint,
               ),
-              if (options.mode == 'archive') ...[
-                const SizedBox(height: 12),
-                choiceSection(
-                  '归档来源',
-                  const {'auto': '自动', 'aah': 'AAH', 'official': '官方'},
-                  source,
-                  (v) => update(options.copyWith(archiveSource: v)),
+              if (options.mode == 'direct') ...[
+                const SizedBox(height: 14),
+                _buildChoiceSection(
+                  context,
+                  title: '直下画质',
+                  labels: const {'resample': '重采样 1280px', 'original': '原图'},
+                  value: options.imageSize,
+                  onChanged: (v) => update(options.copyWith(imageSize: v)),
                 ),
               ],
-              if (options.mode == 'direct' || options.mode == 'archive') ...[
-                const SizedBox(height: 18),
+              if (options.mode == 'archive') ...[
+                const SizedBox(height: 14),
+                _buildChoiceSection(
+                  context,
+                  title: '归档来源',
+                  labels: const {'auto': '自动', 'aah': 'AAH', 'official': '官方'},
+                  value: source,
+                  onChanged: (v) => update(options.copyWith(archiveSource: v)),
+                ),
+                const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
-                  key: ValueKey((
-                    options.mode,
-                    options.imageSize,
-                    options.dltype,
-                  )),
+                  key: ValueKey(('eh_dltype', options.dltype, source)),
                   isExpanded: true,
-                  initialValue: options.mode == 'direct'
-                      ? options.imageSize
-                      : options.dltype,
+                  initialValue: options.dltype,
                   decoration: InputDecoration(
-                    labelText: '图片尺寸',
-                    helperText: switch ((options.mode, source)) {
-                      ('archive', 'auto') => '同时用于 AAH 与官方归档；AAH 不支持重采样时自动回退',
-                      ('archive', 'aah') => '重采样需服务端返回含尺寸段的归档地址，不支持时报错',
+                    labelText: '归档画质',
+                    helperText: switch (source) {
+                      'auto' => '同时用于 AAH 与官方归档；AAH 不支持重采样时自动回退',
+                      'aah' => '重采样需服务端返回含尺寸段的归档地址，不支持时报错',
                       _ => null,
                     },
                     helperMaxLines: 2,
                   ),
-                  items:
-                      (options.mode == 'direct'
-                              ? const {
-                                  'resample': '重采样 1280px',
-                                  'original': '原图',
-                                }
-                              : const {'org': '原图归档', 'res': '重采样归档'})
-                          .entries
-                          .map(
-                            (e) => DropdownMenuItem(
-                              value: e.key,
-                              child: Text(e.value),
-                            ),
-                          )
-                          .toList(),
+                  items: const [
+                    DropdownMenuItem(value: 'org', child: Text('原图归档')),
+                    DropdownMenuItem(value: 'res', child: Text('重采样归档')),
+                  ],
                   onChanged: (v) {
                     if (v != null) {
-                      update(
-                        options.mode == 'direct'
-                            ? options.copyWith(imageSize: v)
-                            : options.copyWith(dltype: v),
-                      );
+                      update(options.copyWith(dltype: v));
                     }
                   },
                 ),
@@ -1237,57 +1649,12 @@ class _HomePageState extends State<HomePage> {
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: colors.outlineVariant),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.picture_as_pdf_outlined,
-                          size: 14,
-                          color: colors.primary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          'PDF 必出',
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: colors.onSurface,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  FilterChip(
-                    label: const Text('导出 CBZ'),
-                    selected: options.cbz,
-                    onSelected: (v) => update(options.copyWith(cbz: v)),
-                  ),
-                  FilterChip(
-                    label: const Text('保留封面'),
-                    selected: options.cover,
-                    onSelected: (v) => update(options.copyWith(cover: v)),
-                  ),
                   FilterChip(
                     label: const Text('下载前确认'),
+                    tooltip: '下载前预览画廊信息与归档消耗',
                     selected: options.confirm,
                     onSelected: (v) => update(options.copyWith(confirm: v)),
-                  ),
-                  FilterChip(
-                    label: const Text('合成前校序'),
-                    tooltip: '在线任务下载完成后、合成 PDF 前校对页面顺序与删页',
-                    selected: options.reviewPages,
-                    onSelected: (v) => update(options.copyWith(reviewPages: v)),
                   ),
                 ],
               ),
@@ -1296,7 +1663,7 @@ class _HomePageState extends State<HomePage> {
                 valueListenable: _urlController,
                 builder: (_, value, _) => FilledButton.icon(
                   key: const ValueKey('submitDownloadButton'),
-                  onPressed: value.text.trim().isEmpty ? null : _submit,
+                  onPressed: value.text.trim().isEmpty ? null : _submitEh,
                   icon: const Icon(Icons.play_arrow_rounded),
                   label: const Text('开始转换'),
                 ),
@@ -1305,6 +1672,64 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildChoiceSection(
+    BuildContext context, {
+    required String title,
+    required Map<String, String> labels,
+    required String value,
+    required ValueChanged<String> onChanged,
+    String? trailingText,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text(
+              title,
+              style: theme.textTheme.labelLarge?.copyWith(height: 1.35),
+            ),
+            if (trailingText != null) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  trailingText,
+                  textAlign: TextAlign.end,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: [
+            for (final entry in labels.entries)
+              ButtonSegment(
+                value: entry.key,
+                label: Text(
+                  entry.value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+          ],
+          selected: {value},
+          showSelectedIcon: false,
+          onSelectionChanged: (values) => onChanged(values.first),
+        ),
+      ],
     );
   }
 }

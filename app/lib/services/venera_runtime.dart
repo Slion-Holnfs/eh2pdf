@@ -7,11 +7,13 @@ class _Runtime {
     (String?, String?) settings,
     Directory session,
     bool trackSession,
+    Map<String, Object?> taskSettings,
   ) : host = _Host(
         session,
         _profile(root, source),
         _client(settings),
         trackSession,
+        taskSettings,
       );
   final Directory root;
   final VeneraSource source;
@@ -152,27 +154,48 @@ function entries(value) {
   return value instanceof Map ? [...value] : Object.entries(value ?? {});
 }
 
+const qualityNames = new Set(['imagequality','quality','imageresolution','resolution',
+  'picturequality','画像解像度','画質','图片质量','图片画质','图片分辨率','画质','分辨率',
+  '圖片品質','圖片質量','畫質','解析度']);
+
+function isQuality(key, field) {
+  return field.type === 'select' && [key,field.title].some(name =>
+    qualityNames.has(String(name).toLowerCase().replace(/[\s_-]/g,'')));
+}
+
 function settingsFor(source) {
   const settings = {};
   for (const [key, field] of entries(source.settings)) {
     if (!['input', 'switch', 'select'].includes(field.type)) continue;
-    settings[key] = {
-      title: field.title || key,
-      type: field.type,
-      value: source.loadSetting(key),
-      options: (field.options ?? []).map(option =>
-        typeof option === 'object'
-          ? {value: option.value, text: option.text ?? option.title ?? String(option.value)}
-          : {value: option, text: String(option)}
-      ),
-    };
+    const seen = new Set();
+    const options = [];
+    for (const option of field.options ?? []) {
+      const value = typeof option === 'object' && option !== null ? option.value : option;
+      if (!['string','number','boolean'].includes(typeof value) || seen.has(value)) continue;
+      seen.add(value);
+      options.push({value, text:String(option?.text ?? option?.title ?? value)});
+    }
+    if (isQuality(key,field) && options.length < 2) continue;
+    let value = source.loadSetting(key);
+    if (field.type === 'select' && !seen.has(value)) {
+      value = seen.has(field.default) ? field.default : options[0]?.value;
+    }
+    settings[key] = {title:field.title || key, type:field.type, value, options};
   }
   return settings;
+}
+
+function qualityField(settings) {
+  for (const [key,field] of Object.entries(settings)) {
+    if (isQuality(key,field)) return {key,...field};
+  }
+  return null;
 }
 
 function capabilities(s) {
   const comic = s.comic, account = s.account, f = s.favorites;
   const web = !!account?.loginWithWebview?.url && typeof account.loginWithWebview.checkStatus === 'function';
+  const settings = settingsFor(s);
   const form = !!(account?.login || account?.loginWithCookies?.validate);
   return {
     id: typeof comic?.loadInfo === 'function',
@@ -181,7 +204,7 @@ function capabilities(s) {
     favorites: !!(f?.loadComics || f?.loadNext),
     folders: !!(f?.multiFolder && f?.loadFolders),
     login: form || web, formLogin: form,
-    webLogin: web && !form, loggedIn: s.isLogged, settings: Object.keys(settingsFor(s)).length !== 0,
+    webLogin: web && !form, loggedIn: s.isLogged, settings: Object.keys(settings).length !== 0, quality: qualityField(settings),
   };
 }
 

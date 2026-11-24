@@ -213,11 +213,14 @@ class AppState extends ChangeNotifier {
     String comicId,
     String? chapterId,
     String title,
-    ConvertOptions options,
-  ) => CoordinatorHost.instance.submitSource(
+    ConvertOptions options, {
+    VeneraQuality? quality,
+  }) => CoordinatorHost.instance.submitSource(
     SourceRequest(
       scriptUrl: source.scriptUrl,
       profileId: source.profileId,
+      qualityKey: quality?.key,
+      qualityValue: quality?.value,
       key: source.key,
       version: source.version,
       comicId: comicId,

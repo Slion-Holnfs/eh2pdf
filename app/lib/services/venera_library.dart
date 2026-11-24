@@ -43,9 +43,32 @@ class VeneraDetails extends VeneraBook {
   final List<VeneraBook> chapters;
 }
 
+class VeneraQualityOption {
+  const VeneraQualityOption(this.value, this.label);
+  final Object value;
+  final String label;
+}
+
+class VeneraQuality {
+  VeneraQuality.fromMap(Map field)
+    : key = field['key'] as String,
+      title = field['title'] as String,
+      value = field['value'],
+      options = [
+        for (final o in field['options'])
+          VeneraQualityOption(o['value'], o['text']),
+      ];
+  final String key, title;
+  final Object? value;
+  final List<VeneraQualityOption> options;
+}
+
 class VeneraCapabilities {
   VeneraCapabilities.fromMap(Map flags)
-    : id = flags['id'] == true,
+    : quality = flags['quality'] is Map
+          ? VeneraQuality.fromMap(flags['quality'])
+          : null,
+      id = flags['id'] == true,
       link = flags['link'] == true,
       search = flags['search'] == true,
       favorites = flags['favorites'] == true,
@@ -55,6 +78,7 @@ class VeneraCapabilities {
       loggedIn = flags['loggedIn'] == true,
       settings = flags['settings'] == true,
       webLogin = flags['webLogin'] == true;
+  final VeneraQuality? quality;
   final bool id,
       link,
       search,
@@ -457,6 +481,10 @@ class VeneraLibrary {
       'download',
       [request.comicId, request.chapterId, destination.path],
       cancel: cancel,
+      taskSettings: {
+        if (request.qualityKey != null)
+          request.qualityKey!: request.qualityValue,
+      },
       progress: progress,
     );
     return (result as List).cast<String>();
@@ -525,6 +553,7 @@ Future<dynamic> _runSource(
   List args, {
   CancelToken? cancel,
   Directory? session,
+  Map<String, Object?> taskSettings = const {},
   void Function(int, int)? progress,
 }) async {
   final port = ReceivePort(), result = Completer<dynamic>();
@@ -583,6 +612,7 @@ Future<dynamic> _runSource(
       _networkSettings(),
       (session ?? _activeSession(_profile(Directory(root), s))).path,
       session == null,
+      taskSettings,
     ],
     onError: port.sendPort,
     onExit: port.sendPort,
@@ -608,6 +638,7 @@ Future<void> _sourceWorker(List request) async {
     request[5],
     Directory(request[6]),
     request[7],
+    request[8],
   );
   final control = ReceivePort();
   final interrupted = Completer<void>();

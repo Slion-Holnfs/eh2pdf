@@ -42,7 +42,12 @@ void main() {
         title: 'one');
     final raw = base.toJson()..remove('profile');
     expect(SourceRequest.fromJson(raw).profileId, 'default');
-    final alternate = SourceRequest.fromJson({...raw, 'profile': '另一账号'});
+    final alternate = SourceRequest.fromJson({
+      ...raw,
+      'profile': '另一账号',
+      'quality_key': 'resolution',
+      'quality_value': 1500
+    });
     final first =
         coord.submitSource(base, const ConvertOptions(reviewPages: true));
     final other =
@@ -51,14 +56,21 @@ void main() {
     expect(
         coord.submitSource(alternate, const ConvertOptions(reviewPages: true)),
         same(other));
+    final lower =
+        SourceRequest.fromJson({...alternate.toJson(), 'quality_value': 800});
+    final small =
+        coord.submitSource(lower, const ConvertOptions(reviewPages: true));
+    expect(small.id, isNot(other.id));
+    await waitFor(small, TaskState.awaitingConfirm);
     await waitFor(first, TaskState.awaitingConfirm);
     await waitFor(other, TaskState.awaitingConfirm);
-    expect(captured, unorderedEquals(['default', '另一账号']));
+    expect(captured, unorderedEquals(['default', '另一账号', '另一账号']));
     await coord.dispose();
     coord =
         Coordinator(config: config, jobsDir: tmp.path, sourceDownload: fetch);
     addTearDown(coord.dispose);
     expect(coord.taskById(other.id)!.sourceRequest!.profileId, '另一账号');
+    expect(coord.taskById(other.id)!.sourceRequest!.qualityValue, 1500);
     expect(coord.submitSource(base, const ConvertOptions()).id, first.id);
   });
   test(

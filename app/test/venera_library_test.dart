@@ -17,6 +17,7 @@ void main() {
   late String root;
   final image = img.encodePng(img.Image(width: 8, height: 12));
   var served = 0;
+  String? servedQuality;
   Completer<void>? entered, release;
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('venera-library-');
@@ -75,7 +76,7 @@ class Fixture extends ComicSource {
       return new ComicDetails({title,chapters:new Map([['卷',new Map([['ep','一']])]])});
     },
     loadEp:async()=>({images:['$root/page']}),
-    onImageLoad:()=>({headers:{'x-test':'source'},onResponse:bytes=>bytes})
+    onImageLoad:()=>({headers:{'x-test':'source','x-quality':this.loadSetting('image_quality') || 'original'},onResponse:bytes=>bytes})
   };
 }
 ''');
@@ -114,6 +115,7 @@ class Fixture extends ComicSource {
             entered?.complete();
             if (release != null) await release!.future;
             served++;
+            servedQuality = req.headers.value('x-quality');
             res.add(image);
           }
         default:
@@ -289,6 +291,8 @@ class Fixture extends ComicSource {
         comicId: '42',
         chapterId: 'ep',
         title: 'fixture',
+        qualityKey: 'image_quality',
+        qualityValue: '',
       );
       final pages = Directory(p.join(temp.path, 'pages'));
       final first = await library.download(request, pages, CancelToken(), (
@@ -303,6 +307,7 @@ class Fixture extends ComicSource {
         first,
       );
       expect(served, 1);
+      expect(servedQuality, 'original');
       entered = Completer<void>();
       release = Completer<void>();
       final cancel = CancelToken();

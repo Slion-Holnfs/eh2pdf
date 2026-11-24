@@ -20,8 +20,13 @@ Future<Uint8List> _fetch(HttpClient client, Uri uri) async {
 }
 
 class _Host {
-  _Host(this.dir, this.settingsDir, this.http, this.trackSession)
-    : cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
+  _Host(
+    this.dir,
+    this.settingsDir,
+    this.http,
+    this.trackSession,
+    this.taskSettings,
+  ) : cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
   final Directory dir, settingsDir;
   final _Cookies cookies;
   final HttpClient http;
@@ -32,6 +37,7 @@ class _Host {
   late final Map<String, dynamic> settings =
       (_read(_settingsFile(settingsDir)) as Map?)?.cast<String, dynamic>() ??
       {};
+  final Map<String, Object?> taskSettings;
   final bool trackSession;
   void checkSession() {
     if (stopped ||
@@ -111,6 +117,7 @@ class _Host {
         return null;
       case 'load_setting':
         final key = m['setting_key'] as String;
+        if (taskSettings.containsKey(key)) return taskSettings[key];
         return settings.putIfAbsent(
           key,
           () => _read(_slot(settingsDir, 'settings', key)),

@@ -13,15 +13,20 @@ class SourceRequest {
       required this.comicId,
       this.chapterId,
       this.profileId = 'default',
+      this.qualityKey,
+      this.qualityValue,
       required this.title});
   final String scriptUrl, key, version, comicId, title, profileId;
-  final String? chapterId;
+  final String? chapterId, qualityKey;
+  final Object? qualityValue;
   Map<String, dynamic> toJson() => {
         'script': scriptUrl,
         'key': key,
         'version': version,
         'comic': comicId,
         'profile': profileId,
+        if (qualityKey != null) 'quality_key': qualityKey,
+        if (qualityKey != null) 'quality_value': qualityValue,
         'chapter': chapterId,
         'title': title
       };
@@ -31,6 +36,8 @@ class SourceRequest {
       version: json['version'] as String,
       comicId: json['comic'] as String,
       profileId: json['profile'] as String? ?? 'default',
+      qualityKey: json['quality_key'] as String?,
+      qualityValue: json['quality_value'],
       chapterId: json['chapter'] as String?,
       title: json['title'] as String);
 }

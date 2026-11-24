@@ -484,9 +484,16 @@ class Coordinator {
                     request.comicId,
                     request.chapterId ?? ''
                   ],
-                  queryParameters: request.profileId == 'default'
+                  queryParameters: request.profileId == 'default' &&
+                          request.qualityKey == null
                       ? null
-                      : {'profile': request.profileId})
+                      : {
+                          if (request.profileId != 'default')
+                            'profile': request.profileId,
+                          if (request.qualityKey != null)
+                            'quality': jsonEncode(
+                                [request.qualityKey, request.qualityValue]),
+                        })
               .toString(),
           sourceRequest: request,
           options: options));

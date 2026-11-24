@@ -191,7 +191,6 @@ class _PreviewSheetState extends State<PreviewSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final preview = AppState.instance.previewOf(widget.task.id) ?? const {};
     final isSourcePreview = widget.task.sourceRequest != null;
     return DraggableScrollableSheet(

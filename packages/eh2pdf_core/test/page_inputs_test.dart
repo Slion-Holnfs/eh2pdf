@@ -18,6 +18,50 @@ Future<void> waitFor(ConvertTask t, TaskState state) async {
 
 void main() {
   test(
+      'source tasks and duplicate detection retain the selected profile after restart',
+      () async {
+    final tmp = await Directory.systemTemp.createTemp('source-accounts-');
+    addTearDown(() => tmp.delete(recursive: true));
+    final config = Config();
+    final page = File(p.join(tmp.path, 'page.png'))
+      ..writeAsBytesSync(img.encodePng(img.Image(width: 2, height: 2)));
+    final captured = <String>[];
+    Future<List<String>> fetch(SourceRequest req, Directory dest,
+        dynamic cancel, void Function(int, int) progress) async {
+      captured.add(req.profileId);
+      return [page.path];
+    }
+
+    var coord =
+        Coordinator(config: config, jobsDir: tmp.path, sourceDownload: fetch);
+    const base = SourceRequest(
+        scriptUrl: 'https://catalog.example/test.js',
+        key: 'test',
+        version: '1',
+        comicId: '1',
+        title: 'one');
+    final raw = base.toJson()..remove('profile');
+    expect(SourceRequest.fromJson(raw).profileId, 'default');
+    final alternate = SourceRequest.fromJson({...raw, 'profile': '另一账号'});
+    final first =
+        coord.submitSource(base, const ConvertOptions(reviewPages: true));
+    final other =
+        coord.submitSource(alternate, const ConvertOptions(reviewPages: true));
+    expect(other.id, isNot(first.id));
+    expect(
+        coord.submitSource(alternate, const ConvertOptions(reviewPages: true)),
+        same(other));
+    await waitFor(first, TaskState.awaitingConfirm);
+    await waitFor(other, TaskState.awaitingConfirm);
+    expect(captured, unorderedEquals(['default', '另一账号']));
+    await coord.dispose();
+    coord =
+        Coordinator(config: config, jobsDir: tmp.path, sourceDownload: fetch);
+    addTearDown(coord.dispose);
+    expect(coord.taskById(other.id)!.sourceRequest!.profileId, '另一账号');
+    expect(coord.submitSource(base, const ConvertOptions()).id, first.id);
+  });
+  test(
       'local pages wait without holding a slot, survive restart, export the exact confirmed order',
       () async {
     final tmp = await Directory.systemTemp.createTemp('eh2pdf-order-');

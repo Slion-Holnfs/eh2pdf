@@ -24,6 +24,7 @@ class AppState extends ChangeNotifier {
   List<GalleryEntry> browseEntries = [];
   String? browseError;
   bool browseLoading = false;
+  int _browseRequestId = 0;
   String browseResultKind = 'favorites';
   String browseResultTerm = '';
   int browseResultPage = 0;
@@ -129,6 +130,7 @@ class AppState extends ChangeNotifier {
         }
         notifyListeners();
       case 'browse_result':
+        if (m['request_id'] != _browseRequestId) return;
         browseEntries = [
           for (final e in (m['entries'] as List? ?? const []))
             if (e is Map) GalleryEntry.fromJson(e.cast<String, dynamic>()),
@@ -141,6 +143,7 @@ class AppState extends ChangeNotifier {
         browseNextCursor = m['next_cursor'] as String?;
         notifyListeners();
       case 'browse_error':
+        if (m['request_id'] != _browseRequestId) return;
         browseError = m['message'] as String? ?? '浏览失败';
         browseLoading = false;
         browseResultKind = m['kind'] as String? ?? 'favorites';
@@ -214,6 +217,7 @@ class AppState extends ChangeNotifier {
   ) => CoordinatorHost.instance.submitSource(
     SourceRequest(
       scriptUrl: source.scriptUrl,
+      profileId: source.profileId,
       key: source.key,
       version: source.version,
       comicId: comicId,
@@ -277,6 +281,7 @@ class AppState extends ChangeNotifier {
     browseError = null;
     notifyListeners();
     CoordinatorHost.instance.browse(
+      requestId: ++_browseRequestId,
       kind: 'favorites',
       page: page,
       cursor: cursor,
@@ -295,6 +300,7 @@ class AppState extends ChangeNotifier {
     browseError = null;
     notifyListeners();
     CoordinatorHost.instance.browse(
+      requestId: ++_browseRequestId,
       kind: 'search',
       term: term,
       page: page,
@@ -304,6 +310,8 @@ class AppState extends ChangeNotifier {
   }
 
   void clearBrowseResults() {
+    _browseRequestId++;
+    browseLoading = false;
     browseEntries = [];
     browseError = null;
     browseNextCursor = null;
@@ -392,7 +400,8 @@ class HomeSettings {
 
   /// 生成任务选项:下载源与首页提交完全一致
   /// (归档模式以设置页「归档来源」为准)。
-  ConvertOptions toOptions() => ConvertOptions(
+  ConvertOptions toOptions({String? accountName}) => ConvertOptions(
+    accountName: accountName,
     mode: mode,
     source: mode == 'archive'
         ? (archiveSource ?? Config.load().settings.archiveSource)

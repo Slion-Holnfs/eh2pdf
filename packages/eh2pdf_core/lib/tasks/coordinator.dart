@@ -476,12 +476,18 @@ class Coordinator {
   ConvertTask submitSource(SourceRequest request, ConvertOptions options) =>
       _submitInput(ConvertTask(
           id: _newId(),
-          url: Uri(scheme: 'venera', pathSegments: [
-            '',
-            request.scriptUrl,
-            request.comicId,
-            request.chapterId ?? ''
-          ]).toString(),
+          url: Uri(
+                  scheme: 'venera',
+                  pathSegments: [
+                    '',
+                    request.scriptUrl,
+                    request.comicId,
+                    request.chapterId ?? ''
+                  ],
+                  queryParameters: request.profileId == 'default'
+                      ? null
+                      : {'profile': request.profileId})
+              .toString(),
           sourceRequest: request,
           options: options));
 
@@ -1870,6 +1876,7 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
                   site: site, cursor: cursor, accountName: accountName);
           replyTo.send({
             'type': 'browse_result',
+            'request_id': msg['request_id'],
             'kind': kind,
             'term': msg['term'] as String? ?? '',
             'page': page,
@@ -1879,6 +1886,7 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
         } catch (e) {
           replyTo.send({
             'type': 'browse_error',
+            'request_id': msg['request_id'],
             'kind': msg['kind'] as String? ?? 'favorites',
             'term': msg['term'] as String? ?? '',
             'page': (msg['page'] as num?)?.toInt() ?? 0,

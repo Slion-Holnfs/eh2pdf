@@ -20,14 +20,25 @@ Future<Uint8List> _fetch(HttpClient client, Uri uri) async {
 }
 
 class _Host {
-  _Host(this.dir, this.http)
+  _Host(this.dir, this.settingsDir, this.http, this.trackSession)
     : cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
-  final Directory dir;
+  final Directory dir, settingsDir;
   final _Cookies cookies;
   final HttpClient http;
   final docs = <int, _Html>{};
   final images = <img.Image>[];
   final random = Random.secure();
+
+  late final Map<String, dynamic> settings =
+      (_read(_settingsFile(settingsDir)) as Map?)?.cast<String, dynamic>() ??
+      {};
+  final bool trackSession;
+  void checkSession() {
+    if (stopped ||
+        (trackSession && _activeSession(settingsDir).path != dir.path)) {
+      throw StateError('图源账号会话已结束');
+    }
+  }
 
   bool stopped = false;
   final pending = <Future<dynamic>>{};
@@ -90,22 +101,36 @@ class _Host {
       case 'load_data':
         return _read(slot('data', m['data_key']));
       case 'save_data':
+        checkSession();
         _write(slot('data', m['data_key']), m['data']);
         return null;
       case 'delete_data':
+        checkSession();
         final file = slot('data', m['data_key']);
         if (file.existsSync()) file.deleteSync();
         return null;
       case 'load_setting':
-        return _read(slot('settings', m['setting_key']));
+        final key = m['setting_key'] as String;
+        return settings.putIfAbsent(
+          key,
+          () => _read(_slot(settingsDir, 'settings', key)),
+        );
       case 'cursor':
         return _read(slot('cursor', m['key']));
       case 'cursor_save':
+        checkSession();
         _write(slot('cursor', m['key']), m['data']);
         return null;
       case 'isLogged':
         return _read(slot('state', 'login')) == true;
+      case 'signed_out':
+        checkSession();
+        _write(slot('state', 'login'), false);
+        return null;
+      case 'import_web_session':
+        return importWebSession(m);
       case 'signed_in':
+        checkSession();
         _write(slot('state', 'login'), true);
         return null;
       case 'uuid':
@@ -136,6 +161,7 @@ class _Host {
         }
         return docs[id]!.access(m);
       case 'cookie':
+        checkSession();
         final url = _networkUri(m['url']);
         switch (m['function']) {
           case 'get':
@@ -183,12 +209,50 @@ class _Host {
     throw UnsupportedError('图源接口 ${m['method']}');
   }
 
+  Future<Map> importWebSession(Map m) async {
+    final url = _networkUri(m['url']);
+    final fields = _webFields(url);
+    final values = Map<String, String>.from(m['values']);
+    if (values.length != fields.length ||
+        fields.any((f) => values[f]?.trim().isEmpty ?? true)) {
+      throw const FormatException('登录字段不完整');
+    }
+    final name = fields.length == 1
+        ? fields.first
+        : values[fields.first]!.trim();
+    final cookie = Cookie(name, values[fields.last]!.trim())
+      ..path = '/'
+      ..secure = url.scheme == 'https';
+    cookies.store(url, cookie);
+    if (url.host == 'nhentai.net') {
+      // This provider verifies its API token on the authenticated favorites endpoint.
+      return {'probe': false};
+    }
+    final result = await network({'url': url.toString(), 'http_method': 'GET'});
+    final landing = _networkUri(result['url']);
+    if (result['status'] != 200 || landing.origin != url.origin) {
+      throw StateError('登录站点未确认此会话');
+    }
+    return {
+      'probe': true,
+      'url': landing.toString(),
+      'title':
+          html
+              .parse(result['body'] as String)
+              .querySelector('title')
+              ?.text
+              .trim() ??
+          '',
+    };
+  }
+
   Future<Map> network(Map m) async {
     var uri = _networkUri(m['url']),
         method = (m['http_method'] as String).toUpperCase();
     var data = m['data'];
     final headers = Map<String, dynamic>.from(m['headers'] ?? {});
     for (var hop = 0; hop <= 6; hop++) {
+      checkSession();
       final req = await http.openUrl(method, uri);
       req.followRedirects = false;
       for (final h in headers.entries) {
@@ -229,6 +293,7 @@ class _Host {
         }
       }
       final res = await req.close().timeout(const Duration(seconds: 40));
+      checkSession();
       for (final c in res.cookies) {
         cookies.store(uri, c);
       }
@@ -261,6 +326,7 @@ class _Host {
       );
       return {
         'status': res.statusCode,
+        'url': uri.toString(),
         'headers': responseHeaders,
         'body': m['bytes'] == true
             ? bytes

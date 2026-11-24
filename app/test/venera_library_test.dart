@@ -51,10 +51,23 @@ void main() {
           res.write('''
 class Fixture extends ComicSource {
   key='test';
-  settings={enabled:{type:'switch',title:'启用',default:true}};
+  settings={enabled:{type:'switch',title:'启用',default:true},
+    image_quality:{type:'select',title:'图片质量',default:'/w640',options:[{value:'/w640',text:'640p'},{value:'',text:'原图'}]}
+  };
+  account={login:async(user,pass)=>{
+    await Network.get('$root/session/'+encodeURIComponent(user));
+    if(pass!=='valid') throw Error('rejected');
+  }};
+  favorites={multiFolder:true,
+    loadFolders:async()=>({folders:new Map([['reading','Reading']])}),
+    loadNext:async(next,folder)=>{
+      const r=await Network.get('$root/current');
+      return {comics:[{id:next??folder,title:r.body}],next:next?null:'page-two'};
+    }
+  };
   search={loadNext:async(q,_,next)=>({comics:[new Comic({id:next??'1',title:q})],next:'2'})};
   comic={
-    link:{linkToId:url=>url.split('/').pop()},
+    link:{domains:['127.0.0.1'],linkToId:url=>url.split('/').pop()},
     loadInfo:async id=>{
       const doc=new HtmlDocument('<div><p>'+id+'</p></div>');
       const title=doc.querySelector('div').querySelector('p').text;
@@ -66,6 +79,34 @@ class Fixture extends ComicSource {
   };
 }
 ''');
+        case '/session/A':
+        case '/session/B':
+          res.cookies.add(
+            Cookie('active', req.uri.pathSegments.last)..path = '/',
+          );
+        case '/current':
+          res.write(
+            req.cookies.where((c) => c.name == 'active').firstOrNull?.value ??
+                'guest',
+          );
+        case '/external.js':
+          res.write('''class WebSource extends ComicSource {
+            key='other';
+            account={loginWithWebview:{url:'$root/web-login',checkStatus:(url,title)=>url.endsWith('/profile')&&title==='Member'}};
+            comic={loadInfo:id=>({title:id})};
+          }''');
+        case '/web-login':
+          res.statusCode = 302;
+          res.headers.set(
+            'Location',
+            req.cookies.any((c) => c.name == 'sid' && c.value == 'valid')
+                ? '/profile'
+                : '/guest',
+          );
+        case '/profile':
+          res.write('<title>Member</title>');
+        case '/guest':
+          res.write('<title>Guest</title>');
         case '/page':
           if (req.headers.value('x-test') != 'source') {
             res.statusCode = 403;
@@ -117,15 +158,121 @@ class Fixture extends ComicSource {
   // Set this to the pinned Prime assets/init.js to run without Internet.
   // A built desktop plugin must also be on the native library search path.
   final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK'];
+  Future<void> seedSdk() async {
+    const sdkUrl =
+        'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
+    final cache = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
+      ..createSync(recursive: true);
+    final key = sha256.convert(utf8.encode(jsonEncode([sdkUrl, '2.8.1'])));
+    await File(sdk!).copy(p.join(cache.path, key.toString()));
+  }
+
+  test('isolates profile sessions and rejects invalid imports without replacing a valid account', () async {
+    await seedSdk();
+    final sources = await library.catalog('$root/catalog');
+    final source = sources.first;
+    final accountB = source.withProfile('B');
+    final web = sources.last;
+    expect((await library.settings(web)).containsKey('image_quality'), isFalse);
+    await expectLater(
+      library.saveSettings(web, {'image_quality': 'original'}),
+      throwsFormatException,
+    );
+    await library.saveSettings(source, {'image_quality': ''});
+    expect((await library.settings(source))['image_quality']['value'], '');
+    expect(
+      (await library.settings(accountB))['image_quality']['value'],
+      '/w640',
+    );
+    await expectLater(
+      library.saveSettings(source, {
+        'enabled': false,
+        'image_quality': 'invalid',
+      }),
+      throwsFormatException,
+    );
+    expect((await library.settings(source))['enabled']['value'], true);
+    final capabilities = await library.capabilities(source);
+    expect([
+      capabilities.id,
+      capabilities.link,
+      capabilities.search,
+      capabilities.favorites,
+      capabilities.folders,
+      capabilities.login,
+    ], everyElement(true));
+    expect(capabilities.loggedIn, isFalse);
+    await expectLater(library.favorites(source), throwsStateError);
+    await library.addProfile(source, 'B');
+    expect(await library.profiles(source), ['default', 'B']);
+    expect(await library.profiles(web), ['default']);
+    await library.login(source, ['A', 'valid']);
+    await library.login(accountB, ['B', 'valid']);
+    expect((await library.favoriteFolders(source)).single.id, 'reading');
+    final a = await library.favorites(source, folder: 'reading');
+    expect(a.books.single.title, 'A');
+    expect(a.hasMore, isTrue);
+    expect(
+      (await library.favorites(accountB, folder: 'reading', page: 2)).books,
+      isEmpty,
+    );
+    final b = await library.favorites(accountB, folder: 'reading');
+    expect(b.books.single.title, 'B');
+    expect(
+      (await library.favorites(source, folder: 'different', page: 2)).books,
+      isEmpty,
+    );
+    final next = await library.favorites(source, folder: 'reading', page: 2);
+    expect(next.books.single.id, 'page-two');
+    expect(next.hasMore, isFalse);
+    await expectLater(
+      library.login(source, ['B', 'invalid']),
+      throwsStateError,
+    );
+    expect(
+      (await library.favorites(source, folder: 'reading')).books.single.title,
+      'A',
+    );
+    await expectLater(
+      library.details(source, 'https://elsewhere.invalid/book/1'),
+      throwsStateError,
+    );
+    expect(
+      (await library.detailsById(source, 'https://opaque.invalid/17')).id,
+      'https://opaque.invalid/17',
+    );
+    await library.logout(source);
+    expect((await library.capabilities(source)).loggedIn, isFalse);
+    expect((await library.capabilities(accountB)).loggedIn, isTrue);
+    expect(
+      (await library.favorites(accountB, folder: 'reading')).books.single.title,
+      'B',
+    );
+    final other = await library.capabilities(web);
+    expect([
+      other.favorites,
+      other.search,
+      other.link,
+      other.loggedIn,
+    ], everyElement(false));
+    expect(other.webLogin, isTrue);
+    final fields = await library.webLoginFields(web);
+    await expectLater(
+      library.loginWebSession(web, {fields.first: 'sid', fields.last: 'nope'}),
+      throwsStateError,
+    );
+    expect((await library.capabilities(web)).loggedIn, isFalse);
+    await library.loginWebSession(web, {
+      fields.first: 'sid',
+      fields.last: 'valid',
+    });
+    expect((await library.capabilities(web)).loggedIn, isTrue);
+  }, skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false);
+
   test(
     'QuickJS runs a real plugin from search through chapter download and resume',
     () async {
-      const sdkUrl =
-          'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
-      final cache = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
-        ..createSync(recursive: true);
-      final key = sha256.convert(utf8.encode(jsonEncode([sdkUrl, '2.8.1'])));
-      await File(sdk!).copy(p.join(cache.path, key.toString()));
+      await seedSdk();
       final source = (await library.catalog('$root/catalog')).first;
       expect((await library.search(source, 'search', 1)).single.id, '1');
       expect((await library.search(source, 'search', 2)).single.id, '2');

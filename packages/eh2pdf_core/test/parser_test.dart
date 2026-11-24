@@ -2,6 +2,17 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test(
+      'workspace accepts identifiers and image links and reports exact invalid lines',
+      () {
+    final rows = parseEhGalleryInputs(
+        '42/0123456789\nhttps://exhentai.org/s/0123456789/42-2\n\n42\nhttps://example.com/g/1/0123456789/\nhttps://e-hentai.org/g/42/01234567890/');
+    expect(rows.urls, [
+      'https://e-hentai.org/g/42/0123456789/',
+      'https://exhentai.org/s/0123456789/42-2'
+    ]);
+    expect(rows.errors.map((e) => e.line), [4, 5, 6]);
+  });
   test('E-Hentai 画廊 URL', () {
     final u = parseUrl('https://e-hentai.org/g/2231376/a7584a5932/');
     expect(u, isNotNull);

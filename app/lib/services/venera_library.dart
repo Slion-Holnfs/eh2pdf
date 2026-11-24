@@ -21,8 +21,16 @@ part 'venera_host.dart';
 part 'venera_runtime.dart';
 
 class VeneraSource {
-  const VeneraSource(this.key, this.name, this.version, this.scriptUrl);
-  final String key, name, version, scriptUrl;
+  const VeneraSource(
+    this.key,
+    this.name,
+    this.version,
+    this.scriptUrl, {
+    this.profileId = 'default',
+  });
+  final String key, name, version, scriptUrl, profileId;
+  VeneraSource withProfile(String id) =>
+      VeneraSource(key, name, version, scriptUrl, profileId: id);
 }
 
 class VeneraBook {
@@ -33,6 +41,36 @@ class VeneraBook {
 class VeneraDetails extends VeneraBook {
   const VeneraDetails(super.id, super.title, this.chapters);
   final List<VeneraBook> chapters;
+}
+
+class VeneraCapabilities {
+  VeneraCapabilities.fromMap(Map flags)
+    : id = flags['id'] == true,
+      link = flags['link'] == true,
+      search = flags['search'] == true,
+      favorites = flags['favorites'] == true,
+      folders = flags['folders'] == true,
+      login = flags['login'] == true,
+      formLogin = flags['formLogin'] == true,
+      loggedIn = flags['loggedIn'] == true,
+      settings = flags['settings'] == true,
+      webLogin = flags['webLogin'] == true;
+  final bool id,
+      link,
+      search,
+      favorites,
+      folders,
+      login,
+      formLogin,
+      loggedIn,
+      settings,
+      webLogin;
+}
+
+class VeneraPage {
+  const VeneraPage(this.books, this.hasMore);
+  final List<VeneraBook> books;
+  final bool hasMore;
 }
 
 const _defaultIndex =
@@ -107,6 +145,16 @@ dynamic _read(File file) =>
 void _write(File file, dynamic value) =>
     _atomic(file, utf8.encode(jsonEncode(value)));
 
+// Web-only providers may use their own session cookie in lieu of a form.
+List<String> _webFields(Uri uri) => switch (uri.host) {
+  'nhentai.net' => ['access_token'],
+  'forums.mangadex.org' => ['xf_user'],
+  _ => ['Cookie 名称', 'Cookie 值'],
+};
+
+File _settingsFile(Directory profile) =>
+    File(p.join(profile.path, 'settings.json'));
+
 class VeneraLibrary {
   const VeneraLibrary();
   static const instance = VeneraLibrary();
@@ -123,52 +171,121 @@ class VeneraLibrary {
     _write(File(p.join(_dir.path, 'repositories.json')), unique);
   }
 
-  Future<List<VeneraSource>> catalog(String repository) async {
-    final url = repositoryIndex(repository);
-    final cache = _slot(_dir, 'indexes', url.toString());
-    List<VeneraSource> parse(String body) {
-      final rows = jsonDecode(body) as List;
-      final results = <String, VeneraSource>{};
-      for (final row in rows.whereType<Map>()) {
-        final key = row['key'],
-            name = row['name'],
-            path = (row['url'] is String && row['url'].trim().isNotEmpty)
-                ? row['url']
-                : row['fileName'];
-        if (key is! String ||
-            key.isEmpty ||
-            name is! String ||
-            path is! String ||
-            path.isEmpty) {
-          continue;
-        }
-        Uri script;
-        try {
-          script = _networkUri(url.resolve(path.trim()).toString());
-        } on FormatException {
-          continue;
-        }
-        results.putIfAbsent(
-          key,
-          () => VeneraSource(
-            key,
-            name,
-            row['version']?.toString() ?? '',
-            script.toString(),
-          ),
-        );
+  List<VeneraSource> _parseCatalog(Uri url, String body) {
+    final rows = jsonDecode(body) as List;
+    final results = <String, VeneraSource>{};
+    for (final row in rows.whereType<Map>()) {
+      final key = row['key'],
+          name = row['name'],
+          path = (row['url'] is String && row['url'].trim().isNotEmpty)
+              ? row['url']
+              : row['fileName'];
+      if (key is! String ||
+          key.isEmpty ||
+          name is! String ||
+          path is! String ||
+          path.isEmpty) {
+        continue;
       }
-      return results.values.toList();
+      Uri script;
+      try {
+        script = _networkUri(url.resolve(path.trim()).toString());
+      } on FormatException {
+        continue;
+      }
+      results.putIfAbsent(
+        key,
+        () => VeneraSource(
+          key,
+          name,
+          row['version']?.toString() ?? '',
+          script.toString(),
+        ),
+      );
+    }
+    return results.values.toList();
+  }
+
+  List<VeneraSource> cachedCatalog(String repository) {
+    final url = repositoryIndex(repository);
+    final file = _slot(_dir, 'indexes', url.toString());
+    if (!file.existsSync()) return [];
+    try {
+      return _parseCatalog(url, file.readAsStringSync());
+    } on FormatException {
+      return [];
+    }
+  }
+
+  Future<void> rememberSource(VeneraSource? source) async {
+    _write(
+      File(p.join(_dir.path, 'recent.json')),
+      source == null ? null : [source.key, source.scriptUrl],
+    );
+  }
+
+  Future<VeneraSource?> lastSource() async {
+    final last = _read(File(p.join(_dir.path, 'recent.json')));
+    if (last is! List || last.length != 2) return null;
+    for (final repo in await repositories()) {
+      for (final s in cachedCatalog(repo)) {
+        if (s.key == last[0] && s.scriptUrl == last[1]) return s;
+      }
+    }
+    return null;
+  }
+
+  static final _inFlight = <String, Future<List<VeneraSource>>>{};
+  Future<List<VeneraSource>> catalog(String repository) {
+    final url = repositoryIndex(repository);
+    final key = jsonEncode([_dir.path, url.toString()]);
+    return _inFlight.putIfAbsent(
+      key,
+      () => _loadCatalog(url).whenComplete(() {
+        _inFlight.remove(key);
+      }),
+    );
+  }
+
+  Stream<List<VeneraSource>> watchCatalogPreview() async* {
+    final repositories = await this.repositories();
+    final known = <String, VeneraSource>{};
+    void add(List<VeneraSource> sources) {
+      for (final s in sources) {
+        known[jsonEncode([s.key, s.scriptUrl])] = s;
+      }
     }
 
+    final missing = <String>[];
+    for (final repo in repositories) {
+      final cached = cachedCatalog(repo);
+      add(cached);
+      if (cached.isEmpty) missing.add(repo);
+    }
+    yield known.values.toList();
+    final pending = missing.map(
+      (r) => catalog(r).onError((_, _) => <VeneraSource>[]),
+    );
+    await for (final sources in Stream.fromFutures(pending)) {
+      if (sources.isNotEmpty) {
+        add(sources);
+        yield known.values.toList();
+      }
+    }
+  }
+
+  Future<List<VeneraSource>> _loadCatalog(Uri url) async {
+    final cache = _slot(_dir, 'indexes', url.toString());
     final http = _client(_networkSettings());
     try {
       final raw = await _fetch(http, url);
-      final result = parse(utf8.decode(raw));
+      final result = _parseCatalog(url, utf8.decode(raw));
       _atomic(cache, raw);
       return result;
     } catch (_) {
-      if (cache.existsSync()) return parse(cache.readAsStringSync());
+      if (cache.existsSync()) {
+        return _parseCatalog(url, cache.readAsStringSync());
+      }
       rethrow;
     } finally {
       http.close(force: true);
@@ -180,32 +297,145 @@ class VeneraLibrary {
     String operation, [
     List args = const [],
   ]) => _runSource(_dir.path, source, operation, args);
-  Future<List<VeneraBook>> search(
-    VeneraSource source,
-    String query,
-    int page,
-  ) async => _books(await _call(source, 'search', [query, page]));
+  File _profileNames(VeneraSource s) =>
+      _slot(_dir, 'profile_names', jsonEncode([s.key, s.scriptUrl]));
+  Future<List<String>> profiles(VeneraSource s) async => [
+    'default',
+    ...?(_read(_profileNames(s)) as List?)?.cast<String>(),
+  ];
+  Future<void> addProfile(VeneraSource s, String name) async {
+    final id = name.trim();
+    if (id.isEmpty || id.length > 100 || id.contains(RegExp(r'[\x00-\x1f]'))) {
+      throw const FormatException('无效的档案名称');
+    }
+    final file = _profileNames(s);
+    final names = (_read(file) as List?)?.cast<String>() ?? [];
+    if (id == 'default' || names.contains(id)) throw StateError('档案已存在');
+    _write(file, [...names, id]);
+  }
+
+  Future<VeneraCapabilities> capabilities(VeneraSource s) async =>
+      VeneraCapabilities.fromMap(await _call(s, 'capabilities'));
   List<VeneraBook> _books(List rows) => [
     for (final r in rows) VeneraBook(r[0] as String, r[1] as String),
   ];
-  Future<VeneraDetails> details(VeneraSource source, String input) async {
-    final r = await _call(source, 'details', [input.trim()]);
+  Future<VeneraPage> _page(
+    VeneraSource s,
+    String op,
+    List args,
+    int page,
+  ) async {
+    if (page < 1) throw RangeError.value(page, 'page');
+    final result = await _call(s, op, [...args, page]) as Map;
+    return VeneraPage(
+      _books(result['books'] as List),
+      result['hasMore'] == true,
+    );
+  }
+
+  Future<VeneraPage> searchPage(VeneraSource s, String query, int page) =>
+      _page(s, 'search', [query], page);
+  Future<List<VeneraBook>> search(
+    VeneraSource s,
+    String query,
+    int page,
+  ) async => (await searchPage(s, query, page)).books;
+  Future<List<VeneraBook>> favoriteFolders(VeneraSource s) async =>
+      _books(await _call(s, 'favoriteFolders'));
+  Future<VeneraPage> favorites(
+    VeneraSource s, {
+    String? folder,
+    int page = 1,
+  }) => _page(s, 'favorites', [folder], page);
+  Future<VeneraDetails> details(VeneraSource s, String input) async {
+    final value = input.trim();
+    if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(value)) {
+      return detailsById(s, value);
+    }
+    return detailsByLink(s, value);
+  }
+
+  Future<VeneraDetails> detailsByLink(VeneraSource s, String value) {
+    final uri = _networkUri(value);
+    return _details(s, uri.toString(), uri.host);
+  }
+
+  Future<VeneraDetails> detailsById(VeneraSource s, String id) =>
+      _details(s, id, null);
+  Future<VeneraDetails> _details(
+    VeneraSource s,
+    String id,
+    String? linkHost,
+  ) async {
+    if (id.isEmpty) throw const FormatException('作品标识为空');
+    final r = await _call(s, 'details', [id, linkHost]);
     return VeneraDetails(r[0], r[1], _books(r[2]));
   }
 
   Future<Map<String, dynamic>> settings(VeneraSource s) async =>
       Map<String, dynamic>.from(await _call(s, 'settings'));
   Future<void> saveSettings(VeneraSource s, Map<String, dynamic> values) async {
-    final dir = _profile(_dir, s);
+    final fields = await settings(s);
     for (final e in values.entries) {
-      _write(_slot(dir, 'settings', e.key), e.value);
+      final definition = fields[e.key];
+      final valid =
+          definition is Map &&
+          switch (definition['type']) {
+            'input' => e.value is String,
+            'switch' => e.value is bool,
+            'select' =>
+              (definition['options'] as List).any(
+                    (o) => o['value'] == e.value,
+                  ) ||
+                  (e.value == null && definition['value'] == null),
+            _ => false,
+          };
+      if (!valid) throw FormatException('图源未提供该设置或选项：${e.key}');
     }
+    final file = _settingsFile(_profile(_dir, s));
+    final previous = (_read(file) as Map?)?.cast<String, dynamic>() ?? {};
+    _write(file, {...previous, ...values});
   }
 
   Future<List<String>> loginFields(VeneraSource s) async =>
       (await _call(s, 'fields') as List).cast<String>();
-  Future<void> login(VeneraSource s, List<String> values) async {
-    await _call(s, 'login', values);
+  Future<void> login(VeneraSource s, List<String> values) =>
+      _signIn(s, 'login', values);
+  Future<String> webLoginUrl(VeneraSource s) async =>
+      _networkUri(await _call(s, 'webUrl') as String).toString();
+  Future<List<String>> webLoginFields(VeneraSource s) async =>
+      _webFields(Uri.parse(await webLoginUrl(s)));
+  Future<void> loginWebSession(VeneraSource s, Map<String, String> values) =>
+      _signIn(s, 'webLogin', [values]);
+
+  // Publish a new session only after the provider accepts it. In-flight workers
+  // retain their original directory and cannot repopulate a signed-out profile.
+  Future<void> _signIn(VeneraSource s, String operation, List args) async {
+    final profile = _profile(_dir, s);
+    final previous = _activeSession(profile);
+    final next = _newSession(profile);
+    try {
+      await _runSource(_dir.path, s, operation, args, session: next);
+      if (_activeSession(profile).path != previous.path) {
+        throw StateError('账号状态已改变，请重新登录');
+      }
+      _publishSession(profile, next);
+    } catch (_) {
+      await _discardSession(profile, next);
+      rethrow;
+    }
+    await _discardSession(profile, previous);
+  }
+
+  Future<void> logout(VeneraSource s) async {
+    final profile = _profile(_dir, s);
+    final previous = _activeSession(profile);
+    _publishSession(profile, _newSession(profile));
+    try {
+      await _runSource(_dir.path, s, 'logout', [], session: previous);
+    } finally {
+      await _discardSession(profile, previous);
+    }
   }
 
   Future<List<String>> download(
@@ -219,6 +449,7 @@ class VeneraLibrary {
       request.key,
       request.version,
       request.scriptUrl,
+      profileId: request.profileId,
     );
     final result = await _runSource(
       _dir.path,
@@ -236,7 +467,16 @@ Directory _profile(Directory root, VeneraSource s) {
   final parent = Directory(p.join(root.path, 'profiles'))
     ..createSync(recursive: true);
   final profile = Directory(
-    p.join(parent.path, _hash(jsonEncode([s.key, s.scriptUrl]))),
+    p.join(
+      parent.path,
+      _hash(
+        jsonEncode([
+          s.key,
+          s.scriptUrl,
+          if (s.profileId != 'default') s.profileId,
+        ]),
+      ),
+    ),
   );
   if (!profile.existsSync()) {
     // createTemp uses a private directory mode on POSIX, including for login data.
@@ -252,12 +492,39 @@ Directory _profile(Directory root, VeneraSource s) {
   return profile;
 }
 
+Directory _activeSession(Directory base) {
+  final id = _read(File(p.join(base.path, 'active_session')));
+  return id == null
+      ? base
+      : Directory(p.join(base.path, 'sessions', id as String));
+}
+
+Directory _newSession(Directory base) => (Directory(
+  p.join(base.path, 'sessions'),
+)..createSync(recursive: true)).createTempSync('session-');
+void _publishSession(Directory profile, Directory session) => _write(
+  File(p.join(profile.path, 'active_session')),
+  p.basename(session.path),
+);
+Future<void> _discardSession(Directory profile, Directory session) async {
+  final dirs = session.path == profile.path
+      ? [
+          for (final key in ['data', 'cookies', 'cursor', 'state'])
+            Directory(p.join(profile.path, key)),
+        ]
+      : [session];
+  for (final dir in dirs) {
+    if (await dir.exists()) await dir.delete(recursive: true);
+  }
+}
+
 Future<dynamic> _runSource(
   String root,
   VeneraSource s,
   String op,
   List args, {
   CancelToken? cancel,
+  Directory? session,
   void Function(int, int)? progress,
 }) async {
   final port = ReceivePort(), result = Completer<dynamic>();
@@ -307,7 +574,16 @@ Future<dynamic> _runSource(
   });
   final worker = await Isolate.spawn(
     _sourceWorker,
-    [root, s, op, args, port.sendPort, _networkSettings()],
+    [
+      root,
+      s,
+      op,
+      args,
+      port.sendPort,
+      _networkSettings(),
+      (session ?? _activeSession(_profile(Directory(root), s))).path,
+      session == null,
+    ],
     onError: port.sendPort,
     onExit: port.sendPort,
   );
@@ -326,7 +602,13 @@ Future<dynamic> _runSource(
 
 Future<void> _sourceWorker(List request) async {
   final port = request[4] as SendPort;
-  final runtime = _Runtime(Directory(request[0]), request[1], request[5]);
+  final runtime = _Runtime(
+    Directory(request[0]),
+    request[1],
+    request[5],
+    Directory(request[6]),
+    request[7],
+  );
   final control = ReceivePort();
   final interrupted = Completer<void>();
   control.listen((_) {

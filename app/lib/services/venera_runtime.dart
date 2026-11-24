@@ -1,8 +1,18 @@
 part of 'venera_library.dart';
 
 class _Runtime {
-  _Runtime(this.root, this.source, (String?, String?) settings)
-    : host = _Host(_profile(root, source), _client(settings));
+  _Runtime(
+    this.root,
+    this.source,
+    (String?, String?) settings,
+    Directory session,
+    bool trackSession,
+  ) : host = _Host(
+        session,
+        _profile(root, source),
+        _client(settings),
+        trackSession,
+      );
   final Directory root;
   final VeneraSource source;
   final _Host host;
@@ -160,30 +170,91 @@ function settingsFor(source) {
   return settings;
 }
 
-async function searchBooks(search, query, page) {
+function capabilities(s) {
+  const comic = s.comic, account = s.account, f = s.favorites;
+  const web = !!account?.loginWithWebview?.url && typeof account.loginWithWebview.checkStatus === 'function';
+  const form = !!(account?.login || account?.loginWithCookies?.validate);
+  return {
+    id: typeof comic?.loadInfo === 'function',
+    link: typeof comic?.link?.linkToId === 'function',
+    search: !!(s.search?.load || s.search?.loadNext),
+    favorites: !!(f?.loadComics || f?.loadNext),
+    folders: !!(f?.multiFolder && f?.loadFolders),
+    login: form || web, formLogin: form,
+    webLogin: web && !form, loggedIn: s.isLogged, settings: Object.keys(settingsFor(s)).length !== 0,
+  };
+}
+
+async function bookPage(key, page, byNumber, byCursor) {
+  let result, hasMore;
+  if (byNumber) {
+    result = await byNumber(page);
+    hasMore = result?.maxPage == null ? !!result?.comics?.length : page < Number(result.maxPage);
+  } else if (byCursor) {
+    const slot = n => JSON.stringify([...key, n]);
+    const cursor = page === 1 ? null : sendMessage({method:'cursor', key:slot(page)});
+    if (page > 1 && cursor == null) return {books:[], hasMore:false};
+    result = await byCursor(cursor);
+    const next = result?.next;
+    hasMore = next != null && next !== '' && next !== cursor;
+    sendMessage({method:'cursor_save', key:slot(page+1), data:hasMore ? next : null});
+  } else {
+    throw Error('图源未提供此列表');
+  }
+  const books = (result?.comics ?? []).filter(b => b?.id != null).map(b =>
+    [String(b.id),String(b.title ?? b.id)]);
+  return {books, hasMore};
+}
+
+function searchBooks(search, query, page) {
   const options = (search?.optionList ?? []).map(field => {
     if (field.type === 'multi-select') return JSON.stringify(field.default ?? []);
     return field.default ?? String(field.options?.[0] ?? '').split('-')[0];
   });
-  let result;
-  if (search?.load) {
-    result = await search.load(query, options, page);
-  } else if (search?.loadNext) {
-    const cursorKey = number => JSON.stringify([query, options, number]);
-    const next = page === 1 ? null : sendMessage({method: 'cursor', key: cursorKey(page)});
-    if (page > 1 && next == null) return [];
-    result = await search.loadNext(query, options, next);
-    sendMessage({method: 'cursor_save', key: cursorKey(page + 1), data: result?.next ?? null});
-  } else {
-    throw Error('此图源没有提供搜索接口');
-  }
-  return (result?.comics ?? []).map(book => [String(book.id), String(book.title ?? book.id)]);
+  return bookPage(['search',query,options],page,
+    search?.load && (n => search.load(query,options,n)),
+    search?.loadNext && (cursor => search.loadNext(query,options,cursor)));
 }
 
-async function bookDetails(comic, input) {
+function favoritesPage(f, folder, page) {
+  return bookPage(['favorites',folder],page,
+    f?.loadComics && (n => f.loadComics(n,folder)),
+    f?.loadNext && (cursor => f.loadNext(cursor,folder)));
+}
+
+async function signedInAction(s, action) {
+  if (s.account && !s.isLogged) throw Error('请先登录当前图源的账号');
+  try {
+    return await action();
+  } catch (error) {
+    if (!String(error).includes('Login expired')) throw error;
+    const saved = s.loadData('account');
+    if (s.account?.login && Array.isArray(saved)) {
+      try {
+        if (await s.account.login(...saved) === false) throw Error();
+      } catch (_) {
+        sendMessage({method:'signed_out'});
+        throw Error('图源登录已失效，请重新登录');
+      }
+      return action();
+    }
+    sendMessage({method:'signed_out'});
+    throw error;
+  }
+}
+
+async function bookDetails(comic, input, linkHost) {
   let id = input;
-  if (/^https?:\/\//i.test(input) && comic.link?.linkToId) id = await comic.link.linkToId(input);
-  if (!id) throw Error('图源无法识别此链接');
+  if (linkHost != null) {
+    if (!comic.link?.linkToId) throw Error('此图源不支持作品链接');
+    const domains = comic.link.domains;
+    if (Array.isArray(domains) && domains.length && !domains.some(domain => {
+      domain = String(domain).toLowerCase().replace(/^\*\./,'');
+      return linkHost === domain || linkHost.endsWith('.'+domain);
+    })) throw Error('链接域名不属于当前图源');
+    id = await comic.link.linkToId(input);
+  }
+  if (id == null || id === '') throw Error('图源无法识别此作品');
   const book = await comic.loadInfo(id);
   const chapters = [];
   for (const [key, value] of entries(book.chapters)) {
@@ -201,24 +272,47 @@ async function bookDetails(comic, input) {
 async function runSource(operation, args) {
   const source = __source;
   const account = source.account;
+  const web = account?.loginWithWebview;
+  if (operation === 'capabilities') return capabilities(source);
   if (operation === 'fields') return account?.login ? ['账号','密码'] : (account?.loginWithCookies?.fields ?? []);
+  if (operation === 'webUrl') return web?.url;
   if (operation === 'settings') return settingsFor(source);
+  if (operation === 'logout') {
+    await account?.logout?.();
+    return true;
+  }
 
   await source.init?.();
   switch (operation) {
     case 'login':
       if (account?.login) {
-        await account.login(...args);
+        if (args.length !== 2 || await account.login(...args) === false) throw Error('图源未接受登录信息');
         source.saveData('account', args);
       } else if (account?.loginWithCookies?.validate) {
-        if (!await account.loginWithCookies.validate(args)) throw Error('图源未接受登录信息');
+        if (args.length !== account.loginWithCookies.fields.length || !await account.loginWithCookies.validate(args))
+          throw Error('图源未接受登录信息');
       } else {
         throw Error('图源没有提供表单登录');
       }
       sendMessage({method:'signed_in'});
       return true;
+    case 'webLogin': {
+      // The host only installs the session explicitly entered for this origin.
+      const target = await sendMessage({method:'import_web_session',url:web.url,values:args[0]});
+      if (target.probe) {
+        if (!await web.checkStatus(target.url,target.title)) throw Error('站点未确认登录状态');
+      }
+      await web.onLoginSuccess?.();
+      if (!target.probe) await source.favorites.loadComics(1,null);
+      sendMessage({method:'signed_in'});
+      return true;
+    }
     case 'search': return searchBooks(source.search, ...args);
-    case 'details': return bookDetails(source.comic, args[0]);
+    case 'favoriteFolders':
+      return signedInAction(source,async () => entries((await source.favorites.loadFolders(null)).folders)
+        .map(([key,title])=>[String(key), String(title)]));
+    case 'favorites': return signedInAction(source,() => favoritesPage(source.favorites,...args));
+    case 'details': return bookDetails(source.comic, ...args);
     case 'pages': return (await source.comic.loadEp(...args)).images;
     default: throw Error('未知图源操作');
   }

@@ -135,6 +135,7 @@ class CoordinatorHost {
 
   void browse({
     required String kind,
+    required int requestId,
     String? term,
     int page = 0,
     String? cursor,
@@ -143,6 +144,7 @@ class CoordinatorHost {
   }) {
     _cmdPort?.send({
       'cmd': 'browse',
+      'request_id': requestId,
       'kind': kind,
       'term': ?term,
       'page': page,

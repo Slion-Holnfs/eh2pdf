@@ -202,17 +202,6 @@ class _PreviewSheetState extends State<PreviewSheet> {
       builder: (_, controller) => Column(
         children: [
           Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: colors.outlineVariant,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Text(
               '转前预览',

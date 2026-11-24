@@ -53,16 +53,31 @@ class MainActivity : FlutterActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun storageRoots(): List<String> {
-        val roots = linkedSetOf<File>()
-        roots.add(Environment.getExternalStorageDirectory())
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val storage = getSystemService(STORAGE_SERVICE) as StorageManager
-            roots.addAll(storage.storageVolumes.mapNotNull { it.directory })
+    private fun storageRoots(): List<Map<String, String?>> {
+        val storage = getSystemService(STORAGE_SERVICE) as StorageManager
+        val roots = linkedMapOf<String, Map<String, String?>>()
+        fun add(file: File?, kind: String, volumeName: String? = null) {
+            if (file == null || !file.isDirectory || !file.canRead()) return
+            val path = file.absolutePath
+            roots[path] = mapOf("path" to path, "kind" to kind, "volumeName" to volumeName)
         }
-        roots.addAll(getExternalFilesDirs(null).filterNotNull())
-        roots.add(filesDir)
-        return roots.filter { it.isDirectory && it.canRead() }.map { it.absolutePath }
+        val primaryName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            storage.primaryStorageVolume.getDescription(this)
+        } else null
+        add(Environment.getExternalStorageDirectory(), "shared", primaryName)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            for (volume in storage.storageVolumes) {
+                add(volume.directory, "shared", volume.getDescription(this))
+            }
+        }
+        for (file in getExternalFilesDirs(null).filterNotNull()) {
+            val volumeName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                storage.getStorageVolume(file)?.getDescription(this)
+            } else null
+            add(file, "externalApp", volumeName)
+        }
+        add(filesDir, "internalApp")
+        return roots.values.toList()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

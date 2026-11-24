@@ -12,8 +12,32 @@ import 'package:uuid/uuid.dart';
 const _device = MethodChannel('org.slion.eh2pdf/device');
 const _localImages = MethodChannel('org.slion.eh2pdf/local_images');
 
-Future<List<String>> androidFolderRoots() async =>
-    await _device.invokeListMethod<String>('storageRoots') ?? const [];
+String? configuredFolderPath(String? value) {
+  if (value == null) return null;
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return null;
+  if (trimmed != value && Directory(value).existsSync()) return value;
+  return trimmed;
+}
+
+class DeviceFolder {
+  const DeviceFolder(this.path, this.kind, this.volumeName);
+  final String path, kind;
+  final String? volumeName;
+}
+
+Future<List<DeviceFolder>> androidFolderLocations() async {
+  final rows = await _device.invokeListMethod<Object?>('storageRoots');
+  return [
+    for (final row in rows ?? const [])
+      if (row case {
+        'path': String path,
+        'kind': String kind,
+        'volumeName': String? name,
+      })
+        DeviceFolder(path, kind, name),
+  ];
+}
 
 Future<List<String>> directoryChildren(String directory) =>
     Directory(directory)

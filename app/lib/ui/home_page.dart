@@ -11,13 +11,14 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../services/local_folder.dart';
 import '../services/venera_library.dart';
 import '../state.dart';
 import 'accounts_page.dart';
 import 'adaptive.dart';
 import 'browse_sheet.dart';
+import 'choice_field.dart';
 import 'confirm_dialog.dart';
+import 'folder_picker_page.dart';
 import 'keys_page.dart';
 import 'page_order_page.dart';
 import 'preview_sheet.dart';
@@ -164,22 +165,9 @@ class _HomePageState extends State<HomePage> {
 
   List<VeneraSource?> _readRecentSources() {
     try {
-      final raw = VeneraLibrary.instance.recentSources();
-      final out = <VeneraSource?>[];
-      var hasNative = false;
-      final seenKeys = <String>{};
-      for (final item in raw) {
-        if (item == null) {
-          if (hasNative) continue;
-          hasNative = true;
-          out.add(null);
-        } else {
-          if (!seenKeys.add(item.key)) continue;
-          out.add(item);
-        }
-        if (out.length >= 3) break;
-      }
-      return List<VeneraSource?>.unmodifiable(out);
+      return List<VeneraSource?>.unmodifiable(
+        VeneraLibrary.instance.recentSources(),
+      );
     } catch (_) {
       return const [];
     }
@@ -192,7 +180,11 @@ class _HomePageState extends State<HomePage> {
       final y = b[i];
       if (x == null || y == null) {
         if (x != y) return false;
-      } else if (x.key != y.key || x.name != y.name) {
+      } else if (x.key != y.key ||
+          x.scriptUrl != y.scriptUrl ||
+          x.version != y.version ||
+          x.name != y.name ||
+          x.repository != y.repository) {
         return false;
       }
     }
@@ -225,25 +217,21 @@ class _HomePageState extends State<HomePage> {
 
   void _activateNativeSource({String? displayName}) {
     _rememberSource(null);
-    final recent = _readRecentSources();
     setState(() {
       _nativeSelected = true;
       _selectedSource = null;
       _selectedSourceName = _nonEmptyOr(displayName, 'E-Hentai / ExHentai');
       _ehAccount = _resolveEhAccount(_enabledAccounts);
-      _recentSources = recent;
     });
   }
 
   void _activateVeneraSource(VeneraSource source, {String? displayName}) {
     final name = _nonEmptyOr(displayName, _sourceLabel(source));
     _rememberSource(source);
-    final recent = _readRecentSources();
     setState(() {
       _nativeSelected = false;
       _selectedSource = source;
       _selectedSourceName = name;
-      _recentSources = recent;
     });
   }
 
@@ -330,7 +318,7 @@ class _HomePageState extends State<HomePage> {
     if (_pickingFolder) return;
     setState(() => _pickingFolder = true);
     try {
-      final folder = await pickLocalFolder();
+      final folder = await chooseFolder(context, images: true);
       if (!mounted) return;
       if (folder == null || folder.trim().isEmpty) return;
       AppState.instance.submitFolder(folder, _home.toOptions());
@@ -1255,7 +1243,9 @@ class _HomePageState extends State<HomePage> {
     final label = isNative ? 'E-Hentai / ExHentai' : _sourceLabel(source);
     return FilledButton.tonalIcon(
       key: ValueKey(
-        isNative ? 'recentSource:native' : 'recentSource:${source.key}',
+        isNative
+            ? 'recentSource:native'
+            : 'recentSource:${source.key}:${source.scriptUrl}',
       ),
       onPressed: () {
         if (isNative) {
@@ -1448,7 +1438,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                 )
               else
-                DropdownButtonFormField<String>(
+                ChoiceField<String>(
                   key: ValueKey((
                     'eh_account',
                     activeAccount,
@@ -1618,48 +1608,64 @@ class _HomePageState extends State<HomePage> {
                 onChanged: (v) => update(options.copyWith(mode: v)),
                 trailingText: modeRouteHint,
               ),
-              if (mode == 'direct') ...[
-                const SizedBox(height: 14),
-                _buildChoiceSection(
-                  context,
-                  title: '直下画质',
-                  labels: const {'resample': '重采样 1280px', 'original': '原图'},
-                  value: options.imageSize,
-                  onChanged: (v) => update(options.copyWith(imageSize: v)),
-                ),
-              ],
-              if (mode == 'archive') ...[
-                const SizedBox(height: 14),
-                _buildChoiceSection(
-                  context,
-                  title: '归档来源',
-                  labels: const {'aah': 'AAH', 'official': '官方'},
-                  value: source,
-                  onChanged: (v) => update(options.copyWith(archiveSource: v)),
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  key: ValueKey(('eh_dltype', options.dltype, source)),
-                  isExpanded: true,
-                  initialValue: options.dltype,
-                  decoration: InputDecoration(
-                    labelText: '归档画质',
-                    helperText: source == 'aah' ? '重采样需节点返回对应画质地址，否则会失败' : null,
-                    helperMaxLines: 2,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'org', child: Text('原图归档')),
-                    DropdownMenuItem(value: 'res', child: Text('重采样归档')),
+              ChoiceSectionTransition(
+                child: Column(
+                  key: ValueKey(mode),
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (mode == 'direct') ...[
+                      const SizedBox(height: 14),
+                      _buildChoiceSection(
+                        context,
+                        title: '直下画质',
+                        labels: const {
+                          'resample': '重采样 1280px',
+                          'original': '原图',
+                        },
+                        value: options.imageSize,
+                        onChanged: (v) =>
+                            update(options.copyWith(imageSize: v)),
+                      ),
+                    ],
+                    if (mode == 'archive') ...[
+                      const SizedBox(height: 14),
+                      _buildChoiceSection(
+                        context,
+                        title: '归档来源',
+                        labels: const {'aah': 'AAH', 'official': '官方'},
+                        value: source,
+                        onChanged: (v) =>
+                            update(options.copyWith(archiveSource: v)),
+                      ),
+                      const SizedBox(height: 16),
+                      ChoiceField<String>(
+                        key: ValueKey(('eh_dltype', options.dltype, source)),
+                        isExpanded: true,
+                        initialValue: options.dltype,
+                        decoration: InputDecoration(
+                          labelText: '归档画质',
+                          helperText: source == 'aah'
+                              ? '重采样需节点返回对应画质地址，否则会失败'
+                              : null,
+                          helperMaxLines: 2,
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: 'org', child: Text('原图归档')),
+                          DropdownMenuItem(value: 'res', child: Text('重采样归档')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            update(options.copyWith(dltype: v));
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                      _buildArchiveConcurrencySection(context),
+                    ],
                   ],
-                  onChanged: (v) {
-                    if (v != null) {
-                      update(options.copyWith(dltype: v));
-                    }
-                  },
                 ),
-                const SizedBox(height: 14),
-                _buildArchiveConcurrencySection(context),
-              ],
+              ),
               const SizedBox(height: 14),
               Wrap(
                 spacing: 8,
@@ -1693,6 +1699,10 @@ class _HomePageState extends State<HomePage> {
   Widget _buildArchiveConcurrencySection(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final animationDuration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 200);
+    const animationCurve = Curves.easeOutCubic;
     final current = _clampConcurrency(
       _archiveConcurrencyDraft ?? _archiveConcurrency,
     );
@@ -1747,79 +1757,96 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                   const SizedBox(width: 4),
-                  Icon(
-                    _archiveAdvancedExpanded
-                        ? Icons.expand_less_rounded
-                        : Icons.expand_more_rounded,
-                    size: 18,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (_archiveAdvancedExpanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Divider(height: 1, color: colors.outlineVariant),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      IconButton(
-                        key: const ValueKey('archiveConcurrencyDecrement'),
-                        tooltip: '减少线程',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.remove_rounded, size: 18),
-                        onPressed: _savingArchiveConcurrency || current <= 1
-                            ? null
-                            : () => _updateArchiveConcurrency(current - 1),
-                      ),
-                      Expanded(
-                        child: Slider(
-                          key: const ValueKey('archiveConcurrencySlider'),
-                          value: current.toDouble(),
-                          min: 1,
-                          max: 16,
-                          divisions: 15,
-                          label: '$current',
-                          onChanged: _savingArchiveConcurrency
-                              ? null
-                              : (v) => setState(
-                                  () => _archiveConcurrencyDraft =
-                                      _clampConcurrency(v.round()),
-                                ),
-                          onChangeEnd: _savingArchiveConcurrency
-                              ? null
-                              : (v) => _updateArchiveConcurrency(v.round()),
-                        ),
-                      ),
-                      IconButton(
-                        key: const ValueKey('archiveConcurrencyIncrement'),
-                        tooltip: '增加线程',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                        onPressed: _savingArchiveConcurrency || current >= 16
-                            ? null
-                            : () => _updateArchiveConcurrency(current + 1),
-                      ),
-                    ],
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: Text(
-                      '仅用于归档下载（1–16），过高易触发限速',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                        height: 1.4,
-                      ),
+                  AnimatedRotation(
+                    turns: _archiveAdvancedExpanded ? 0.5 : 0.0,
+                    duration: animationDuration,
+                    curve: animationCurve,
+                    child: Icon(
+                      Icons.expand_more_rounded,
+                      size: 18,
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
                 ],
               ),
             ),
+          ),
+          ChoiceSectionTransition(
+            duration: animationDuration,
+            alignment: Alignment.topCenter,
+            child: _archiveAdvancedExpanded
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Divider(height: 1, color: colors.outlineVariant),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            IconButton(
+                              key: const ValueKey(
+                                'archiveConcurrencyDecrement',
+                              ),
+                              tooltip: '减少线程',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.remove_rounded, size: 18),
+                              onPressed:
+                                  _savingArchiveConcurrency || current <= 1
+                                  ? null
+                                  : () =>
+                                        _updateArchiveConcurrency(current - 1),
+                            ),
+                            Expanded(
+                              child: Slider(
+                                key: const ValueKey('archiveConcurrencySlider'),
+                                value: current.toDouble(),
+                                min: 1,
+                                max: 16,
+                                divisions: 15,
+                                label: '$current',
+                                onChanged: _savingArchiveConcurrency
+                                    ? null
+                                    : (v) => setState(
+                                        () => _archiveConcurrencyDraft =
+                                            _clampConcurrency(v.round()),
+                                      ),
+                                onChangeEnd: _savingArchiveConcurrency
+                                    ? null
+                                    : (v) =>
+                                          _updateArchiveConcurrency(v.round()),
+                              ),
+                            ),
+                            IconButton(
+                              key: const ValueKey(
+                                'archiveConcurrencyIncrement',
+                              ),
+                              tooltip: '增加线程',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.add_rounded, size: 18),
+                              onPressed:
+                                  _savingArchiveConcurrency || current >= 16
+                                  ? null
+                                  : () =>
+                                        _updateArchiveConcurrency(current + 1),
+                            ),
+                          ],
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Text(
+                            '仅用于归档下载（1–16），过高易触发限速',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
         ],
       ),
     );

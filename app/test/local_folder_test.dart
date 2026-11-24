@@ -1,10 +1,71 @@
 import 'dart:io';
 
 import 'package:eh2pdf_app/services/local_folder.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'folder settings preserve existing paths with trailing spaces',
+    () async {
+      final root = await Directory.systemTemp.createTemp('eh2pdf-path-');
+      addTearDown(() => root.delete(recursive: true));
+      final folder = await Directory(p.join(root.path, 'Album ')).create();
+      expect(configuredFolderPath(folder.path), folder.path);
+      expect(configuredFolderPath('  ${root.path}  '), root.path);
+      expect(configuredFolderPath('   '), isNull);
+      expect(configuredFolderPath(null), isNull);
+    },
+    skip: Platform.isWindows,
+  );
+  test(
+    'storage locations preserve platform volume labels and private roots',
+    () async {
+      const device = MethodChannel('org.slion.eh2pdf/device');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(device, (call) async {
+        expect(call.method, 'storageRoots');
+        return [
+          {
+            'path': '/volume/0',
+            'kind': 'shared',
+            'volumeName': 'Device Storage',
+          },
+          {'path': '/mnt/card', 'kind': 'shared', 'volumeName': 'SD'},
+          {
+            'path': '/volume/0/app',
+            'kind': 'externalApp',
+            'volumeName': 'Device Storage',
+          },
+          {'path': '/app', 'kind': 'internalApp', 'volumeName': null},
+        ];
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(device, null));
+      final roots = await androidFolderLocations();
+      expect(roots.map((r) => r.path), [
+        '/volume/0',
+        '/mnt/card',
+        '/volume/0/app',
+        '/app',
+      ]);
+      expect(roots.map((r) => r.volumeName), [
+        'Device Storage',
+        'SD',
+        'Device Storage',
+        null,
+      ]);
+      expect(roots.map((r) => r.kind), [
+        'shared',
+        'shared',
+        'externalApp',
+        'internalApp',
+      ]);
+    },
+  );
+
   test(
     'folder selection checks the access used by imports and output',
     () async {

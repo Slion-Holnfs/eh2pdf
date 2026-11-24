@@ -5,14 +5,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../services/app_log.dart';
 import '../services/cache_service.dart';
+import '../services/local_folder.dart' show configuredFolderPath;
 import '../state.dart';
 import '../workers/coordinator_host.dart';
 import 'about_page.dart';
+import 'choice_field.dart';
+import 'folder_picker_page.dart';
 import 'log_page.dart';
 import 'theme_page.dart';
 
@@ -139,10 +141,8 @@ class _SettingsPageState extends State<SettingsPage> {
       final s = cfg.settings;
       final updated = AppSettings(
         processing: s.processing,
-        downloadDir: _downloadDir.text.trim().isEmpty
-            ? null
-            : _downloadDir.text.trim(),
-        cacheDir: _cacheDir.text.trim().isEmpty ? null : _cacheDir.text.trim(),
+        downloadDir: configuredFolderPath(_downloadDir.text),
+        cacheDir: configuredFolderPath(_cacheDir.text),
         maxConcurrency: _maxConcurrency,
         packConcurrency: _packConcurrency,
         retry: (int.tryParse(_retry.text) ?? s.retry).clamp(1, 10),
@@ -251,25 +251,32 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
-  /// 打开系统目录选择器(与 JHenTai 同款 file_picker,Android 走
-  /// Storage Access Framework 同样可用)。未设置路径时以当前默认路径
+  /// 打开目录选择器（Android 默认进入应用内全屏路径选择页并保留系统
+  /// 目录入口，桌面直接调用系统目录选择器）。未设置路径时以当前默认路径
   /// 作为初始目录。
   Future<void> _pickDir(
     TextEditingController ctrl, {
     String? defaultPath,
   }) async {
     try {
-      final current = ctrl.text.trim();
+      final current = configuredFolderPath(ctrl.text);
       String? initial;
-      if (current.isNotEmpty && Directory(current).existsSync()) {
+      if (current != null && Directory(current).existsSync()) {
         initial = current;
       } else if (defaultPath != null &&
           defaultPath.isNotEmpty &&
           Directory(defaultPath).existsSync()) {
         initial = defaultPath;
       }
-      final dir = await FilePicker.getDirectoryPath(initialDirectory: initial);
-      if (dir != null) setState(() => ctrl.text = dir);
+      final dir = await chooseFolder(
+        context,
+        images: false,
+        initialDirectory: initial,
+      );
+      if (!mounted) return;
+      if (dir != null && dir.trim().isNotEmpty) {
+        setState(() => ctrl.text = dir);
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -546,7 +553,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     onPressed: _tagDbLoading ? null : _updateTagDb,
                   ),
                 ),
-                DropdownButtonFormField<int>(
+                ChoiceField<int>(
                   initialValue: _tagDbAutoHours,
                   items: const [
                     DropdownMenuItem(value: 0, child: Text('从不自动更新')),
@@ -574,7 +581,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ]),
               _section('日志', [
-                DropdownButtonFormField<String>(
+                ChoiceField<String>(
                   initialValue: _logLevel,
                   decoration: const InputDecoration(labelText: '日志等级'),
                   items: const [

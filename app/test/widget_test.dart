@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:eh2pdf_app/main.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
 import 'package:eh2pdf_app/state.dart';
+import 'package:eh2pdf_app/ui/choice_field.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -139,6 +140,36 @@ void main() {
     },
   );
 
+  testWidgets('recent sources keep distinct scripts with the same key', (
+    tester,
+  ) async {
+    const first = VeneraSource(
+      'reader',
+      'Reader A',
+      '1',
+      'https://a.test/reader.js',
+    );
+    const second = VeneraSource(
+      'reader',
+      'Reader B',
+      '1',
+      'https://b.test/reader.js',
+    );
+    await VeneraLibrary.instance.rememberSource(first);
+    await VeneraLibrary.instance.rememberSource(null);
+    await VeneraLibrary.instance.rememberSource(second);
+    await tester.pumpWidget(const Eh2pdfApp());
+    await tester.pumpAndSettle();
+    final recent = find.byKey(const ValueKey('recentSourcesList'));
+    final names = tester
+        .widgetList<Text>(
+          find.descendant(of: recent, matching: find.byType(Text)),
+        )
+        .map((item) => item.data);
+    expect(names, ['Reader B', 'E-Hentai / ExHentai', 'Reader A']);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'native source scopes account controls and preserves direct, archive, concurrency, and output options',
     (tester) async {
@@ -221,8 +252,10 @@ void main() {
       await tapVisible(tester, find.text('AAH'));
       final sizeMenu = find.byWidgetPredicate(
         (w) =>
-            w is DropdownButtonFormField<String> &&
-            w.key is ValueKey<(String, String, String)>,
+            w is ChoiceField<String> &&
+            w.key is ValueKey<(String, String, String)> &&
+            (w.key! as ValueKey<(String, String, String)>).value.$1 ==
+                'eh_dltype',
       );
       await tapVisible(tester, sizeMenu);
       await tapVisible(tester, find.text('重采样归档').last);

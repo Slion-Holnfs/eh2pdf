@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  final suiteDirectory = Config.dirOverride;
   late Directory tempDir;
 
   setUp(() {
@@ -15,7 +16,7 @@ void main() {
   });
 
   tearDown(() {
-    Config.dirOverride = null;
+    Config.dirOverride = suiteDirectory;
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 

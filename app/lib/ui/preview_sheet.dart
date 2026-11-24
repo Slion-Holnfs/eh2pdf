@@ -21,14 +21,10 @@ class PreviewSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final preview = AppState.instance.previewOf(task.id) ?? const {};
-    final tags = (preview['tags'] as List? ?? const []).cast<Map>();
-    const maxTags = 80;
-    final coverUrl = preview['cover_url'] as String?;
-    final cover = ehCoverParams(task.options.accountName);
-
+    final isSourcePreview = task.sourceRequest != null;
     return DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.75,
+      initialChildSize: isSourcePreview ? 0.5 : 0.75,
       minChildSize: 0.4,
       maxChildSize: 0.95,
       builder: (_, controller) => Column(
@@ -41,89 +37,9 @@ class PreviewSheet extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: ListView(
-              controller: controller,
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              children: [
-                if (coverUrl != null && coverUrl.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Center(
-                      child: EhCoverImage(
-                        url: coverUrl,
-                        cookie: cover.cookie,
-                        proxy: cover.proxy,
-                        userAgent: cover.userAgent,
-                        domainFronting: cover.fronting,
-                        width: 180,
-                        height: 250,
-                        fit: BoxFit.contain,
-                      ),
-                    ),
-                  ),
-                Text(
-                  preview['title'] as String? ?? task.meta?.title ?? task.url,
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w600,
-                    height: 1.35,
-                  ),
-                ),
-                if (preview['title_jpn'] is String &&
-                    (preview['title_jpn'] as String).isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      preview['title_jpn'] as String,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                SelectableText(
-                  preview['url'] as String? ?? task.url,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _chip('分类', preview['category']),
-                    _chip('上传者', preview['uploader']),
-                    _chip('页数', preview['filecount']?.toString()),
-                    _chip(
-                      '体积',
-                      preview['size_human'] == null
-                          ? null
-                          : preview['size_estimated'] == true
-                          ? '约 ${preview['size_human']}'
-                          : preview['size_human'] as String?,
-                    ),
-                    _chip('评分', preview['rating']?.toString()),
-                    _chip('发布', _fmtDate(preview['posted'] as int?)),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  '标签（${tags.length}${tags.length > maxTags ? '，显示前 $maxTags' : ''}）',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    height: 1.35,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    for (final t in tags.take(maxTags)) _tagChip(t),
-                    if (tags.length > maxTags)
-                      _block('+${tags.length - maxTags}'),
-                  ],
-                ),
-              ],
-            ),
+            child: isSourcePreview
+                ? _buildSourcePreviewList(context, controller, preview)
+                : _buildEhPreviewList(context, controller, preview),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -204,5 +120,211 @@ class PreviewSheet extends StatelessWidget {
     final v = int.tryParse(h, radix: 16);
     if (v == null) return null;
     return Color(h.length == 6 ? 0xFF000000 | v : v);
+  }
+
+  Widget _buildSourcePreviewList(
+    BuildContext context,
+    ScrollController controller,
+    Map<dynamic, dynamic> preview,
+  ) {
+    final request = task.sourceRequest!;
+    final colors = Theme.of(context).colorScheme;
+    final sourceName = _nonEmpty(request.sourceName);
+    final title = _nonEmpty(request.title);
+    final comicId = _nonEmpty(request.comicId);
+    final chapterId = _nonEmpty(request.chapterId);
+    final archiveId = _nonEmpty(request.archiveId);
+    final qualityValue = _nonEmpty(request.qualityValue);
+
+    final heading =
+        title ??
+        _nonEmpty(preview['title']) ??
+        _nonEmpty(task.meta?.title) ??
+        comicId ??
+        archiveId ??
+        sourceName ??
+        _nonEmpty(task.url) ??
+        '下载任务';
+
+    final items = <(String, String)>[
+      if (sourceName != null) ('图源', sourceName),
+      if (title != null && title != heading) ('标题', title),
+      if (comicId != null) ('作品 ID', comicId),
+      if (chapterId != null) ('章节 ID', chapterId),
+      if (archiveId != null) ('归档 ID', archiveId),
+      if (qualityValue != null) ('画质', qualityValue),
+    ];
+
+    return ListView(
+      controller: controller,
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      children: [
+        Text(
+          heading,
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+            height: 1.35,
+          ),
+        ),
+        if (items.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: colors.outlineVariant),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < items.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 12,
+                      thickness: 0.5,
+                      color: colors.outlineVariant,
+                    ),
+                  _infoRow(context, items[i].$1, items[i].$2),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildEhPreviewList(
+    BuildContext context,
+    ScrollController controller,
+    Map<dynamic, dynamic> preview,
+  ) {
+    final tags = (preview['tags'] as List? ?? const []).cast<Map>();
+    const maxTags = 80;
+    final coverUrl = preview['cover_url'] as String?;
+    final cover = ehCoverParams(
+      task.options.accountName,
+      galleryProfileId: task.options.galleryProfileId,
+      site: task.parsed?.site ?? EhSite.ehentai,
+    );
+
+    return ListView(
+      controller: controller,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      children: [
+        if (coverUrl != null && coverUrl.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Center(
+              child: EhCoverImage(
+                url: coverUrl,
+                cookie: cover.cookie,
+                proxy: cover.proxy,
+                userAgent: cover.userAgent,
+                domainFronting: cover.fronting,
+                width: 180,
+                height: 250,
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
+        Text(
+          preview['title'] as String? ?? task.meta?.title ?? task.url,
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+            height: 1.35,
+          ),
+        ),
+        if (preview['title_jpn'] is String &&
+            (preview['title_jpn'] as String).isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              preview['title_jpn'] as String,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+        const SizedBox(height: 8),
+        SelectableText(
+          preview['url'] as String? ?? task.url,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _chip('分类', preview['category']),
+            _chip('上传者', preview['uploader']),
+            _chip('页数', preview['filecount']?.toString()),
+            _chip(
+              '体积',
+              preview['size_human'] == null
+                  ? null
+                  : preview['size_estimated'] == true
+                  ? '约 ${preview['size_human']}'
+                  : preview['size_human'] as String?,
+            ),
+            _chip('评分', preview['rating']?.toString()),
+            _chip('发布', _fmtDate(preview['posted'] as int?)),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Text(
+          '标签（${tags.length}${tags.length > maxTags ? '，显示前 $maxTags' : ''}）',
+          style: const TextStyle(fontWeight: FontWeight.w600, height: 1.35),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final t in tags.take(maxTags)) _tagChip(t),
+            if (tags.length > maxTags) _block('+${tags.length - maxTags}'),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _infoRow(BuildContext context, String label, String value) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 68,
+            child: Text(
+              label,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+                height: 1.4,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SelectableText(
+              value,
+              style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String? _nonEmpty(Object? value) {
+    if (value == null) return null;
+    final text = '$value'.trim();
+    if (text.isEmpty || text == 'null') return null;
+    return text;
   }
 }

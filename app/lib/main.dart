@@ -9,12 +9,14 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'platform/services.dart';
+import 'platform/login_browser.dart';
 import 'services/tagdb_updater.dart';
 import 'services/app_log.dart';
 import 'services/app_appearance.dart';
 import 'state.dart';
 import 'ui/home_page.dart';
 import 'ui/app_theme.dart';
+import 'ui/vault_gate.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -45,13 +47,27 @@ Future<void> main() async {
       Config.androidExternalDir = (await getExternalStorageDirectory())?.path;
     } catch (_) {}
   }
-  await AppLog.instance.init();
-  AppLog.instance.info('EH To PDF 正在启动');
-  await PlatformServices.init();
-  await AppState.instance.init();
-  // 按设置间隔后台检查 EhTagTranslation 更新(失败静默)
-  unawaited(TagDbAutoUpdater.updateIfDue());
-  runApp(const Eh2pdfApp());
+  runApp(
+    VaultGate(
+      unlock: (password) => CredentialVault.unlock(
+        Directory(Config.configDirPath),
+        passphrase: password,
+        androidKey: (op, data) async =>
+            (await const MethodChannel('org.slion.eh2pdf/vault')
+                .invokeMethod<Uint8List>(op, data))!,
+      ),
+      start: () async {
+        await migrateCredentials();
+        await LoginBrowser.cleanupInterrupted();
+        await AppLog.instance.init();
+        AppLog.instance.info('EH To PDF 正在启动');
+        await PlatformServices.init();
+        await AppState.instance.init();
+        unawaited(TagDbAutoUpdater.updateIfDue());
+      },
+      child: const Eh2pdfApp(),
+    ),
+  );
 }
 
 class Eh2pdfApp extends StatefulWidget {

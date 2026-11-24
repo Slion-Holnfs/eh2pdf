@@ -1,4 +1,4 @@
-/// 主页图源平级工作台：中性首页与图源切换、共享输出/校序/质量配置、本地导入及任务队列。
+/// 主页图源平级工作台：中性首页与图源切换、共享输出/校序配置、本地导入及任务队列。
 library;
 
 import 'dart:async';
@@ -6,20 +6,15 @@ import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/venera_library.dart';
 import '../state.dart';
-import 'accounts_page.dart';
 import 'adaptive.dart';
-import 'browse_sheet.dart';
-import 'choice_field.dart';
 import 'confirm_dialog.dart';
 import 'folder_picker_page.dart';
-import 'keys_page.dart';
 import 'page_order_page.dart';
 import 'preview_sheet.dart';
 import 'settings_page.dart';
@@ -44,59 +39,27 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  final _urlController = TextEditingController();
-  final _urlFocus = FocusNode();
   final _mobileScrollController = ScrollController();
   final _queueHeaderKey = GlobalKey();
   final Set<String> _selected = {};
   _QueueFilter _filter = _QueueFilter.all;
 
   bool _pickingFolder = false;
-  bool _nativeSelected = false;
   VeneraSource? _selectedSource;
-  String? _selectedSourceName;
-  List<VeneraSource?> _recentSources = const [];
-  String? _ehAccount;
-  String? _inputError;
-  int _archiveConcurrency = 4;
-  int? _archiveConcurrencyDraft;
-  bool _savingArchiveConcurrency = false;
-  bool _archiveAdvancedExpanded = false;
+  List<VeneraSource> _recentSources = const [];
 
   HomeSettings get _home => AppState.instance.homeSettings;
-  bool get _hasActiveSource => _nativeSelected || _selectedSource != null;
-
-  List<Account> get _enabledAccounts =>
-      Config.load().accounts.where((a) => a.enabled).toList(growable: false);
-
-  String? _resolveEhAccount(List<Account> accounts) {
-    if (accounts.isEmpty) return null;
-    if (_ehAccount != null && accounts.any((a) => a.name == _ehAccount)) {
-      return _ehAccount;
-    }
-    return accounts.first.name;
-  }
+  bool get _hasActiveSource => _selectedSource != null;
 
   String get _activeSourceLabel {
-    if (_nativeSelected) {
-      final name = _selectedSourceName?.trim();
-      return (name != null && name.isNotEmpty) ? name : 'E-Hentai / ExHentai';
-    }
-    final name = _selectedSourceName?.trim();
-    if (name != null && name.isNotEmpty) return name;
     final src = _selectedSource;
-    if (src != null) {
-      return src.name.isNotEmpty ? src.name : src.key;
-    }
-    return '';
+    return src == null ? '' : _sourceLabel(src);
   }
 
   @override
   void initState() {
     super.initState();
     AppState.instance.addListener(_onState);
-    _ehAccount = _resolveEhAccount(_enabledAccounts);
-    _archiveConcurrency = _readArchiveConcurrency();
     _refreshRecentSources(notify: false);
   }
 
@@ -104,8 +67,6 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     AppState.instance.removeListener(_onState);
     _mobileScrollController.dispose();
-    _urlFocus.dispose();
-    _urlController.dispose();
     super.dispose();
   }
 
@@ -120,68 +81,23 @@ class _HomePageState extends State<HomePage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  int _clampConcurrency(int value) => value < 1 ? 1 : (value > 16 ? 16 : value);
-
-  int _readArchiveConcurrency({int fallback = 4}) {
+  List<VeneraSource> _readRecentSources() {
     try {
-      return _clampConcurrency(Config.load().settings.archiveConcurrency);
-    } catch (_) {
-      return fallback;
-    }
-  }
-
-  Future<void> _updateArchiveConcurrency(int value) async {
-    final target = _clampConcurrency(value);
-    final previous = _archiveConcurrency;
-    if (target == previous) {
-      if (_archiveConcurrencyDraft != null) {
-        setState(() => _archiveConcurrencyDraft = null);
-      }
-      return;
-    }
-    setState(() {
-      _archiveConcurrency = target;
-      _archiveConcurrencyDraft = null;
-      _savingArchiveConcurrency = true;
-    });
-    try {
-      await AppState.instance.setArchiveConcurrency(target);
-      if (!mounted) return;
-      final saved = _readArchiveConcurrency(fallback: target);
-      setState(() {
-        _archiveConcurrency = saved;
-        _savingArchiveConcurrency = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _archiveConcurrency = previous;
-        _archiveConcurrencyDraft = null;
-        _savingArchiveConcurrency = false;
-      });
-      _snack('保存归档下载线程失败：$e');
-    }
-  }
-
-  List<VeneraSource?> _readRecentSources() {
-    try {
-      return List<VeneraSource?>.unmodifiable(
-        VeneraLibrary.instance.recentSources(),
+      return List<VeneraSource>.unmodifiable(
+        VeneraLibrary.instance.recentSources().take(3),
       );
     } catch (_) {
       return const [];
     }
   }
 
-  bool _sameRecentSources(List<VeneraSource?> a, List<VeneraSource?> b) {
+  bool _sameRecentSources(List<VeneraSource> a, List<VeneraSource> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
       final x = a[i];
       final y = b[i];
-      if (x == null || y == null) {
-        if (x != y) return false;
-      } else if (x.key != y.key ||
-          x.scriptUrl != y.scriptUrl ||
+      if (x.key != y.key ||
+          x.identityUrl != y.identityUrl ||
           x.version != y.version ||
           x.name != y.name ||
           x.repository != y.repository) {
@@ -202,7 +118,7 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  void _rememberSource(VeneraSource? source) {
+  void _rememberSource(VeneraSource source) {
     try {
       unawaited(
         VeneraLibrary.instance
@@ -215,32 +131,17 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  void _activateNativeSource({String? displayName}) {
-    _rememberSource(null);
-    setState(() {
-      _nativeSelected = true;
-      _selectedSource = null;
-      _selectedSourceName = _nonEmptyOr(displayName, 'E-Hentai / ExHentai');
-      _ehAccount = _resolveEhAccount(_enabledAccounts);
-    });
-  }
-
-  void _activateVeneraSource(VeneraSource source, {String? displayName}) {
-    final name = _nonEmptyOr(displayName, _sourceLabel(source));
+  void _activateSource(VeneraSource source) {
     _rememberSource(source);
     setState(() {
-      _nativeSelected = false;
       _selectedSource = source;
-      _selectedSourceName = name;
     });
   }
 
   void _clearActiveSource() {
     final recent = _readRecentSources();
     setState(() {
-      _nativeSelected = false;
       _selectedSource = null;
-      _selectedSourceName = null;
       _recentSources = recent;
     });
   }
@@ -254,14 +155,7 @@ class _HomePageState extends State<HomePage> {
       _nonEmptyOr(source.name, source.key);
 
   void _applyWorkspaceChoice(WorkspaceChoice picked) {
-    if (picked.native) {
-      _activateNativeSource(displayName: picked.name);
-      return;
-    }
-    final source = picked.source;
-    if (source != null) {
-      _activateVeneraSource(source, displayName: picked.name);
-    }
+    _activateSource(picked.source);
   }
 
   Future<void> _pickSource() async {
@@ -271,47 +165,6 @@ class _HomePageState extends State<HomePage> {
       _applyWorkspaceChoice(picked);
     }
     _refreshRecentSources();
-  }
-
-  void _submitEh() {
-    final parsed = parseEhGalleryInputs(_urlController.text);
-    if (parsed.errors.isNotEmpty) {
-      final details = parsed.errors
-          .take(3)
-          .map((e) => '第 ${e.line} 行：${e.reason}')
-          .join('\n');
-      final msg = parsed.errors.length > 3
-          ? '$details\n…共 ${parsed.errors.length} 行格式有误'
-          : details;
-      setState(() => _inputError = msg);
-      _snack(
-        parsed.errors.length == 1
-            ? msg
-            : '有 ${parsed.errors.length} 条输入格式有误，请按提示修改',
-      );
-      return;
-    }
-    if (parsed.urls.isEmpty) {
-      const msg = '请输入至少一个画廊链接或 gid/token';
-      setState(() => _inputError = msg);
-      _snack(msg);
-      return;
-    }
-    final accounts = _enabledAccounts;
-    if (accounts.isEmpty) {
-      _snack('请先添加并启用 EH 账号');
-      return;
-    }
-    final accountName = _resolveEhAccount(accounts);
-    AppState.instance.submitBatch(
-      parsed.urls,
-      _home.toOptions(accountName: accountName),
-    );
-    _urlController.clear();
-    if (_inputError != null) {
-      setState(() => _inputError = null);
-    }
-    _snack('已加入 ${parsed.urls.length} 个任务');
   }
 
   Future<void> _pickLocalFolder() async {
@@ -331,25 +184,6 @@ class _HomePageState extends State<HomePage> {
         setState(() => _pickingFolder = false);
       }
     }
-  }
-
-  Future<void> _pasteClipboard() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    if (!mounted) return;
-    final text = data?.text?.trim() ?? '';
-    if (text.isEmpty) {
-      _snack('剪贴板中没有可用内容');
-      return;
-    }
-    final current = _urlController.text.trim();
-    _urlController.text = current.isEmpty ? text : '$current\n$text';
-    _urlController.selection = TextSelection.collapsed(
-      offset: _urlController.text.length,
-    );
-    if (_inputError != null) {
-      setState(() => _inputError = null);
-    }
-    _urlFocus.requestFocus();
   }
 
   void _scrollToQueue() {
@@ -518,33 +352,11 @@ class _HomePageState extends State<HomePage> {
 
   // ------------------------------------------------------------ 路由与菜单
 
-  void _openEhBrowse({String initialKind = 'favorites'}) {
-    final accountName = _resolveEhAccount(_enabledAccounts);
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => BrowseSheet(
-          initialKind: initialKind,
-          initialAccount: accountName,
-          asPage: true,
-        ),
-      ),
-    );
-  }
-
-  Future<void> _openAccounts() => _openPage(const AccountsPage());
-
   Future<void> _openPage(Widget page) async {
     await Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (_) => page));
     if (!mounted) return;
-    if (page is SettingsPage) {
-      final next = _readArchiveConcurrency(fallback: _archiveConcurrency);
-      if (next != _archiveConcurrency) {
-        setState(() => _archiveConcurrency = next);
-      }
-    } else if (page is AccountsPage) {
-      setState(() => _ehAccount = _resolveEhAccount(_enabledAccounts));
-    }
+    _refreshRecentSources();
   }
 
   Widget _queueMenu() => PopupMenuButton<String>(
@@ -1057,17 +869,15 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildWorkspacePane(BuildContext context) {
+    final selectedSource = _selectedSource;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         _buildSourceBar(context),
-        if (_nativeSelected) ...[
+        if (selectedSource != null) ...[
           const SizedBox(height: 12),
-          _buildNativeWorkspace(context),
-        ] else if (_selectedSource != null) ...[
-          const SizedBox(height: 12),
-          _buildExternalSourceWorkspace(_selectedSource!),
+          _buildSourceWorkspace(selectedSource),
         ],
         const SizedBox(height: 12),
         _buildSharedOutputCard(context),
@@ -1178,37 +988,18 @@ class _HomePageState extends State<HomePage> {
                   ),
                   alignment: Alignment.center,
                   child: Icon(
-                    _nativeSelected
-                        ? Icons.language_rounded
-                        : Icons.auto_stories_rounded,
+                    Icons.auto_stories_rounded,
                     size: 19,
                     color: colors.onPrimaryContainer,
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _activeSourceLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          height: 1.3,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _nativeSelected ? '内置图源' : '外部图源',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                          height: 1.4,
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    _activeSourceLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(height: 1.3),
                   ),
                 ),
                 IconButton(
@@ -1240,26 +1031,12 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildRecentSourceButton(VeneraSource? source) {
-    final isNative = source == null;
-    final label = isNative ? 'E-Hentai / ExHentai' : _sourceLabel(source);
+  Widget _buildRecentSourceButton(VeneraSource source) {
+    final label = _sourceLabel(source);
     return FilledButton.tonalIcon(
-      key: ValueKey(
-        isNative
-            ? 'recentSource:native'
-            : 'recentSource:${source.key}:${source.scriptUrl}',
-      ),
-      onPressed: () {
-        if (isNative) {
-          _activateNativeSource();
-        } else {
-          _activateVeneraSource(source);
-        }
-      },
-      icon: Icon(
-        isNative ? Icons.language_rounded : Icons.auto_stories_rounded,
-        size: 18,
-      ),
+      key: ValueKey('recentSource:${source.key}:${source.identityUrl}'),
+      onPressed: () => _activateSource(source),
+      icon: const Icon(Icons.auto_stories_rounded, size: 18),
       label: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 168),
         child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -1352,6 +1129,13 @@ class _HomePageState extends State<HomePage> {
                   selected: options.reviewPages,
                   onSelected: (v) => update(options.copyWith(reviewPages: v)),
                 ),
+                if (_selectedSource != null && !_selectedSource!.isEhGallery)
+                  FilterChip(
+                    label: const Text('下载前确认'),
+                    tooltip: '开始下载前预览任务信息并确认',
+                    selected: options.confirm,
+                    onSelected: (v) => update(options.copyWith(confirm: v)),
+                  ),
               ],
             ),
           ],
@@ -1360,555 +1144,17 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildExternalSourceWorkspace(VeneraSource source) {
+  Widget _buildSourceWorkspace(VeneraSource source) {
     return Card(
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: KeyedSubtree(
-          key: ValueKey(source.key),
+          key: ValueKey('${source.key}:${source.identityUrl}'),
           child: SourcePanel(source: source),
         ),
       ),
-    );
-  }
-
-  Widget _buildNativeWorkspace(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final options = _home;
-    final mode = options.mode == 'archive' ? 'archive' : 'direct';
-    final source = options.archiveSource == 'official' ? 'official' : 'aah';
-    final update = AppState.instance.updateHomeSettings;
-    final accounts = _enabledAccounts;
-    final activeAccount = _resolveEhAccount(accounts);
-    if (activeAccount != _ehAccount) {
-      _ehAccount = activeAccount;
-    }
-
-    final modeRouteHint = switch (mode) {
-      'archive' => source == 'official' ? '官方归档（可能消耗 GP）' : 'AAH 节点归档',
-      _ => options.imageSize == 'original' ? '原图直连' : '1280px 重采样直连',
-    };
-
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.enter, control: true):
-            _submitEh,
-        const SingleActivator(LogicalKeyboardKey.enter, meta: true): _submitEh,
-      },
-      child: Card(
-        margin: EdgeInsets.zero,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (accounts.isEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.errorContainer.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.person_off_outlined,
-                        size: 18,
-                        color: colors.error,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '尚未启用 EH 账号，请先添加并启用账号',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.error,
-                            height: 1.45,
-                          ),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: _openAccounts,
-                        child: const Text('去配置'),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                ChoiceField<String>(
-                  key: ValueKey((
-                    'eh_account',
-                    activeAccount,
-                    accounts.map((a) => a.name).join('\u0000'),
-                  )),
-                  isExpanded: true,
-                  initialValue: activeAccount,
-                  decoration: const InputDecoration(
-                    labelText: 'EH 账号',
-                    isDense: true,
-                  ),
-                  items: [
-                    for (final a in accounts)
-                      DropdownMenuItem(
-                        value: a.name,
-                        child: Text(
-                          a.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) {
-                      setState(() => _ehAccount = v);
-                    }
-                  },
-                ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.tonalIcon(
-                    key: const ValueKey('ehBrowseFavoritesButton'),
-                    onPressed: () => _openEhBrowse(initialKind: 'favorites'),
-                    icon: const Icon(Icons.bookmarks_outlined, size: 17),
-                    label: const Text('收藏夹'),
-                  ),
-                  FilledButton.tonalIcon(
-                    key: const ValueKey('ehBrowseSearchButton'),
-                    onPressed: () => _openEhBrowse(initialKind: 'search'),
-                    icon: const Icon(Icons.search_rounded, size: 17),
-                    label: const Text('站内搜索'),
-                  ),
-                  OutlinedButton.icon(
-                    key: const ValueKey('ehAccountsButton'),
-                    onPressed: _openAccounts,
-                    icon: const Icon(Icons.people_outline, size: 17),
-                    label: const Text('账号管理'),
-                  ),
-                  OutlinedButton.icon(
-                    key: const ValueKey('ehKeysButton'),
-                    onPressed: () => _openPage(const KeysPage()),
-                    icon: const Icon(Icons.key_outlined, size: 17),
-                    label: const Text('归档密钥'),
-                  ),
-                ],
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Divider(height: 1),
-              ),
-              OverflowBar(
-                alignment: MainAxisAlignment.spaceBetween,
-                spacing: 8,
-                overflowSpacing: 6,
-                children: [
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _urlController,
-                    builder: (_, value, _) {
-                      final parsed = parseEhGalleryInputs(value.text);
-                      final hasErr = parsed.errors.isNotEmpty;
-                      final hasAny = parsed.urls.isNotEmpty || hasErr;
-                      return Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text('画廊链接 / 标识', style: theme.textTheme.titleMedium),
-                          if (hasAny) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: hasErr
-                                    ? colors.errorContainer
-                                    : colors.primaryContainer,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                hasErr
-                                    ? '${parsed.urls.length} 有效 · ${parsed.errors.length} 有误'
-                                    : '${parsed.urls.length} 条',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: hasErr
-                                      ? colors.onErrorContainer
-                                      : colors.onPrimaryContainer,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      );
-                    },
-                  ),
-                  Wrap(
-                    spacing: 4,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: _urlController,
-                        builder: (_, value, _) => value.text.isEmpty
-                            ? const SizedBox.shrink()
-                            : IconButton(
-                                tooltip: '清空输入',
-                                visualDensity: VisualDensity.compact,
-                                icon: const Icon(Icons.clear_rounded, size: 18),
-                                onPressed: () {
-                                  _urlController.clear();
-                                  if (_inputError != null) {
-                                    setState(() => _inputError = null);
-                                  }
-                                },
-                              ),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _pasteClipboard,
-                        icon: const Icon(Icons.content_paste_rounded, size: 15),
-                        label: const Text('粘贴'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const ValueKey('galleryUrlInput'),
-                controller: _urlController,
-                focusNode: _urlFocus,
-                minLines: 3,
-                maxLines: 6,
-                style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
-                onChanged: (_) {
-                  if (_inputError != null) {
-                    setState(() => _inputError = null);
-                  }
-                },
-                decoration: InputDecoration(
-                  hintText: '粘贴 E-Hentai / ExHentai 画廊、/s/ 图页链接或 gid/token（如 123456/0123456789），每行一条',
-                  hintMaxLines: 2,
-                  helperText: '支持批量提交，Ctrl/Cmd + Enter 快捷入队',
-                  helperMaxLines: 2,
-                  errorText: _inputError,
-                  errorMaxLines: 4,
-                ),
-              ),
-              const SizedBox(height: 14),
-              _buildChoiceSection(
-                context,
-                title: '下载方式',
-                labels: const {'direct': '直下', 'archive': '归档'},
-                value: mode,
-                onChanged: (v) => update(options.copyWith(mode: v)),
-                trailingText: modeRouteHint,
-              ),
-              ChoiceSectionTransition(
-                child: Column(
-                  key: ValueKey(mode),
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (mode == 'direct') ...[
-                      const SizedBox(height: 14),
-                      _buildChoiceSection(
-                        context,
-                        title: '直下画质',
-                        labels: const {
-                          'resample': '重采样 1280px',
-                          'original': '原图',
-                        },
-                        value: options.imageSize,
-                        onChanged: (v) =>
-                            update(options.copyWith(imageSize: v)),
-                      ),
-                    ],
-                    if (mode == 'archive') ...[
-                      const SizedBox(height: 14),
-                      _buildChoiceSection(
-                        context,
-                        title: '归档来源',
-                        labels: const {'aah': 'AAH', 'official': '官方'},
-                        value: source,
-                        onChanged: (v) =>
-                            update(options.copyWith(archiveSource: v)),
-                      ),
-                      const SizedBox(height: 16),
-                      ChoiceField<String>(
-                        key: ValueKey(('eh_dltype', options.dltype, source)),
-                        isExpanded: true,
-                        initialValue: options.dltype,
-                        decoration: InputDecoration(
-                          labelText: '归档画质',
-                          helperText: source == 'aah'
-                              ? '重采样需节点返回对应画质地址，否则会失败'
-                              : null,
-                          helperMaxLines: 2,
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'org', child: Text('原图归档')),
-                          DropdownMenuItem(value: 'res', child: Text('重采样归档')),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) {
-                            update(options.copyWith(dltype: v));
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 14),
-                      _buildArchiveConcurrencySection(context),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilterChip(
-                    label: const Text('下载前确认'),
-                    tooltip: '下载前预览画廊信息与归档消耗',
-                    selected: options.confirm,
-                    onSelected: (v) => update(options.copyWith(confirm: v)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _urlController,
-                builder: (_, value, _) => FilledButton.icon(
-                  key: const ValueKey('submitDownloadButton'),
-                  onPressed: value.text.trim().isEmpty ? null : _submitEh,
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: const Text('开始转换'),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildArchiveConcurrencySection(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final animationDuration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 200);
-    const animationCurve = Curves.easeOutCubic;
-    final current = _clampConcurrency(
-      _archiveConcurrencyDraft ?? _archiveConcurrency,
-    );
-    return Material(
-      color: colors.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: colors.outlineVariant),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            key: const ValueKey('archiveConcurrencyToggle'),
-            onTap: () => setState(
-              () => _archiveAdvancedExpanded = !_archiveAdvancedExpanded,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.tune_rounded,
-                    size: 16,
-                    color: colors.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '归档下载线程',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelLarge?.copyWith(height: 1.3),
-                    ),
-                  ),
-                  if (_savingArchiveConcurrency) ...[
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  Text(
-                    '$current 线程',
-                    key: const ValueKey('archiveConcurrencyValue'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.primary,
-                      fontWeight: FontWeight.w600,
-                      height: 1.3,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  AnimatedRotation(
-                    turns: _archiveAdvancedExpanded ? 0.5 : 0.0,
-                    duration: animationDuration,
-                    curve: animationCurve,
-                    child: Icon(
-                      Icons.expand_more_rounded,
-                      size: 18,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          ChoiceSectionTransition(
-            duration: animationDuration,
-            alignment: Alignment.topCenter,
-            child: _archiveAdvancedExpanded
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Divider(height: 1, color: colors.outlineVariant),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            IconButton(
-                              key: const ValueKey(
-                                'archiveConcurrencyDecrement',
-                              ),
-                              tooltip: '减少线程',
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.remove_rounded, size: 18),
-                              onPressed:
-                                  _savingArchiveConcurrency || current <= 1
-                                  ? null
-                                  : () =>
-                                        _updateArchiveConcurrency(current - 1),
-                            ),
-                            Expanded(
-                              child: Slider(
-                                key: const ValueKey('archiveConcurrencySlider'),
-                                value: current.toDouble(),
-                                min: 1,
-                                max: 16,
-                                divisions: 15,
-                                label: '$current',
-                                onChanged: _savingArchiveConcurrency
-                                    ? null
-                                    : (v) => setState(
-                                        () => _archiveConcurrencyDraft =
-                                            _clampConcurrency(v.round()),
-                                      ),
-                                onChangeEnd: _savingArchiveConcurrency
-                                    ? null
-                                    : (v) =>
-                                          _updateArchiveConcurrency(v.round()),
-                              ),
-                            ),
-                            IconButton(
-                              key: const ValueKey(
-                                'archiveConcurrencyIncrement',
-                              ),
-                              tooltip: '增加线程',
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.add_rounded, size: 18),
-                              onPressed:
-                                  _savingArchiveConcurrency || current >= 16
-                                  ? null
-                                  : () =>
-                                        _updateArchiveConcurrency(current + 1),
-                            ),
-                          ],
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: Text(
-                            '仅用于归档下载（1–16），过高易触发限速',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: colors.onSurfaceVariant,
-                              height: 1.4,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildChoiceSection(
-    BuildContext context, {
-    required String title,
-    required Map<String, String> labels,
-    required String value,
-    required ValueChanged<String> onChanged,
-    String? trailingText,
-  }) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Text(
-              title,
-              style: theme.textTheme.labelLarge?.copyWith(height: 1.35),
-            ),
-            if (trailingText != null) ...[
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  trailingText,
-                  textAlign: TextAlign.end,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                    height: 1.4,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 8),
-        SegmentedButton<String>(
-          segments: [
-            for (final entry in labels.entries)
-              ButtonSegment(
-                value: entry.key,
-                label: Text(
-                  entry.value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                ),
-              ),
-          ],
-          selected: {value},
-          showSelectedIcon: false,
-          onSelectionChanged: (values) => onChanged(values.first),
-        ),
-      ],
     );
   }
 }

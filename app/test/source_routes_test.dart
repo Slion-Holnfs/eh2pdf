@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  final suiteDirectory = Config.dirOverride;
   testWidgets(
     'browser login tries the embedded window first and exposes an explicit external route',
     (tester) async {
@@ -25,9 +26,16 @@ void main() {
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       await tester.pumpWidget(const MaterialApp(home: LoginSheet()));
+      final fallback = find.text('应用内浏览器不可用');
+      for (var i = 0; i < 100 && fallback.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(fallback, findsOneWidget);
       await tester.pumpAndSettle();
       expect(resets, greaterThan(0));
-      expect(find.text('应用内浏览器不可用'), findsOneWidget);
       expect(find.text('打开外部浏览器登录'), findsNothing);
       await tester.tap(find.text('改用外部浏览器').first);
       await tester.pumpAndSettle();
@@ -45,7 +53,7 @@ void main() {
     final temp = Directory.systemTemp.createTempSync('source-routes-');
     Config.dirOverride = temp.path;
     addTearDown(() {
-      Config.dirOverride = null;
+      Config.dirOverride = suiteDirectory;
       temp.deleteSync(recursive: true);
     });
     final cache = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))

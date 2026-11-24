@@ -9,6 +9,7 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  final suiteDirectory = Config.dirOverride;
   test('保存全部下载配置，重建配置后仍与上次选择一致', () {
     const selected = HomeSettings(
       mode: 'archive',
@@ -33,7 +34,7 @@ void main() {
   });
 
   tearDownAll(() {
-    Config.dirOverride = null;
+    Config.dirOverride = suiteDirectory;
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 

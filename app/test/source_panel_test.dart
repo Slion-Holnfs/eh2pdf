@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  final suiteDirectory = Config.dirOverride;
   final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK'];
   testWidgets('only providers that declare image quality show its choices', (
     tester,
@@ -20,7 +21,7 @@ void main() {
     final temp = Directory.systemTemp.createTempSync('source-panel-');
     Config.dirOverride = temp.path;
     addTearDown(() {
-      Config.dirOverride = null;
+      Config.dirOverride = suiteDirectory;
       temp.deleteSync(recursive: true);
     });
     final cache = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))

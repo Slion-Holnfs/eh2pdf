@@ -224,20 +224,51 @@ class AppState extends ChangeNotifier {
     String title,
     ConvertOptions options, {
     VeneraQuality? quality,
-  }) => CoordinatorHost.instance.submitSource(
-    SourceRequest(
-      scriptUrl: source.scriptUrl,
-      profileId: source.profileId,
-      qualityKey: quality?.key,
-      qualityValue: quality?.value,
-      key: source.key,
-      version: source.version,
-      comicId: comicId,
-      chapterId: chapterId,
-      title: title,
-    ),
-    options,
-  );
+    String? archiveId,
+  }) async {
+    if (source.isEhGallery && archiveId == null && chapterId == null) {
+      final inputs = VeneraLibrary.instance.parseGalleryInputs(source, comicId);
+      if (inputs.urls.isEmpty || inputs.errors.isNotEmpty) {
+        throw const FormatException('无效的画廊标识');
+      }
+      return submitGalleryBatch(source, inputs.urls, options);
+    }
+    await CoordinatorHost.instance.submitSource(
+      SourceRequest(
+        archiveId: archiveId,
+        sourceName: source.name,
+        scriptUrl: source.scriptUrl,
+        profileId: source.profileId,
+        qualityKey: quality?.key,
+        qualityValue: quality?.value,
+        key: source.key,
+        version: source.version,
+        comicId: comicId,
+        chapterId: chapterId,
+        title: title,
+      ),
+      options,
+    );
+  }
+
+  Future<void> submitGalleryBatch(
+    VeneraSource source,
+    List<String> urls,
+    ConvertOptions options,
+  ) async {
+    if (!source.isEhGallery) throw UnsupportedError('该图源不支持画廊任务');
+    if (urls.isEmpty) return;
+    final parsed = parseEhGalleryInputs(urls.join('\n'));
+    if (parsed.errors.isNotEmpty) {
+      throw FormatException(parsed.errors.first.reason);
+    }
+    await CoordinatorHost.instance.ready;
+    CoordinatorHost.instance.submitBatch(
+      parsed.urls,
+      options.forGalleryProfile(source.profileId),
+    );
+  }
+
   Future<void> confirmPageOrder(String id, List<int> indices) =>
       CoordinatorHost.instance.confirmPageOrder(id, indices);
 

@@ -1,13 +1,23 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/venera_library.dart';
 import '../state.dart';
 import 'choice_field.dart';
+import 'gallery_download_controls.dart';
+import 'source_archive_choices.dart';
 import 'workspace_page.dart';
 
 import 'login_sheet.dart';
 import 'source_tag_search.dart';
+import 'source_book_label.dart';
+import 'browser_import_sheet.dart';
 part 'source_accounts_page.dart';
+part 'source_panel_batch.dart';
 
 enum _EntryTab { id, link }
 
@@ -235,6 +245,15 @@ class _SourcePanelState extends State<SourcePanel> {
   bool _searchLoading = false;
   String? _searchError;
 
+  int _searchHistoryGen = 0;
+  List<String> _searchHistory = const [];
+  bool _searchHistoryLoading = false;
+  bool _searchHistoryClearing = false;
+
+  int _batchGen = 0;
+  _BatchRun? _batchRun;
+  final Map<String, VeneraBook> _selectedBooks = {};
+
   List<VeneraBook> _folders = const [];
   String? _selectedFolderId;
   bool _foldersLoaded = false;
@@ -335,11 +354,15 @@ class _SourcePanelState extends State<SourcePanel> {
 
   @override
   void dispose() {
+    _batchGen++;
+    _searchHistoryGen++;
     _idCtrl.dispose();
     _linkCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
+
+  void _mutate(VoidCallback fn) => setState(fn);
 
   List<_EntryTab> _availableDirectTabs(VeneraCapabilities c) => [
     if (c.id) _EntryTab.id,
@@ -371,6 +394,7 @@ class _SourcePanelState extends State<SourcePanel> {
     _favHasMore = false;
     _favLoading = false;
     _favError = null;
+    _selectedBooks.clear();
   }
 
   void _clearSearchState() {
@@ -381,6 +405,7 @@ class _SourcePanelState extends State<SourcePanel> {
     _searchHasMore = false;
     _searchLoading = false;
     _searchError = null;
+    _selectedBooks.clear();
   }
 
   void _resetSessionState({bool clearInputs = false, bool resetTab = false}) {
@@ -398,7 +423,9 @@ class _SourcePanelState extends State<SourcePanel> {
       _searchCtrl.clear();
     }
     _clearSearchState();
+    _clearSearchHistoryState();
     _clearFavoritesState();
+    _clearBatchState();
     _clearDetailsState();
   }
 
@@ -440,18 +467,30 @@ class _SourcePanelState extends State<SourcePanel> {
               !_favLoading &&
               (!_foldersLoaded || (_favBooks.isEmpty && _favError != null)));
       setState(() {
+        if (_isHome && _tab != nextTab) {
+          _clearBatchState();
+        }
         _caps = caps;
         _knownHasLogin = _hasLoginCapability(caps);
         _capsLoading = false;
         _capsError = null;
         _tab = nextTab;
+        if (_isSearch && !caps.search) {
+          _clearSearchState();
+          _clearSearchHistoryState();
+          _clearBatchState();
+        }
         if (_isFavorites && !canFav) {
           _clearFavoritesState();
+          _clearBatchState();
           _clearDetailsState();
         }
       });
       if (_isFavorites && canFav && needFavLoad) {
         _loadFavoritesRoot();
+      }
+      if (_isSearch && caps.search && !_searchHistoryLoading) {
+        _loadSearchHistory();
       }
     } catch (e) {
       if (!mounted || sGen != _sessionGen || gen != _capGen) return;
@@ -573,6 +612,7 @@ class _SourcePanelState extends State<SourcePanel> {
     if (_tab == tab) return;
     setState(() {
       _clearDetailsState();
+      _clearBatchState();
       _tab = tab;
     });
   }
@@ -585,6 +625,7 @@ class _SourcePanelState extends State<SourcePanel> {
     final source = _activeSource;
     setState(() {
       _clearDetailsState();
+      _selectedBooks.clear();
       _folders = const [];
       _selectedFolderId = null;
       _foldersLoaded = false;
@@ -633,6 +674,7 @@ class _SourcePanelState extends State<SourcePanel> {
     if (folderId == _selectedFolderId && _favError == null) return;
     setState(() {
       _selectedFolderId = folderId;
+      _selectedBooks.clear();
       _clearDetailsState();
     });
     _loadFavoritesPage(1);
@@ -702,8 +744,10 @@ class _SourcePanelState extends State<SourcePanel> {
     final sGen = _sessionGen;
     final gen = ++_searchGen;
     final source = _activeSource;
+    final isNewQuery = term != _activeQuery;
     setState(() {
       _clearDetailsState();
+      if (isNewQuery) _selectedBooks.clear();
       _activeQuery = term;
       _searchBooks = const [];
       _searchPage = page;
@@ -711,6 +755,9 @@ class _SourcePanelState extends State<SourcePanel> {
       _searchError = null;
       _searchLoading = true;
     });
+    if (page == 1 && _caps?.search == true) {
+      _recordSearchHistory(source, term, sGen);
+    }
     try {
       final res = await VeneraLibrary.instance.searchPage(source, term, page);
       if (!mounted || sGen != _sessionGen || gen != _searchGen) return;
@@ -1341,6 +1388,9 @@ class _SourcePanelState extends State<SourcePanel> {
   );
 
   Widget _buildHomeBody(ThemeData theme, VeneraCapabilities caps) {
+    if (_activeSource.isEhGallery) {
+      return GalleryDownloadControls(source: _activeSource);
+    }
     final cs = theme.colorScheme;
     final directTabs = _availableDirectTabs(caps);
     if (directTabs.isEmpty) {
@@ -1411,33 +1461,16 @@ class _SourcePanelState extends State<SourcePanel> {
   };
 
   Widget _buildDirectInput(ThemeData theme, {required bool isLink}) {
-    final ctrl = isLink ? _linkCtrl : _idCtrl;
-    return Row(
-      children: [
-        Expanded(
-          child: TextField(
-            controller: ctrl,
-            textInputAction: TextInputAction.go,
-            onSubmitted: (v) => _openDetails(v, byLink: isLink),
-            decoration: InputDecoration(
-              isDense: true,
-              border: const OutlineInputBorder(),
-              hintText: isLink ? '粘贴作品链接' : '输入作品 ID',
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        FilledButton(
-          onPressed: _detailsLoading
-              ? null
-              : () => _openDetails(ctrl.text, byLink: isLink),
-          child: const Text('解析'),
-        ),
-      ],
-    );
+    return _buildDirectInputSection(theme, isLink: isLink);
   }
 
   Widget _buildSearchView(ThemeData theme) {
+    final batch = _batchRun?.origin == _BatchOrigin.search ? _batchRun : null;
+    final errorMessage = _searchError == null
+        ? null
+        : (_searchPage > 1 && _activeQuery.isNotEmpty
+              ? '第 $_searchPage 页搜索失败：$_searchError'
+              : _searchError!);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1460,16 +1493,24 @@ class _SourcePanelState extends State<SourcePanel> {
             ),
           ],
         ),
+        if (_searchHistory.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _buildSearchHistorySection(theme),
+        ],
+        if (batch != null) ...[
+          const SizedBox(height: 10),
+          _buildBatchPanel(theme, batch),
+        ],
         const SizedBox(height: 10),
         if (_searchLoading)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
             child: Center(child: CircularProgressIndicator(strokeWidth: 2.5)),
           )
-        else if (_searchError != null)
+        else if (errorMessage != null)
           _buildErrorBox(
             theme,
-            _searchError!,
+            errorMessage,
             onRetry: _activeQuery.isEmpty
                 ? null
                 : () => _runSearch(page: _searchPage, query: _activeQuery),
@@ -1481,14 +1522,37 @@ class _SourcePanelState extends State<SourcePanel> {
               color: theme.colorScheme.onSurfaceVariant,
             ),
           )
-        else if (_searchBooks.isEmpty)
+        else if (_searchBooks.isEmpty) ...[
+          if (_selectedBooks.isNotEmpty) ...[
+            _buildSelectionToolbar(
+              theme,
+              const [],
+              origin: _BatchOrigin.search,
+            ),
+            const SizedBox(height: 8),
+          ],
           Text(
             '未找到相关作品。',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
-          )
-        else ...[
+          ),
+          if (_searchPage > 1) ...[
+            const SizedBox(height: 8),
+            _buildPager(
+              page: _searchPage,
+              hasMore: false,
+              loading: _searchLoading,
+              onPage: (p) => _runSearch(page: p, query: _activeQuery),
+            ),
+          ],
+        ] else ...[
+          _buildSelectionToolbar(
+            theme,
+            _searchBooks,
+            origin: _BatchOrigin.search,
+          ),
+          const SizedBox(height: 8),
           _buildBookList(theme, _searchBooks),
           if (_searchPage > 1 || _searchHasMore) ...[
             const SizedBox(height: 8),
@@ -1538,6 +1602,9 @@ class _SourcePanelState extends State<SourcePanel> {
       );
     }
 
+    final batch = _batchRun?.origin == _BatchOrigin.favorites
+        ? _batchRun
+        : null;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1574,6 +1641,10 @@ class _SourcePanelState extends State<SourcePanel> {
           ),
           const SizedBox(height: 8),
         ],
+        if (batch != null) ...[
+          _buildBatchPanel(theme, batch),
+          const SizedBox(height: 10),
+        ],
         if (_favLoading)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
@@ -1587,7 +1658,15 @@ class _SourcePanelState extends State<SourcePanel> {
                 ? () => _loadFavoritesPage(_favPage)
                 : _loadFavoritesRoot,
           )
-        else if (_favBooks.isEmpty)
+        else if (_favBooks.isEmpty) ...[
+          if (_selectedBooks.isNotEmpty) ...[
+            _buildSelectionToolbar(
+              theme,
+              const [],
+              origin: _BatchOrigin.favorites,
+            ),
+            const SizedBox(height: 8),
+          ],
           Row(
             children: [
               Expanded(
@@ -1606,8 +1685,23 @@ class _SourcePanelState extends State<SourcePanel> {
                   child: const Text('刷新'),
                 ),
             ],
-          )
-        else ...[
+          ),
+          if (_favPage > 1) ...[
+            const SizedBox(height: 8),
+            _buildPager(
+              page: _favPage,
+              hasMore: false,
+              loading: _favLoading,
+              onPage: _loadFavoritesPage,
+            ),
+          ],
+        ] else ...[
+          _buildSelectionToolbar(
+            theme,
+            _favBooks,
+            origin: _BatchOrigin.favorites,
+          ),
+          const SizedBox(height: 8),
           _buildBookList(theme, _favBooks),
           if (_favPage > 1 || _favHasMore) ...[
             const SizedBox(height: 8),
@@ -1625,56 +1719,35 @@ class _SourcePanelState extends State<SourcePanel> {
 
   Widget _buildBookList(ThemeData theme, List<VeneraBook> books) {
     final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: cs.outlineVariant),
+        color: cs.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: cs.outlineVariant.withAlpha(isDark ? 72 : 110),
+        ),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < books.length; i++) ...[
-              if (i > 0) const Divider(height: 1),
-              _buildBookTile(theme, books[i]),
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < books.length; i++) ...[
+                if (i > 0) const SizedBox(height: 4),
+                _buildBookTile(theme, books[i]),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildBookTile(ThemeData theme, VeneraBook book) {
-    final cs = theme.colorScheme;
-    final selected = _detailsInput == book.id;
-    final label = book.title.trim().isEmpty ? book.id : book.title.trim();
-    return Material(
-      color: selected ? cs.primaryContainer.withAlpha(90) : Colors.transparent,
-      child: InkWell(
-        onTap: () {
-          _openDetails(book.id, byLink: false, titleHint: book.title);
-          _scrollToDetails();
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.35),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Icon(Icons.chevron_right, size: 18, color: cs.onSurfaceVariant),
-            ],
-          ),
-        ),
-      ),
-    );
+    return _buildSelectableBookTile(theme, book);
   }
 
   Widget _buildPager({
@@ -1817,19 +1890,25 @@ class _SourcePanelState extends State<SourcePanel> {
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 260),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: cs.surface,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: cs.outlineVariant),
+                child: Material(
+                  color: cs.surfaceContainerLowest,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide(
+                      color: cs.outlineVariant.withAlpha(
+                        theme.brightness == Brightness.dark ? 72 : 110,
+                      ),
+                    ),
                   ),
+                  clipBehavior: Clip.antiAlias,
                   child: ListView.separated(
                     shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(vertical: 4),
                     itemCount: d.chapters.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    separatorBuilder: (_, _) => const SizedBox(height: 2),
                     itemBuilder: (_, idx) {
                       final ch = d.chapters[idx];
                       final checked = _selectedChapters.contains(idx);
@@ -1923,6 +2002,46 @@ class _SourcePanelState extends State<SourcePanel> {
                 ],
               ),
             ),
+            if (_caps?.archives == true) ...[
+              const SizedBox(height: 10),
+              const Divider(height: 1),
+              const SizedBox(height: 10),
+              SourceArchiveChoices(
+                key: ValueKey(
+                  SourceArchiveChoices.buildScopeKey(
+                    source: _activeSource,
+                    comicId: d.id,
+                    scopeToken: (
+                      ArchiveIdentityToken(_caps),
+                      _caps,
+                      _knownHasLogin,
+                      _sessionGen,
+                      _capGen,
+                      _qualityGen,
+                      _profileId,
+                      _currentAccount,
+                      _currentAccountLabel,
+                      widget._initialHasLogin,
+                    ),
+                  ),
+                ),
+                source: _activeSource,
+                comicId: d.id,
+                comicTitle: d.title,
+                scopeToken: (
+                  ArchiveIdentityToken(_caps),
+                  _caps,
+                  _knownHasLogin,
+                  _sessionGen,
+                  _capGen,
+                  _qualityGen,
+                  _profileId,
+                  _currentAccount,
+                  _currentAccountLabel,
+                  widget._initialHasLogin,
+                ),
+              ),
+            ],
           ],
         ],
       ),

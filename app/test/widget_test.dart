@@ -1,66 +1,100 @@
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:eh2pdf_app/main.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
 import 'package:eh2pdf_app/state.dart';
 import 'package:eh2pdf_app/ui/choice_field.dart';
-import 'package:eh2pdf_app/ui/workspace_page.dart';
+import 'package:eh2pdf_app/ui/gallery_download_controls.dart';
+import 'package:eh2pdf_app/ui/source_panel.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  final suiteDirectory = Config.dirOverride;
   late Directory temp;
   setUp(() async {
     temp = Directory.systemTemp.createTempSync('eh2pdf_widget_');
     Config.dirOverride = temp.path;
     AppState.instance.homeSettings = const HomeSettings();
     await VeneraLibrary.instance.setRepositories([]);
+    final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK'];
+    if (sdk != null) {
+      final scripts = Directory('${Config.dataDirPath}/venera/scripts')
+        ..createSync(recursive: true);
+      File cached(String url, String version) => File(
+        '${scripts.path}/${sha256.convert(utf8.encode(jsonEncode([url, version])))}',
+      );
+      const sdkUrl =
+          'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
+      File(sdk).copySync(cached(sdkUrl, '2.8.1').path);
+      cached(veneraStorageUrl(officialGalleryScript), '1').writeAsStringSync(
+        "class Source extends ComicSource { key='ehentai'; }",
+      );
+    }
   });
   tearDown(() {
-    Config.dirOverride = null;
+    Config.dirOverride = suiteDirectory;
     temp.deleteSync(recursive: true);
   });
 
   Future<void> tapVisible(WidgetTester tester, Finder finder) async {
     await tester.ensureVisible(finder);
-    await tester.pumpAndSettle();
+    await tester.pump();
     await tester.tap(finder);
-    await tester.pumpAndSettle();
+    // The destination may keep animating while a native worker loads a source.
+    for (var frame = 0; frame < 6; frame++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
   }
 
-  Future<void> chooseNative(WidgetTester tester) async {
-    await tapVisible(
-      tester,
-      find.byKey(const ValueKey('pickWorkspaceSourceButton')),
-    );
-    await tapVisible(tester, find.byKey(const ValueKey('native')));
-    await tapVisible(tester, find.text('确定'));
-  }
+  const official = VeneraSource(
+    'ehentai',
+    'ehentai',
+    '1',
+    officialGalleryScript,
+  );
+  final recentEh = ValueKey('recentSource:ehentai:${official.identityUrl}');
 
-  testWidgets('home opens native search as a full workspace page', (
-    tester,
-  ) async {
-    File('${Config.dataDirPath}/tagdb.json')
-      ..createSync(recursive: true)
-      ..writeAsStringSync('{"version":"local","data":[]}');
-    await tester.pumpWidget(const Eh2pdfApp());
-    await tester.pumpAndSettle();
-    await chooseNative(tester);
-    final button = find.byKey(const ValueKey('ehBrowseSearchButton'));
-    await tapVisible(tester, button);
-    final route = find.byType(WorkspacePage);
-    expect(route, findsOneWidget);
-    expect(ModalRoute.of(tester.element(route)), isA<PageRoute>());
-    expect(
-      find.descendant(of: route, matching: find.text('搜索 · E-Hentai')),
-      findsOneWidget,
-    );
-    expect(find.byType(BottomSheet), findsNothing);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    expect(button, findsOneWidget);
-  });
+  testWidgets(
+    'the picker lists only enabled catalog entries, including one official gallery source',
+    (tester) async {
+      await VeneraLibrary.instance.setRepositories([defaultVeneraIndex]);
+      final dir = Directory('${Config.dataDirPath}/venera/indexes')
+        ..createSync(recursive: true);
+      File(
+        '${dir.path}/${sha256.convert(utf8.encode(veneraStorageUrl(defaultVeneraIndex)))}',
+      ).writeAsStringSync(
+        jsonEncode([
+          {
+            'key': 'ehentai',
+            'name': 'ehentai',
+            'version': '1',
+            'fileName': 'ehentai.js',
+          },
+        ]),
+      );
+      await tester.pumpWidget(const Eh2pdfApp());
+      await tester.pumpAndSettle();
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('pickWorkspaceSourceButton')),
+      );
+      expect(find.text('ehentai'), findsOneWidget);
+      expect(find.byKey(const ValueKey('native')), findsNothing);
+      await tapVisible(tester, find.text('ehentai'));
+      final done = find.text('确定');
+      if (done.evaluate().isNotEmpty) await tapVisible(tester, done);
+      expect(find.byType(SourcePanel), findsOneWidget);
+      expect(VeneraLibrary.instance.recentSources().single.isEhGallery, isTrue);
+    },
+  );
 
   for (final size in [
     const Size(360, 800),
@@ -108,14 +142,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('recentSourcesRow')), findsNothing);
-      expect(find.byKey(const ValueKey('recentSource:native')), findsNothing);
+      expect(find.byKey(recentEh), findsNothing);
 
       await tapVisible(
         tester,
         find.byKey(const ValueKey('pickWorkspaceSourceButton')),
       );
-      await VeneraLibrary.instance.rememberSource(null);
-      Navigator.of(tester.element(find.byKey(const ValueKey('native')))).pop();
+      await VeneraLibrary.instance.rememberSource(official);
+      Navigator.of(tester.element(find.text('取消').last)).pop();
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('recentSourcesRow')), findsOneWidget);
@@ -127,13 +161,10 @@ void main() {
             .scrollDirection,
         Axis.horizontal,
       );
-      expect(find.byKey(const ValueKey('recentSource:native')), findsOneWidget);
+      expect(find.byKey(recentEh), findsOneWidget);
 
-      await tapVisible(
-        tester,
-        find.byKey(const ValueKey('recentSource:native')),
-      );
-      expect(find.byKey(const ValueKey('galleryUrlInput')), findsOneWidget);
+      await tapVisible(tester, find.byKey(recentEh));
+      expect(find.byType(SourcePanel), findsOneWidget);
 
       await tapVisible(
         tester,
@@ -141,7 +172,7 @@ void main() {
       );
       expect(find.byKey(const ValueKey('galleryUrlInput')), findsNothing);
       expect(find.byKey(const ValueKey('recentSourcesRow')), findsOneWidget);
-      expect(find.byKey(const ValueKey('recentSource:native')), findsOneWidget);
+      expect(find.byKey(recentEh), findsOneWidget);
       expect(
         find.byKey(const ValueKey('restoreLastSourceButton')),
         findsNothing,
@@ -156,11 +187,11 @@ void main() {
       final recentRow = tester.widget<Row>(
         find.byKey(const ValueKey('recentSourcesList')),
       );
+      expect(recentRow.children.first.key, recentEh);
       expect(
-        recentRow.children.first.key,
-        const ValueKey('recentSource:native'),
+        VeneraLibrary.instance.recentSources().first.scriptUrl,
+        officialGalleryScript,
       );
-      expect(VeneraLibrary.instance.recentSources().first, isNull);
       expect(tester.takeException(), isNull);
     },
   );
@@ -181,7 +212,7 @@ void main() {
       'https://b.test/reader.js',
     );
     await VeneraLibrary.instance.rememberSource(first);
-    await VeneraLibrary.instance.rememberSource(null);
+    await VeneraLibrary.instance.rememberSource(official);
     await VeneraLibrary.instance.rememberSource(second);
     await tester.pumpWidget(const Eh2pdfApp());
     await tester.pumpAndSettle();
@@ -191,18 +222,25 @@ void main() {
           find.descendant(of: recent, matching: find.byType(Text)),
         )
         .map((item) => item.data);
-    expect(names, ['Reader B', 'E-Hentai / ExHentai', 'Reader A']);
+    expect(names, ['Reader B', 'ehentai', 'Reader A']);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets(
-    'native source scopes account controls and preserves direct, archive, concurrency, and output options',
+    'official provider retains direct and archive sizes, key pool and thread controls',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(360, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(const Eh2pdfApp());
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: GalleryDownloadControls(source: official),
+            ),
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
-      await chooseNative(tester);
       final input = find.byKey(const ValueKey('galleryUrlInput'));
       final submit = find.byKey(const ValueKey('submitDownloadButton'));
       await tester.ensureVisible(input);
@@ -274,7 +312,7 @@ void main() {
         findsNothing,
       );
 
-      await tapVisible(tester, find.text('AAH'));
+      await tapVisible(tester, find.text('AAH 节点'));
       final sizeMenu = find.byWidgetPredicate(
         (w) =>
             w is ChoiceField<String> &&
@@ -288,19 +326,8 @@ void main() {
       expect(AppState.instance.homeSettings.toOptions().dltype, 'res');
       await tapVisible(tester, find.text('官方'));
       expect(AppState.instance.homeSettings.toOptions().source, 'official');
-      await tapVisible(tester, find.text('导出 CBZ'));
-      await tapVisible(tester, find.text('保留封面'));
       await tapVisible(tester, find.text('下载前确认'));
-      expect(AppState.instance.homeSettings.cbz, isTrue);
-      expect(AppState.instance.homeSettings.cover, isFalse);
       expect(AppState.instance.homeSettings.confirm, isFalse);
-      await tapVisible(
-        tester,
-        find.byKey(const ValueKey('clearWorkspaceSourceButton')),
-      );
-      expect(input, findsNothing);
-      expect(find.byKey(const ValueKey('ehKeysButton')), findsNothing);
-      expect(find.byKey(const ValueKey('recentSource:native')), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

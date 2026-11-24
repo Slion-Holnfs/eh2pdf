@@ -7,13 +7,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  final suiteDirectory = Config.dirOverride;
   test(
     'source searches share a pending read and see subsequent database updates',
     () async {
       final temp = Directory.systemTemp.createTempSync('search-tags-');
       Config.dirOverride = temp.path;
       addTearDown(() {
-        Config.dirOverride = null;
+        Config.dirOverride = suiteDirectory;
         temp.deleteSync(recursive: true);
       });
       final file = File(p.join(Config.dataDirPath, 'tagdb.json'))

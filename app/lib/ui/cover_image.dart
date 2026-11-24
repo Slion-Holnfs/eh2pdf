@@ -9,10 +9,39 @@ import 'dart:typed_data';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
+import '../services/venera_library.dart';
+
 /// 根据账号名/全局设置组装封面抓取参数(Cookie/代理/UA/前置)。
 ({String? cookie, String? proxy, String? userAgent, bool fronting})
-ehCoverParams(String? accountName) {
+ehCoverParams(
+  String? accountName, {
+  String? galleryProfileId,
+  EhSite site = EhSite.ehentai,
+}) {
   final cfg = Config.load();
+  final profileId = galleryProfileId?.trim();
+  if (profileId != null && profileId.isNotEmpty) {
+    final resolved = () {
+      try {
+        return VeneraLibrary.instance.resolveGalleryProfile(profileId, site);
+      } catch (_) {
+        return null;
+      }
+    }();
+    final active = (resolved != null && resolved.enabled) ? resolved : null;
+    final rawCookie = (active?.cookieHeader)?.trim();
+    final cookie = (rawCookie == null || rawCookie.isEmpty) ? null : rawCookie;
+    final rawProxy = (active?.proxy)?.trim();
+    final proxy = (rawProxy == null || rawProxy.isEmpty)
+        ? cfg.settings.globalProxy
+        : rawProxy;
+    return (
+      cookie: cookie,
+      proxy: proxy,
+      userAgent: cfg.settings.userAgent ?? EhSession.defaultUserAgent,
+      fronting: cfg.settings.domainFronting,
+    );
+  }
   Account? acc;
   if (accountName != null) acc = cfg.findAccount(accountName);
   if (acc == null) {

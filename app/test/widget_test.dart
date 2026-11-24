@@ -1,8 +1,8 @@
 import 'dart:io';
 
 import 'package:eh2pdf_app/main.dart';
-import 'package:eh2pdf_app/state.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
+import 'package:eh2pdf_app/state.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,6 +55,13 @@ void main() {
         find.byKey(const ValueKey('pickLocalFolderButton')),
         findsOneWidget,
       );
+      expect(find.byKey(const ValueKey('recentSourcesRow')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('restoreLastSourceButton')),
+        findsNothing,
+      );
+      expect(find.text('最近使用'), findsNothing);
+      expect(find.text('E-Hentai / ExHentai'), findsNothing);
       expect(find.byKey(const ValueKey('galleryUrlInput')), findsNothing);
       expect(find.byKey(const ValueKey('ehKeysButton')), findsNothing);
       expect(find.text('导出 CBZ'), findsOneWidget);
@@ -67,7 +74,73 @@ void main() {
   }
 
   testWidgets(
-    'native source scopes account controls and preserves archive and output options',
+    'compact recent sources stay empty initially, persist across return and restart, and refresh on picker cancel',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(const Eh2pdfApp());
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('recentSourcesRow')), findsNothing);
+      expect(find.byKey(const ValueKey('recentSource:native')), findsNothing);
+
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('pickWorkspaceSourceButton')),
+      );
+      await VeneraLibrary.instance.rememberSource(null);
+      Navigator.of(tester.element(find.byKey(const ValueKey('native')))).pop();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('recentSourcesRow')), findsOneWidget);
+      expect(
+        tester
+            .widget<SingleChildScrollView>(
+              find.byKey(const ValueKey('recentSourcesRow')),
+            )
+            .scrollDirection,
+        Axis.horizontal,
+      );
+      expect(find.byKey(const ValueKey('recentSource:native')), findsOneWidget);
+
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('recentSource:native')),
+      );
+      expect(find.byKey(const ValueKey('galleryUrlInput')), findsOneWidget);
+
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('clearWorkspaceSourceButton')),
+      );
+      expect(find.byKey(const ValueKey('galleryUrlInput')), findsNothing);
+      expect(find.byKey(const ValueKey('recentSourcesRow')), findsOneWidget);
+      expect(find.byKey(const ValueKey('recentSource:native')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('restoreLastSourceButton')),
+        findsNothing,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const Eh2pdfApp());
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('recentSourcesRow')), findsOneWidget);
+      final recentRow = tester.widget<Row>(
+        find.byKey(const ValueKey('recentSourcesList')),
+      );
+      expect(
+        recentRow.children.first.key,
+        const ValueKey('recentSource:native'),
+      );
+      expect(VeneraLibrary.instance.recentSources().first, isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'native source scopes account controls and preserves direct, archive, concurrency, and output options',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(360, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -80,9 +153,71 @@ void main() {
       await tester.enterText(input, '21/0123456789');
       await tester.pump();
       expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
-      await tapVisible(tester, find.text('自动'));
-      expect(AppState.instance.homeSettings.toOptions().mode, 'auto');
+
+      expect(find.text('自动'), findsNothing);
+      await tapVisible(tester, find.text('直下'));
+      expect(AppState.instance.homeSettings.toOptions().mode, 'direct');
+      expect(
+        find.byKey(const ValueKey('archiveConcurrencyToggle')),
+        findsNothing,
+      );
+      await tapVisible(tester, find.text('原图'));
+      expect(AppState.instance.homeSettings.imageSize, 'original');
+
       await tapVisible(tester, find.text('归档'));
+      expect(AppState.instance.homeSettings.toOptions().mode, 'archive');
+      expect(find.text('自动'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('archiveConcurrencyToggle')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('archiveConcurrencySlider')),
+        findsNothing,
+      );
+
+      final initialConcurrency = Config.load().settings.archiveConcurrency;
+      expect(find.text('$initialConcurrency 线程'), findsOneWidget);
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('archiveConcurrencyToggle')),
+      );
+      expect(
+        find.byKey(const ValueKey('archiveConcurrencySlider')),
+        findsOneWidget,
+      );
+      final expectedConcurrency = initialConcurrency < 16
+          ? initialConcurrency + 1
+          : initialConcurrency - 1;
+      final adjustConcurrency = find.byKey(
+        ValueKey(
+          initialConcurrency < 16
+              ? 'archiveConcurrencyIncrement'
+              : 'archiveConcurrencyDecrement',
+        ),
+      );
+      await tester.ensureVisible(adjustConcurrency);
+      await tester.runAsync(() async {
+        await tester.tap(adjustConcurrency);
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (Config.load().settings.archiveConcurrency !=
+                expectedConcurrency &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(Config.load().settings.archiveConcurrency, expectedConcurrency);
+      expect(find.text('$expectedConcurrency 线程'), findsOneWidget);
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('archiveConcurrencyToggle')),
+      );
+      expect(
+        find.byKey(const ValueKey('archiveConcurrencySlider')),
+        findsNothing,
+      );
+
       await tapVisible(tester, find.text('AAH'));
       final sizeMenu = find.byWidgetPredicate(
         (w) =>
@@ -107,6 +242,7 @@ void main() {
       );
       expect(input, findsNothing);
       expect(find.byKey(const ValueKey('ehKeysButton')), findsNothing);
+      expect(find.byKey(const ValueKey('recentSource:native')), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

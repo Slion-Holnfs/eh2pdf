@@ -47,7 +47,6 @@ class _HomePageState extends State<HomePage> {
   final _urlFocus = FocusNode();
   final _mobileScrollController = ScrollController();
   final _queueHeaderKey = GlobalKey();
-  String _defaultArchiveSource = Config.load().settings.archiveSource;
   final Set<String> _selected = {};
   _QueueFilter _filter = _QueueFilter.all;
 
@@ -55,13 +54,13 @@ class _HomePageState extends State<HomePage> {
   bool _nativeSelected = false;
   VeneraSource? _selectedSource;
   String? _selectedSourceName;
-  VeneraSource? _lastSource;
+  List<VeneraSource?> _recentSources = const [];
   String? _ehAccount;
   String? _inputError;
-  StreamSubscription<List<VeneraSource>>? _catalogSub;
-  List<VeneraSource> _catalogSources = const [];
-  int _catalogEpoch = 0;
-  bool _catalogHadError = false;
+  int _archiveConcurrency = 4;
+  int? _archiveConcurrencyDraft;
+  bool _savingArchiveConcurrency = false;
+  bool _archiveAdvancedExpanded = false;
 
   HomeSettings get _home => AppState.instance.homeSettings;
   bool get _hasActiveSource => _nativeSelected || _selectedSource != null;
@@ -96,14 +95,12 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     AppState.instance.addListener(_onState);
     _ehAccount = _resolveEhAccount(_enabledAccounts);
-    _loadLastSource();
-    _watchCatalogPreview();
+    _archiveConcurrency = _readArchiveConcurrency();
+    _refreshRecentSources(notify: false);
   }
 
   @override
   void dispose() {
-    _catalogSub?.cancel();
-    _catalogSub = null;
     AppState.instance.removeListener(_onState);
     _mobileScrollController.dispose();
     _urlFocus.dispose();
@@ -122,84 +119,142 @@ class _HomePageState extends State<HomePage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  Future<void> _loadLastSource() async {
+  int _clampConcurrency(int value) => value < 1 ? 1 : (value > 16 ? 16 : value);
+
+  int _readArchiveConcurrency({int fallback = 4}) {
     try {
-      final source = await Future<VeneraSource?>.sync(
-        () => VeneraLibrary.instance.lastSource(),
-      );
-      if (!mounted || source == null) return;
-      setState(() => _lastSource = source);
+      return _clampConcurrency(Config.load().settings.archiveConcurrency);
     } catch (_) {
-      // 忽略读取失败，保持中性首页可用
+      return fallback;
     }
   }
 
+  Future<void> _updateArchiveConcurrency(int value) async {
+    final target = _clampConcurrency(value);
+    final previous = _archiveConcurrency;
+    if (target == previous) {
+      if (_archiveConcurrencyDraft != null) {
+        setState(() => _archiveConcurrencyDraft = null);
+      }
+      return;
+    }
+    setState(() {
+      _archiveConcurrency = target;
+      _archiveConcurrencyDraft = null;
+      _savingArchiveConcurrency = true;
+    });
+    try {
+      await AppState.instance.setArchiveConcurrency(target);
+      if (!mounted) return;
+      final saved = _readArchiveConcurrency(fallback: target);
+      setState(() {
+        _archiveConcurrency = saved;
+        _savingArchiveConcurrency = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _archiveConcurrency = previous;
+        _archiveConcurrencyDraft = null;
+        _savingArchiveConcurrency = false;
+      });
+      _snack('保存归档下载线程失败：$e');
+    }
+  }
+
+  List<VeneraSource?> _readRecentSources() {
+    try {
+      final raw = VeneraLibrary.instance.recentSources();
+      final out = <VeneraSource?>[];
+      var hasNative = false;
+      final seenKeys = <String>{};
+      for (final item in raw) {
+        if (item == null) {
+          if (hasNative) continue;
+          hasNative = true;
+          out.add(null);
+        } else {
+          if (!seenKeys.add(item.key)) continue;
+          out.add(item);
+        }
+        if (out.length >= 3) break;
+      }
+      return List<VeneraSource?>.unmodifiable(out);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  bool _sameRecentSources(List<VeneraSource?> a, List<VeneraSource?> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x == null || y == null) {
+        if (x != y) return false;
+      } else if (x.key != y.key || x.name != y.name) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _refreshRecentSources({bool notify = true}) {
+    final next = _readRecentSources();
+    if (!notify) {
+      _recentSources = next;
+      return;
+    }
+    if (mounted && !_sameRecentSources(_recentSources, next)) {
+      setState(() => _recentSources = next);
+    }
+  }
+
+  void _rememberSource(VeneraSource? source) {
+    try {
+      unawaited(
+        VeneraLibrary.instance
+            .rememberSource(source)
+            .then((_) => _refreshRecentSources())
+            .catchError((_) {}),
+      );
+    } catch (_) {
+      // 忽略落盘失败，不阻塞切换
+    }
+  }
+
+  void _activateNativeSource({String? displayName}) {
+    _rememberSource(null);
+    final recent = _readRecentSources();
+    setState(() {
+      _nativeSelected = true;
+      _selectedSource = null;
+      _selectedSourceName = _nonEmptyOr(displayName, 'E-Hentai / ExHentai');
+      _ehAccount = _resolveEhAccount(_enabledAccounts);
+      _recentSources = recent;
+    });
+  }
+
   void _activateVeneraSource(VeneraSource source, {String? displayName}) {
-    final name = (displayName != null && displayName.trim().isNotEmpty)
-        ? displayName.trim()
-        : (source.name.isNotEmpty ? source.name : source.key);
-    Future<void>.sync(() => VeneraLibrary.instance.rememberSource(source))
-        .catchError((_) {});
+    final name = _nonEmptyOr(displayName, _sourceLabel(source));
+    _rememberSource(source);
+    final recent = _readRecentSources();
     setState(() {
       _nativeSelected = false;
       _selectedSource = source;
       _selectedSourceName = name;
-      _lastSource = source;
+      _recentSources = recent;
     });
   }
 
   void _clearActiveSource() {
+    final recent = _readRecentSources();
     setState(() {
       _nativeSelected = false;
       _selectedSource = null;
       _selectedSourceName = null;
+      _recentSources = recent;
     });
-  }
-
-  void _watchCatalogPreview({bool reset = false}) {
-    _catalogSub?.cancel();
-    _catalogSub = null;
-    final epoch = ++_catalogEpoch;
-    if (reset && mounted && (_catalogSources.isNotEmpty || _catalogHadError)) {
-      setState(() {
-        _catalogSources = const [];
-        _catalogHadError = false;
-      });
-    } else {
-      _catalogHadError = false;
-    }
-    var listening = false;
-    try {
-      _catalogSub = VeneraLibrary.instance.watchCatalogPreview().listen(
-        (sources) {
-          if (!mounted || epoch != _catalogEpoch) return;
-          final next = List<VeneraSource>.unmodifiable(sources);
-          if (!listening && !reset) {
-            _catalogSources = next;
-            return;
-          }
-          setState(() => _catalogSources = next);
-        },
-        onError: (Object error, StackTrace stackTrace) {
-          if (!mounted || epoch != _catalogEpoch) return;
-          if (!listening && !reset) {
-            _catalogHadError = true;
-            return;
-          }
-          if (!_catalogHadError) {
-            setState(() => _catalogHadError = true);
-          }
-        },
-        cancelOnError: false,
-      );
-      listening = true;
-    } catch (_) {
-      if (reset && mounted) {
-        setState(() => _catalogHadError = true);
-      } else {
-        _catalogHadError = true;
-      }
-    }
   }
 
   String _nonEmptyOr(String? value, String fallback) {
@@ -210,39 +265,9 @@ class _HomePageState extends State<HomePage> {
   String _sourceLabel(VeneraSource source) =>
       _nonEmptyOr(source.name, source.key);
 
-  String _choiceLabel(WorkspaceChoice choice) {
-    final source = choice.source;
-    final fallback = choice.native
-        ? 'E-Hentai / ExHentai'
-        : (source != null ? _sourceLabel(source) : '');
-    return _nonEmptyOr(choice.name, fallback);
-  }
-
-  int _compareNames(String a, String b) {
-    final lower = a.toLowerCase().compareTo(b.toLowerCase());
-    return lower != 0 ? lower : a.compareTo(b);
-  }
-
-  List<WorkspaceChoice> _buildQuickChoices() {
-    final external =
-        [for (final source in _catalogSources) WorkspaceChoice.source(source)]
-          ..sort((a, b) {
-            final byName = _compareNames(_choiceLabel(a), _choiceLabel(b));
-            if (byName != 0) return byName;
-            return _compareNames(a.source?.key ?? '', b.source?.key ?? '');
-          });
-    return <WorkspaceChoice>[WorkspaceChoice.native(), ...external.take(5)]
-      ..sort((a, b) => _compareNames(_choiceLabel(a), _choiceLabel(b)));
-  }
-
   void _applyWorkspaceChoice(WorkspaceChoice picked) {
     if (picked.native) {
-      setState(() {
-        _nativeSelected = true;
-        _selectedSource = null;
-        _selectedSourceName = picked.name;
-        _ehAccount = _resolveEhAccount(_enabledAccounts);
-      });
+      _activateNativeSource(displayName: picked.name);
       return;
     }
     final source = picked.source;
@@ -257,7 +282,7 @@ class _HomePageState extends State<HomePage> {
     if (picked != null) {
       _applyWorkspaceChoice(picked);
     }
-    _watchCatalogPreview(reset: true);
+    _refreshRecentSources();
   }
 
   void _submitEh() {
@@ -523,9 +548,10 @@ class _HomePageState extends State<HomePage> {
         .push(MaterialPageRoute<void>(builder: (_) => page));
     if (!mounted) return;
     if (page is SettingsPage) {
-      setState(
-        () => _defaultArchiveSource = Config.load().settings.archiveSource,
-      );
+      final next = _readArchiveConcurrency(fallback: _archiveConcurrency);
+      if (next != _archiveConcurrency) {
+        setState(() => _archiveConcurrency = next);
+      }
     } else if (page is AccountsPage) {
       setState(() => _ehAccount = _resolveEhAccount(_enabledAccounts));
     }
@@ -1077,18 +1103,7 @@ class _HomePageState extends State<HomePage> {
     );
 
     if (!_hasActiveSource) {
-      final quickChoices = _buildQuickChoices();
-      final totalSources = 1 + _catalogSources.length;
-      final last = _lastSource;
-      final lastLabel =
-          last != null &&
-              (_catalogHadError ||
-                  _catalogSources.any(
-                    (s) =>
-                        s == last || (s.key == last.key && s.name == last.name),
-                  ))
-          ? _sourceLabel(last)
-          : null;
+      final recent = _recentSources.take(3).toList(growable: false);
       return Card(
         margin: EdgeInsets.zero,
         child: Padding(
@@ -1106,40 +1121,35 @@ class _HomePageState extends State<HomePage> {
                       style: theme.textTheme.titleMedium?.copyWith(height: 1.3),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '共 $totalSources 个可用图源',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
+                  if (recent.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      '最近使用',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        height: 1.35,
+                      ),
                     ),
+                  ],
+                ],
+              ),
+              if (recent.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  key: const ValueKey('recentSourcesRow'),
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    key: const ValueKey('recentSourcesList'),
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < recent.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        _buildRecentSourceButton(recent[i]),
+                      ],
+                    ],
                   ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final choice in quickChoices)
-                    FilledButton.tonalIcon(
-                      onPressed: () => _applyWorkspaceChoice(choice),
-                      icon: Icon(
-                        choice.native
-                            ? Icons.language_rounded
-                            : Icons.auto_stories_rounded,
-                        size: 18,
-                      ),
-                      label: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 180),
-                        child: Text(
-                          _choiceLabel(choice),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+                ),
+              ],
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
@@ -1151,20 +1161,6 @@ class _HomePageState extends State<HomePage> {
                     icon: const Icon(Icons.travel_explore_rounded, size: 18),
                     label: const Text('全部图源'),
                   ),
-                  if (last != null && lastLabel != null)
-                    OutlinedButton.icon(
-                      key: const ValueKey('restoreLastSourceButton'),
-                      onPressed: () => _activateVeneraSource(last),
-                      icon: const Icon(Icons.history_rounded, size: 18),
-                      label: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 180),
-                        child: Text(
-                          '恢复上次：$lastLabel',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
                   localButton,
                 ],
               ),
@@ -1214,7 +1210,7 @@ class _HomePageState extends State<HomePage> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        _nativeSelected ? '原生图源上下文' : '图源工作区',
+                        _nativeSelected ? '内置图源' : '外部图源',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -1227,7 +1223,7 @@ class _HomePageState extends State<HomePage> {
                 ),
                 IconButton(
                   key: const ValueKey('clearWorkspaceSourceButton'),
-                  tooltip: '返回未选图源',
+                  tooltip: '返回图源入口',
                   visualDensity: VisualDensity.compact,
                   icon: const Icon(Icons.close_rounded, size: 20),
                   onPressed: _clearActiveSource,
@@ -1250,6 +1246,31 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildRecentSourceButton(VeneraSource? source) {
+    final isNative = source == null;
+    final label = isNative ? 'E-Hentai / ExHentai' : _sourceLabel(source);
+    return FilledButton.tonalIcon(
+      key: ValueKey(
+        isNative ? 'recentSource:native' : 'recentSource:${source.key}',
+      ),
+      onPressed: () {
+        if (isNative) {
+          _activateNativeSource();
+        } else {
+          _activateVeneraSource(source);
+        }
+      },
+      icon: Icon(
+        isNative ? Icons.language_rounded : Icons.auto_stories_rounded,
+        size: 18,
+      ),
+      label: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 168),
+        child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
     );
   }
@@ -1365,7 +1386,8 @@ class _HomePageState extends State<HomePage> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final options = _home;
-    final source = options.archiveSource ?? _defaultArchiveSource;
+    final mode = options.mode == 'archive' ? 'archive' : 'direct';
+    final source = options.archiveSource == 'official' ? 'official' : 'aah';
     final update = AppState.instance.updateHomeSettings;
     final accounts = _enabledAccounts;
     final activeAccount = _resolveEhAccount(accounts);
@@ -1373,14 +1395,9 @@ class _HomePageState extends State<HomePage> {
       _ehAccount = activeAccount;
     }
 
-    final modeRouteHint = switch (options.mode) {
-      'auto' => '直下重采样 → AAH 原图 → 官方原图',
-      'archive' => switch (source) {
-        'aah' => '仅 AAH 节点，失败不回退',
-        'official' => '仅官方归档（可能消耗 GP）',
-        _ => 'AAH → 官方归档 → 直下',
-      },
-      _ => options.imageSize == 'original' ? '原图优先，受限时降级' : '1280px 重采样直连',
+    final modeRouteHint = switch (mode) {
+      'archive' => source == 'official' ? '官方归档（可能消耗 GP）' : 'AAH 节点归档',
+      _ => options.imageSize == 'original' ? '原图直连' : '1280px 重采样直连',
     };
 
     return CallbackShortcuts(
@@ -1596,12 +1613,12 @@ class _HomePageState extends State<HomePage> {
               _buildChoiceSection(
                 context,
                 title: '下载方式',
-                labels: const {'auto': '自动', 'direct': '直下', 'archive': '归档'},
-                value: options.mode,
+                labels: const {'direct': '直下', 'archive': '归档'},
+                value: mode,
                 onChanged: (v) => update(options.copyWith(mode: v)),
                 trailingText: modeRouteHint,
               ),
-              if (options.mode == 'direct') ...[
+              if (mode == 'direct') ...[
                 const SizedBox(height: 14),
                 _buildChoiceSection(
                   context,
@@ -1611,12 +1628,12 @@ class _HomePageState extends State<HomePage> {
                   onChanged: (v) => update(options.copyWith(imageSize: v)),
                 ),
               ],
-              if (options.mode == 'archive') ...[
+              if (mode == 'archive') ...[
                 const SizedBox(height: 14),
                 _buildChoiceSection(
                   context,
                   title: '归档来源',
-                  labels: const {'auto': '自动', 'aah': 'AAH', 'official': '官方'},
+                  labels: const {'aah': 'AAH', 'official': '官方'},
                   value: source,
                   onChanged: (v) => update(options.copyWith(archiveSource: v)),
                 ),
@@ -1627,11 +1644,7 @@ class _HomePageState extends State<HomePage> {
                   initialValue: options.dltype,
                   decoration: InputDecoration(
                     labelText: '归档画质',
-                    helperText: switch (source) {
-                      'auto' => '同时用于 AAH 与官方归档；AAH 不支持重采样时自动回退',
-                      'aah' => '重采样需服务端返回含尺寸段的归档地址，不支持时报错',
-                      _ => null,
-                    },
+                    helperText: source == 'aah' ? '重采样需节点返回对应画质地址，否则会失败' : null,
                     helperMaxLines: 2,
                   ),
                   items: const [
@@ -1644,6 +1657,8 @@ class _HomePageState extends State<HomePage> {
                     }
                   },
                 ),
+                const SizedBox(height: 14),
+                _buildArchiveConcurrencySection(context),
               ],
               const SizedBox(height: 14),
               Wrap(
@@ -1671,6 +1686,141 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildArchiveConcurrencySection(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final current = _clampConcurrency(
+      _archiveConcurrencyDraft ?? _archiveConcurrency,
+    );
+    return Material(
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const ValueKey('archiveConcurrencyToggle'),
+            onTap: () => setState(
+              () => _archiveAdvancedExpanded = !_archiveAdvancedExpanded,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.tune_rounded,
+                    size: 16,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '归档下载线程',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelLarge?.copyWith(height: 1.3),
+                    ),
+                  ),
+                  if (_savingArchiveConcurrency) ...[
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Text(
+                    '$current 线程',
+                    key: const ValueKey('archiveConcurrencyValue'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.primary,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    _archiveAdvancedExpanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_archiveAdvancedExpanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Divider(height: 1, color: colors.outlineVariant),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      IconButton(
+                        key: const ValueKey('archiveConcurrencyDecrement'),
+                        tooltip: '减少线程',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.remove_rounded, size: 18),
+                        onPressed: _savingArchiveConcurrency || current <= 1
+                            ? null
+                            : () => _updateArchiveConcurrency(current - 1),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          key: const ValueKey('archiveConcurrencySlider'),
+                          value: current.toDouble(),
+                          min: 1,
+                          max: 16,
+                          divisions: 15,
+                          label: '$current',
+                          onChanged: _savingArchiveConcurrency
+                              ? null
+                              : (v) => setState(
+                                  () => _archiveConcurrencyDraft =
+                                      _clampConcurrency(v.round()),
+                                ),
+                          onChangeEnd: _savingArchiveConcurrency
+                              ? null
+                              : (v) => _updateArchiveConcurrency(v.round()),
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('archiveConcurrencyIncrement'),
+                        tooltip: '增加线程',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        onPressed: _savingArchiveConcurrency || current >= 16
+                            ? null
+                            : () => _updateArchiveConcurrency(current + 1),
+                      ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Text(
+                      '仅用于归档下载（1–16），过高易触发限速',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }

@@ -1,4 +1,4 @@
-/// 全局设置:下载/归档/PDF/HTTP。
+/// 全局设置：下载、PDF 与 HTTP。
 library;
 
 import 'dart:convert';
@@ -37,9 +37,6 @@ class _SettingsPageState extends State<SettingsPage> {
   String? _tagDbVersion;
   DateTime? _tagDbUpdatedAt;
   bool _tagDbLoading = false;
-  late String _archiveSource;
-  late String _archiveDltype;
-  late int _archiveConcurrency;
   late int _maxConcurrency;
   late int _directConcurrency;
   late int _packConcurrency;
@@ -67,9 +64,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
     _preferJapaneseTitle = s.preferJapaneseTitle;
     _tagDbAutoHours = s.tagDbAutoUpdateHours;
-    _archiveSource = s.archiveSource;
-    _archiveDltype = s.archiveDltype;
-    _archiveConcurrency = s.archiveConcurrency;
     _maxConcurrency = s.maxConcurrency;
     _directConcurrency = s.directConcurrency;
     _packConcurrency = s.packConcurrency;
@@ -128,9 +122,6 @@ class _SettingsPageState extends State<SettingsPage> {
     'globalProxy': _globalProxy.text,
     'preferJapaneseTitle': _preferJapaneseTitle,
     'tagDbAutoHours': _tagDbAutoHours,
-    'archiveSource': _archiveSource,
-    'archiveDltype': _archiveDltype,
-    'archiveConcurrency': _archiveConcurrency,
     'maxConcurrency': _maxConcurrency,
     'directConcurrency': _directConcurrency,
     'packConcurrency': _packConcurrency,
@@ -159,9 +150,10 @@ class _SettingsPageState extends State<SettingsPage> {
           1,
           600,
         ),
-        archiveSource: _archiveSource,
-        archiveDltype: _archiveDltype,
-        archiveConcurrency: _archiveConcurrency,
+        // 归档来源与并发已移至主页配置，此处透传最新配置以兼容旧数据与 CLI。
+        archiveSource: s.archiveSource,
+        archiveDltype: s.archiveDltype,
+        archiveConcurrency: s.archiveConcurrency,
         directConcurrency: _directConcurrency,
         delayJitter: AppSettings.normalizeDelayJitter(
           _jitter.text
@@ -197,14 +189,6 @@ class _SettingsPageState extends State<SettingsPage> {
         aahKeys: cfg.aahKeys,
         settings: updated,
       ).save();
-      if (_archiveSource != s.archiveSource &&
-          AppState.instance.homeSettings.archiveSource != null) {
-        AppState.instance.updateHomeSettings(
-          AppState.instance.homeSettings.copyWith(
-            archiveSource: _archiveSource,
-          ),
-        );
-      }
       CoordinatorHost.instance.reloadConfig();
       AppLog.instance.setMinimumLevel(_logLevel);
       if (mounted) {
@@ -512,48 +496,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   decoration: const InputDecoration(
                     labelText: '请求间隔范围（秒）',
                     hintText: '1.0, 4.0',
-                  ),
-                ),
-              ]),
-              _section('归档', [
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(value: 'auto', label: Text('自动')),
-                          ButtonSegment(value: 'aah', label: Text('仅 AAH')),
-                          ButtonSegment(value: 'official', label: Text('官方')),
-                        ],
-                        selected: {_archiveSource},
-                        showSelectedIcon: false,
-                        onSelectionChanged: (s) =>
-                            setState(() => _archiveSource = s.first),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '自动：AAH → 官方归档 → 直下。官方归档可能消耗 GP。',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.outline,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text('归档下载线程：$_archiveConcurrency'),
-                  subtitle: Slider(
-                    min: 1,
-                    max: 16,
-                    divisions: 15,
-                    value: _archiveConcurrency.toDouble(),
-                    label: '$_archiveConcurrency',
-                    onChanged: (value) =>
-                        setState(() => _archiveConcurrency = value.round()),
                   ),
                 ),
               ]),

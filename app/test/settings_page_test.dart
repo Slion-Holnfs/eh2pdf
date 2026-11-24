@@ -104,30 +104,32 @@ void main() {
     }
   });
 
-  testWidgets('归档线程与图片尺寸规范化使用安全默认值', (tester) async {
+  testWidgets('设置页已移除归档区并保留图片尺寸规范化默认值', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();
 
+    expect(find.text('归档'), findsNothing);
+    expect(find.text('仅 AAH'), findsNothing);
+    expect(find.textContaining('归档下载线程'), findsNothing);
+
     await tester.scrollUntilVisible(
-      find.text('归档下载线程：4'),
-      300,
+      find.widgetWithText(TextField, '请求间隔范围（秒）'),
+      250,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('归档下载线程：4'), findsOneWidget);
-    expect(
-      tester
-          .widgetList<Slider>(find.byType(Slider))
-          .any(
-            (slider) =>
-                slider.max == 16 && slider.divisions == 15 && slider.value == 4,
-          ),
-      isTrue,
-    );
+    expect(find.text('归档'), findsNothing);
+    expect(find.text('仅 AAH'), findsNothing);
+    expect(find.textContaining('归档下载线程'), findsNothing);
+
     await tester.scrollUntilVisible(
       find.text('统一图片尺寸'),
       250,
       scrollable: find.byType(Scrollable).first,
     );
+    expect(find.text('归档'), findsNothing);
+    expect(find.text('仅 AAH'), findsNothing);
+    expect(find.textContaining('归档下载线程'), findsNothing);
+
     final normalize = tester.widget<SwitchListTile>(
       find.widgetWithText(SwitchListTile, '统一图片尺寸'),
     );

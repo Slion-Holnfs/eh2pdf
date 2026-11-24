@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.Intent
 import android.provider.DocumentsContract
+import android.os.Build
+import android.os.Environment
+import android.os.storage.StorageManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -19,14 +22,16 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(engine)
         MethodChannel(engine.dartExecutor.binaryMessenger, "org.slion.eh2pdf/device")
             .setMethodCallHandler { call, result ->
-                if (call.method != "memory") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
+                when (call.method) {
+                    "memory" -> {
+                        val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+                        val memory = ActivityManager.MemoryInfo()
+                        manager.getMemoryInfo(memory)
+                        result.success(mapOf("totalMiB" to memory.totalMem / (1024 * 1024), "lowRam" to manager.isLowRamDevice))
+                    }
+                    "storageRoots" -> result.success(storageRoots())
+                    else -> result.notImplemented()
                 }
-                val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
-                val memory = ActivityManager.MemoryInfo()
-                manager.getMemoryInfo(memory)
-                result.success(mapOf("totalMiB" to memory.totalMem / (1024 * 1024), "lowRam" to manager.isLowRamDevice))
             }
         MethodChannel(engine.dartExecutor.binaryMessenger, "org.slion.eh2pdf/local_images")
             .setMethodCallHandler { call, result ->
@@ -34,9 +39,30 @@ class MainActivity : FlutterActivity() {
                 if (pending != null) { result.error("busy", "已有文件夹选择操作", null); return@setMethodCallHandler }
                 pending = result
                 try {
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), treeRequest)
+                    val initial = call.argument<String>("initialDirectory")
+                    val volume = if (initial != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val storage = getSystemService(STORAGE_SERVICE) as StorageManager
+                        storage.getStorageVolume(File(initial))
+                    } else null
+                    val picker = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && volume != null) {
+                        volume.createOpenDocumentTreeIntent()
+                    } else Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    startActivityForResult(picker, treeRequest)
                 } catch (e: Exception) { pending = null; result.error("picker", e.message, null) }
             }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun storageRoots(): List<String> {
+        val roots = linkedSetOf<File>()
+        roots.add(Environment.getExternalStorageDirectory())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val storage = getSystemService(STORAGE_SERVICE) as StorageManager
+            roots.addAll(storage.storageVolumes.mapNotNull { it.directory })
+        }
+        roots.addAll(getExternalFilesDirs(null).filterNotNull())
+        roots.add(filesDir)
+        return roots.filter { it.isDirectory && it.canRead() }.map { it.absolutePath }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

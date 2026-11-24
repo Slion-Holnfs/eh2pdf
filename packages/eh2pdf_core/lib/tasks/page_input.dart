@@ -72,7 +72,7 @@ int comparePageNames(String a, String b) {
   return right.moveNext() ? -1 : a.compareTo(b);
 }
 
-Future<List<String>> folderImages(String directory) async {
+Stream<File> localImageFiles(String directory) {
   const extensions = {
     '.jpg',
     '.jpeg',
@@ -83,13 +83,18 @@ Future<List<String>> folderImages(String directory) async {
     '.tif',
     '.tiff'
   };
-  final pages = <String>[];
-  await for (final file in Directory(directory).list(followLinks: false)) {
-    if (file is File &&
-        extensions.contains(p.extension(file.path).toLowerCase())) {
-      pages.add(file.absolute.path);
-    }
-  }
+  return Directory(directory)
+      .list(followLinks: false)
+      .where((entry) =>
+          entry is File &&
+          extensions.contains(p.extension(entry.path).toLowerCase()))
+      .cast<File>();
+}
+
+Future<List<String>> folderImages(String directory) async {
+  final pages = await localImageFiles(directory)
+      .map((file) => file.absolute.path)
+      .toList();
   pages.sort((a, b) => comparePageNames(p.basename(a), p.basename(b)));
   if (pages.isEmpty) throw StateError('文件夹内没有支持的图片');
   return pages;

@@ -65,6 +65,7 @@ class VeneraBook extends BookMetadata {
     super.japaneseTitle,
     super.pageCount,
     super.tags,
+    super.tagNames,
     super.thumbnailHook,
     super.authors,
     super.uploader,
@@ -76,14 +77,19 @@ class VeneraBook extends BookMetadata {
     this.id,
     String sourceTitle,
     BookMetadata data, {
-    bool preferJapanese = false,
-  }) : title = preferJapanese ? data.japaneseTitle ?? sourceTitle : sourceTitle,
+    bool? preferJapanese,
+  }) : title =
+           data.japaneseTitle != null &&
+               (preferJapanese ?? Config.load().settings.preferJapaneseTitle)
+           ? data.japaneseTitle!
+           : sourceTitle,
        super(
          cover: data.cover,
          subtitle: data.subtitle,
          japaneseTitle: data.japaneseTitle,
          pageCount: data.pageCount,
          tags: data.tags,
+         tagNames: data.tagNames,
          thumbnailHook: data.thumbnailHook,
          authors: data.authors,
          uploader: data.uploader,
@@ -95,7 +101,7 @@ class VeneraBook extends BookMetadata {
 class VeneraDetails extends VeneraBook {
   const VeneraDetails(super.id, super.title, this.chapters);
   VeneraDetails._(String id, String title, this.chapters, BookMetadata data)
-    : super.fromMetadata(id, title, data);
+    : super.fromMetadata(id, title, data, preferJapanese: false);
   final List<VeneraBook> chapters;
 
   VeneraDetails withFallback(VeneraBook? book) {
@@ -117,6 +123,7 @@ class VeneraDetails extends VeneraBook {
         uploader: uploader ?? book.uploader,
         rating: rating ?? book.rating,
         tags: {...tags, ...book.tags}.toList(),
+        tagNames: {...book.tagNames, ...tagNames},
         tagStyles: {...book.tagStyles, ...tagStyles},
         thumbnailHook: thumbnailHook || book.thumbnailHook,
       ),

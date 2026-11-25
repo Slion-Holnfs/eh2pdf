@@ -237,7 +237,11 @@ class AppState extends ChangeNotifier {
     await CoordinatorHost.instance.submitSource(
       SourceRequest(
         archiveId: archiveId,
-        metadata: metadata,
+        metadata: VeneraLibrary.instance.metadataForQueue(
+          source,
+          comicId,
+          metadata,
+        ),
         sourceName: source.name,
         scriptUrl: source.scriptUrl,
         profileId: source.profileId,

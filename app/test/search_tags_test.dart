@@ -36,6 +36,7 @@ void main() {
       final first = SearchTags.load();
       expect(identical(first, SearchTags.load()), isTrue);
       final db = await first;
+      expect(await SearchTags.load(), same(db));
       expect(db.searchTags('双').single.key, 'two words');
       expect(
         SearchTags.displayNames.value!.label('artist:Two_Words'),
@@ -56,6 +57,8 @@ void main() {
     );
     expect(names.label('Fern'), 'Fern');
     expect(names.label('other:Fern'), '其他:蕨类');
+    expect(names.label('画师:Fern'), '作者:费恩');
+    expect(names.label('作者:Fern'), '作者:费恩');
     expect(names.label('artist:unlisted'), '作者:unlisted');
     expect(names.label('custom:fern'), 'custom:fern');
   });

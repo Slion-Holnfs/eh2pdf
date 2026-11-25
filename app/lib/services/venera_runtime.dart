@@ -94,10 +94,14 @@ class _Runtime {
     vm.evaluate(
       'ComicSource.sources[__source.key]=__source; if (officialGallery) installGalleryFallback(__source); void 0;',
     );
+    final catalog = Uri.parse(defaultVeneraIndex);
+    final scriptUrl = veneraFetchUrl(source.scriptUrl);
     if (source.key == 'nhentai' &&
-        veneraFetchUrl(source.scriptUrl) ==
-            Uri.parse(defaultVeneraIndex).resolve('nhentai.js').toString()) {
+        scriptUrl == catalog.resolve('nhentai.js').toString()) {
       vm.evaluate('preserveNhTitles(__source); void 0;');
+    } else if (source.key == 'manga_dex' &&
+        scriptUrl == catalog.resolve('manga_dex.js').toString()) {
+      vm.evaluate('preserveMangaDexNames(__source); void 0;');
     }
   }
 
@@ -212,13 +216,15 @@ function entries(value) {
 
 // The SDK constructors copy only their documented fields. A source can
 // supply richer metadata directly in its constructor arguments.
-const titleFields = ['japaneseTitle','japanese_title','titleJapanese','title_japanese','titleJpn','title_jpn','titleJp','title_jp'];
+const titleFields = ['japaneseTitle','japanese_title','titleJapanese','title_japanese','titleJpn','title_jpn','titleJp','title_jp','titleJa','title_ja'];
+const japaneseLocales = ['ja','ja-JP','ja_JP','jp','japanese'];
+const chineseLocales = ['zh-Hans','zh_CN','zh-CN','zh','zh-hans','zh-TW','zh_TW','zh-Hant'];
 const countFields = ['pageCount','pagesCount','page_count','num_pages','filecount','totalPages','pages'];
 function preserveBookFields(ctor) {
   return new Proxy(ctor, {construct(target, args, newTarget) {
     const book = Reflect.construct(target, args, newTarget);
     const extra = args[0];
-    for (const key of ['authors','author','artists','artist','uploader','rating','tagStyles',
+    for (const key of ['authors','author','artists','artist','uploader','rating','tagStyles','tagNames',
                        'titles','altTitles',...titleFields,...countFields]) {
       if (book[key] == null && extra?.[key] != null) book[key] = extra[key];
     }
@@ -294,6 +300,37 @@ function localizedTitle(titles, languages) {
 function defaultTitle(book, id) {
   return titleText(book.title) || localizedTitle(book.title,['en','english','pretty','ja','japanese']) || String(id);
 }
+// MangaDex's detail constructor drops localized fields from its parsed list item.
+// The same manga response also contains the localized names of its tags.
+function preserveMangaDexNames(source) {
+  const api = source.api, comic = source.comic;
+  if (typeof api?.parseComic !== 'function' || typeof comic?.loadInfo !== 'function') return;
+  const known = new Map(), parse = api.parseComic.bind(api), load = comic.loadInfo.bind(comic);
+  api.parseComic = data => {
+    const book = parse(data);
+    if (!book || !data?.attributes) return book;
+    const attr = data.attributes;
+    const japanese = localizedTitle(attr.title,japaneseLocales) || localizedTitle(attr.altTitles,japaneseLocales);
+    const names = {};
+    for (const tag of attr.tags ?? []) {
+      const labels = tag?.attributes?.name;
+      const chinese = localizedTitle(labels,chineseLocales);
+      if (labels?.en && chinese) names[labels.en] = chinese;
+    }
+    if (japanese) book.japaneseTitle = japanese;
+    book.tagNames = {...book.tagNames,...names};
+    known.set(String(book.id),{japaneseTitle:japanese,tagNames:names});
+    return book;
+  };
+  comic.loadInfo = async id => {
+    const book = await load(id), extra = known.get(String(id));
+    if (book && extra) {
+      if (extra.japaneseTitle) book.japaneseTitle = extra.japaneseTitle;
+      book.tagNames = {...extra.tagNames,...book.tagNames};
+    }
+    return book;
+  };
+}
 function positiveCount(value) {
   if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
   const count = Number(value);
@@ -303,13 +340,27 @@ function bookMetadata(book, page = {}, detail = false) {
   const clean = v => typeof v === 'string' ? v.trim() : '';
   const strings = v => (Array.isArray(v) ? v : [v]).map(x => clean(x?.name ?? x)).filter(Boolean);
   const tags = new Set(), authors = new Set(strings(book.authors ?? book.author ?? book.artists ?? book.artist));
-  const tagStyles = {};
+  const tagStyles = {}, tagNames = {};
+  const translations = __source.translation ?? {};
+  const names = chineseLocales.map(locale=>translations[locale]).filter(Boolean);
+  const translated = key => names.map(v=>clean(v[key])).find(v=>v && v!==key);
   function tag(v, group = '') {
-    const name = clean(v?.name ?? v?.text ?? v?.label ?? v);
+    const nameField = v?.name ?? v?.text ?? v?.label ?? v;
+    const localized = localizedTitle(nameField,chineseLocales);
+    const name = clean(nameField) || localizedTitle(nameField,['en','ja']) || localized;
     if (!name || tags.size >= 256) return;
     const namespace = clean(v?.namespace ?? group);
     const label = namespace && !name.toLowerCase().startsWith(namespace.toLowerCase()+':') ? namespace+':'+name : name;
     tags.add(label);
+    const split = label.indexOf(':');
+    const prefix = split > 0 ? label.slice(0,split) : '';
+    const leaf = split > 0 ? label.slice(split+1) : label;
+    const exact = clean(book.tagNames?.[label]) || translated(label);
+    const leafName = localized || clean(book.tagNames?.[leaf]) || translated(leaf);
+    if (exact && exact !== label) tagNames[label] = exact;
+    else if (leafName && leafName !== leaf) {
+      tagNames[label] = prefix ? (translated(prefix)||prefix)+':'+leafName : leafName;
+    }
     const style = v?.style ?? v;
     if (style && typeof style === 'object' && ['color','background','vote'].some(k => typeof style[k]==='string')) {
       tagStyles[label] = {color:clean(style.color)||null, background:clean(style.background)||null, vote:clean(style.vote)||null};
@@ -326,20 +377,20 @@ function bookMetadata(book, page = {}, detail = false) {
   }
   const stars = book.stars ?? book.rating;
   const n = typeof stars === 'number' || clean(stars) ? Number(stars) : NaN;
-  const languages = ['ja','ja-JP','jp','japanese'];
   const japanese = titleFields.map(k => clean(book[k])).find(Boolean) ||
-    localizedTitle(book.title, languages) || localizedTitle(book.titles,languages) ||
-    localizedTitle(book.altTitles,languages);
+    localizedTitle(book.title, japaneseLocales) || localizedTitle(book.titles,japaneseLocales) ||
+    localizedTitle(book.altTitles,japaneseLocales);
   // The official EH detail script defaults maxPage to 1 if its Length cell is missing.
   const counts = [page.pageCount,...countFields.map(k=>book[k])];
   if (!(detail && officialGallery)) counts.push(book.maxPage);
   return {
-    japaneseTitle:clean(page.japaneseTitle)||japanese||null,
+    japaneseTitle:clean(page.japaneseTitle)||japanese||
+      (detail && officialGallery ? clean(book.subtitle)||clean(book.subTitle) : '')||null,
     pageCount:counts.map(positiveCount).find(v=>v!=null) ?? null,
     cover:clean(book.cover)||page.cover||null, subtitle:clean(book.subtitle)||clean(book.subTitle)||page.subtitle||null,
     authors:[...authors], uploader:clean(book.uploader)||page.uploader||null,
     rating:page.rating ?? (Number.isFinite(n) && n>=0 && n<=5 ? n : null),
-    tags:[...tags], tagStyles:{...tagStyles,...page.tagStyles},
+    tags:[...tags], tagNames, tagStyles:{...tagStyles,...page.tagStyles},
     thumbnailHook:typeof __source.comic?.onThumbnailLoad==='function' || Network.fetchBytes !== sdkFetchBytes,
   };
 }
@@ -469,7 +520,7 @@ async function signedInAction(s, action) {
   }
 }
 
-async function bookDetails(comic, input, linkHost) {
+async function bookDetails(comic, input, linkHost, countOnly = false) {
   let id = input;
   if (linkHost != null) {
     if (!comic.link?.linkToId) throw Error('此图源不支持作品链接');
@@ -492,22 +543,31 @@ async function bookDetails(comic, input, linkHost) {
       chapters.push([String(key), String(value)]);
     }
   }
-  const page = officialGallery ? (await sdkSendMessage({method:'gallery_previews',ids:[String(id)],details:true,
-    tags:{[String(id)]:bookMetadata(book).tags}}))[id] : null;
+  let page;
+  if (officialGallery) {
+    if (countOnly) {
+      const doc = sdkSendMessage({method:'gallery_detail',id});
+      page = {pageCount:doc?.maxPage};
+    } else {
+      page = (await sdkSendMessage({method:'gallery_previews',ids:[String(id)],details:true,
+        tags:{[String(id)]:bookMetadata(book).tags}}))[id];
+    }
+  }
   return [String(id), defaultTitle(book,id), chapters, bookMetadata(book, page ?? {}, true)];
 }
 
-async function galleryPageCount(comic,id) {
-  const [, , chapters, metadata] = await bookDetails(comic,id,null);
+async function galleryPageCount(comic,id,includeChapters) {
+  const [, , chapters, metadata] = await bookDetails(comic,id,null,true);
   if (metadata.pageCount != null) return metadata.pageCount;
-  if (typeof comic.loadEp !== 'function') return null;
+  if (!includeChapters || typeof comic.loadEp !== 'function') return null;
   const ids = chapters.length ? [...new Set(chapters.map(c=>c[0]))] : [null];
   let total = 0;
   // Reader hooks may share session state. Use the source's reading order and
   // return no total if even one chapter couldn't supply a complete manifest.
   for (const chapter of ids) {
     const images = (await comic.loadEp(id,chapter))?.images;
-    if (!Array.isArray(images) || images.length === 0) return null;
+    if (!Array.isArray(images) || images.length === 0 ||
+        images.some(image=>typeof image !== 'string' || !image.trim())) return null;
     total += images.length;
   }
   return total;
@@ -653,7 +713,7 @@ async function runSource(operation, args) {
     case 'archives': return (await source.comic.archive.getArchives(args[0])).map(a =>
       [String(a.id), String(a.title ?? a.id), String(a.description ?? '')]);
     case 'archiveUrl': return await source.comic.archive.getDownloadUrl(...args);
-    case 'pageCount': return galleryPageCount(source.comic,args[0]);
+    case 'pageCount': return galleryPageCount(source.comic,...args);
     case 'pages': return (await source.comic.loadEp(...args)).images;
     default: throw Error('未知图源操作');
   }

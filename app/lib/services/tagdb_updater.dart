@@ -20,18 +20,14 @@ class TagDbAutoUpdater {
     try {
       final s = Config.load().settings;
       if (s.tagDbAutoUpdateHours <= 0) return;
-      final local = await TagDb.loadOrNull(Config.dataDirPath);
-      final last = local?.updatedAt;
+      final local = await SearchTags.load();
+      final last = local.updatedAt;
       if (last != null &&
           DateTime.now().difference(last) <
               Duration(hours: s.tagDbAutoUpdateHours)) {
         return; // 未到间隔
       }
-      if (local == null) {
-        await SearchTags.load();
-      } else {
-        await SearchTags.refresh();
-      }
+      await SearchTags.refresh();
     } catch (_) {
       // 自动更新失败不打扰用户(设置页可手动重试)
     } finally {

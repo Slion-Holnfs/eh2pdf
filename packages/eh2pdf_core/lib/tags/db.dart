@@ -85,23 +85,29 @@ class TagDb {
   static Future<TagDb> fetch(String dataDir,
       {String? proxy, String? userAgent}) async {
     final dio = EhClient.buildDio(proxy: proxy, userAgent: userAgent);
-    final resp = await dio.get(
-      downloadUrl,
-      options: Options(responseType: ResponseType.bytes),
-    );
-    final gz = resp.data as Uint8List;
-    final raw = utf8.decode(ar.GZipDecoder().decodeBytes(gz));
-    final db = TagDb.fromReleaseJson(jsonDecode(raw) as Map<String, dynamic>);
-    await db.save(dataDir);
-    return db;
+    try {
+      final resp = await dio.get(
+        downloadUrl,
+        options: Options(responseType: ResponseType.bytes),
+      );
+      final raw =
+          utf8.decode(ar.GZipDecoder().decodeBytes(resp.data as Uint8List));
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      json['updated_at'] = DateTime.now().toIso8601String();
+      final db = TagDb.fromReleaseJson(json);
+      await db.save(dataDir);
+      return db;
+    } finally {
+      dio.close(force: true);
+    }
   }
 
   /// 本地缓存路径。
-  static String _dbPath(String dataDir) => p.join(dataDir, 'tagdb.json');
+  static File cacheFile(String dataDir) => File(p.join(dataDir, 'tagdb.json'));
 
   /// 读取本地缓存;不存在/损坏返回 null。
   static Future<TagDb?> loadOrNull(String dataDir) async {
-    final f = File(_dbPath(dataDir));
+    final f = cacheFile(dataDir);
     if (!f.existsSync()) return null;
     try {
       final json = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
@@ -147,7 +153,7 @@ class TagDb {
           },
       ],
     };
-    final f = File(_dbPath(dataDir));
+    final f = cacheFile(dataDir);
     final tmp = File('${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
     await tmp.writeAsString(jsonEncode(json), flush: true);
     await tmp.rename(f.path);

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -7,7 +8,12 @@ import 'package:flutter/foundation.dart';
 class TagDisplayNames {
   TagDisplayNames(this.database) {
     for (final entry in database.namespaces.entries) {
-      _namespaces[_key(entry.key)] = entry.value;
+      final key = _key(entry.key);
+      _namespaces[key] = entry.value;
+      _namespaceKeys[_key(entry.value)] = key;
+      for (final alias in TagDb.namespaceAliases[key] ?? const <String>[]) {
+        _namespaceKeys[_key(alias)] = key;
+      }
     }
     for (final entry in database.tags.entries) {
       final key = _key(entry.key);
@@ -25,6 +31,7 @@ class TagDisplayNames {
 
   final TagDb database;
   final _namespaces = <String, String>{};
+  final _namespaceKeys = <String, String>{};
   final _qualified = <String, String>{};
   final _bare = <String, String?>{};
 
@@ -36,7 +43,10 @@ class TagDisplayNames {
     if (split <= 0) return _bare[_key(raw)] ?? raw;
     final namespace = raw.substring(0, split).trim();
     final name = raw.substring(split + 1).trim();
-    final ns = _key(namespace);
+    final rawNamespace = _key(namespace);
+    final ns = _namespaces.containsKey(rawNamespace)
+        ? rawNamespace
+        : _namespaceKeys[rawNamespace] ?? rawNamespace;
     final translated = _qualified['$ns:${_key(name)}'];
     final prefix = _namespaces[ns];
     if (translated == null && prefix == null) return raw;
@@ -48,6 +58,7 @@ class SearchTags {
   SearchTags._(this.directory);
   final String directory;
   final _names = ValueNotifier<TagDisplayNames?>(null);
+  (DateTime, int)? _stamp;
   DateTime? _retryAfter;
   Future<TagDb>? _reading, _refreshing;
   static SearchTags? _shared;
@@ -90,6 +101,19 @@ class SearchTags {
       }
     }
     try {
+      final file = TagDb.cacheFile(directory);
+      Future<(DateTime, int)?> stamp() async {
+        final stat = await file.stat();
+        return stat.type == FileSystemEntityType.file
+            ? (stat.modified, stat.size)
+            : null;
+      }
+
+      final before = await stamp();
+      final current = _names.value;
+      if (!refresh && before != null && before == _stamp && current != null) {
+        return current.database;
+      }
       final settings = Config.load().settings;
       final index = await _readIndex(
         directory,
@@ -97,6 +121,8 @@ class SearchTags {
         settings.userAgent,
         refresh,
       );
+      final after = await stamp();
+      _stamp = refresh || before == null || before == after ? after : null;
       _names.value = index;
       _retryAfter = null;
       return index.database;

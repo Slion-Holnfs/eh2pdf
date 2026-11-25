@@ -100,6 +100,7 @@ void main() {
 
   test('SDK carries source metadata from search, favorites, details and an offline queued preview', () async {
     final s = fixture('botany', '''
+    translation={zh_CN:{botany:'植物学'}};
     books=()=>({comics:[new Comic({id:'b',title:'Botany',title_jpn:'植物図鑑',maxPage:37,cover:'$root/cover',
         authors:['Iris'], stars:0, tags:['botany'], tagStyles:{botany:{background:'#abcdef',vote:'up'}}}),
         new Comic({id:'plain',title:'Plain'})],maxPage:1});
@@ -113,6 +114,7 @@ void main() {
     expect(favorite.title, '植物図鑑');
     expect(favorite.japaneseTitle, '植物図鑑');
     expect(favorite.pageCount, 37);
+    expect(favorite.tagNames['botany'], '植物学');
     expect(favorite.cover, '$root/cover');
     expect(favorite.rating, 0);
     expect(favorite.authors, ['Iris']);
@@ -143,6 +145,7 @@ void main() {
     final saved = SourceRequest.fromJson(jsonDecode(jsonEncode(req.toJson())));
     final offline = await library.previewBook(saved);
     expect(offline.pageCount, 37);
+    expect(offline.tagNames['botany'], '植物学');
     expect(offline.title, '植物図鑑');
     expect(offline.tagStyles['botany']?.vote, 'up');
     expect(offline.authors, details.authors);
@@ -308,12 +311,49 @@ void main() {
     expect(book.pageCount, 13);
   }, skip: sdk == null);
 
+  test('MangaDex retains original Japanese and localized tags from the same response', () async {
+    final script = Platform.environment['EH2PDF_VENERA_TEST_MANGADEX'];
+    final s = VeneraSource(
+      'manga_dex',
+      'MangaDex',
+      'fixture',
+      Uri.parse(defaultVeneraIndex).resolve('manga_dex.js').toString(),
+    );
+    final code = script == null
+        ? '''
+      class Example extends ComicSource {
+        key='manga_dex';
+        api={parseComic:data=>({id:data.id,title:data.attributes.title.en,tags:['Nature']})};
+        search={load:()=>({comics:[this.api.parseComic(record)],maxPage:1})};
+        comic={loadInfo:()=>{const book=this.api.parseComic(record);return new ComicDetails({title:book.title,tags:{Tags:book.tags}});}};
+      }
+    '''
+        : File(script).readAsStringSync();
+    cache(s.scriptUrl, s.version, '''
+      const record={id:'atlas',relationships:[],attributes:{title:{en:'Sanya'},altTitles:[{'ja-ro':'Sanya'},{ja:'山野'}],
+        tags:[{attributes:{name:{en:'Nature',zh:'自然'}}}],status:'completed'}};
+      const fetch=async url=>({ok:true,json:async()=>url.includes('/feed?')?{data:[],total:0}:
+        url.includes('/statistics/')?{statistics:{}}:url.includes('/manga?')?{data:[record],total:1}:{data:record}});
+      $code
+    ''');
+    final row = (await library.searchPage(s, 'atlas', 1)).books.single;
+    expect(row.title, '山野');
+    expect(row.tags, contains('Nature'));
+    expect(row.tagNames['Nature'], '自然');
+    final detail = await library.detailsById(s, 'atlas');
+    expect(detail.title, '山野');
+    expect(detail.tagNames['Tags:Nature'], 'Tags:自然');
+  }, skip: sdk == null);
+
   test(
     'counts are shared for one profile and sum only complete chapter manifests',
     () async {
       final s = fixture('manifest', '''
       comic={
-        loadInfo:()=>new ComicDetails({title:'Herbarium',chapters:{first:'Spring',second:'Autumn'}}),
+        loadInfo:async id=>{
+          await Network.get('$root/header/'+id,{});
+          return new ComicDetails({title:'Herbarium',maxPage:id==='declared'?46:null,chapters:{first:'Spring',second:'Autumn'}});
+        },
         loadEp:async(id,ep)=>{
           await Network.get('$root/manifest/'+ep,{});
           return {images: id==='partial' && ep==='second' ? [] : (ep==='first'?['a','b']:['a','b','c'])};
@@ -322,6 +362,17 @@ void main() {
     ''');
       final other = s.withProfile(library.createAccount(s, 'Second').id);
       expect(library.cachedPageCount(s, 'atlas'), isNull);
+      Future<int?> header(String id) => library.resolvePageCount(
+        s,
+        id,
+        CancelToken(),
+        includeChapters: false,
+      );
+      expect(await header('declared'), 46);
+      expect(await header('atlas'), isNull);
+      expect(await header('atlas'), isNull);
+      expect(received['/header/atlas'], hasLength(1));
+      expect(received.containsKey('/manifest/first'), isFalse);
       expect(
         await Future.wait([
           library.resolvePageCount(s, 'atlas', CancelToken()),
@@ -333,6 +384,20 @@ void main() {
       expect(received['/manifest/second'], hasLength(1));
       expect(library.cachedPageCount(s, 'atlas'), 5);
       expect(library.cachedPageCount(other, 'atlas'), isNull);
+      const metadata = BookMetadata(
+        japaneseTitle: '植物図鑑',
+        tags: ['subject:atlas'],
+      );
+      final snapshot = library.metadataForQueue(s, 'atlas', metadata)!;
+      final reloaded = BookMetadata.fromJson(snapshot.toJson());
+      expect(reloaded.pageCount, 5);
+      expect(reloaded.tags, metadata.tags);
+      expect(reloaded.japaneseTitle, metadata.japaneseTitle);
+      expect(
+        library.metadataForQueue(other, 'atlas', metadata)?.pageCount,
+        isNull,
+      );
+      expect(library.metadataForQueue(s, 'atlas', null), isNull);
       expect(
         await library.resolvePageCount(other, 'partial', CancelToken()),
         isNull,

@@ -11,6 +11,7 @@ class BookMetadata {
     this.uploader,
     this.rating,
     this.tags = const [],
+    this.tagNames = const {},
     this.tagStyles = const {},
     this.thumbnailHook = false,
   });
@@ -19,8 +20,23 @@ class BookMetadata {
   final int? pageCount;
   final double? rating;
   final List<String> authors, tags;
+  final Map<String, String> tagNames;
   final Map<String, GalleryTagStyle> tagStyles;
   final bool thumbnailHook;
+
+  BookMetadata withPageCount(int count) => BookMetadata(
+        pageCount: count,
+        japaneseTitle: japaneseTitle,
+        cover: cover,
+        subtitle: subtitle,
+        authors: authors,
+        uploader: uploader,
+        rating: rating,
+        tags: tags,
+        tagNames: tagNames,
+        tagStyles: tagStyles,
+        thumbnailHook: thumbnailHook,
+      );
 
   factory BookMetadata.fromJson(Map value) {
     String? text(Object? v) =>
@@ -34,6 +50,7 @@ class BookMetadata {
             .toList()
         : const [];
     final tags = strings(value['tags']);
+    final names = value['tagNames'];
     final styles = value['tagStyles'];
     final rating = value['rating'];
     final count = int.tryParse(value['pageCount']?.toString() ?? '');
@@ -49,6 +66,11 @@ class BookMetadata {
           ? rating.toDouble()
           : null,
       tags: tags,
+      tagNames: {
+        if (names is Map)
+          for (final tag in tags)
+            if (text(names[tag]) case final name?) tag: name,
+      },
       tagStyles: {
         if (styles is Map)
           for (final t in tags)
@@ -96,6 +118,7 @@ class BookMetadata {
         if (uploader != null) 'uploader': uploader,
         if (rating != null) 'rating': rating,
         if (tags.isNotEmpty) 'tags': tags,
+        if (tagNames.isNotEmpty) 'tagNames': tagNames,
         if (tagStyles.isNotEmpty)
           'tagStyles': {
             for (final e in tagStyles.entries) e.key: e.value.toJson()

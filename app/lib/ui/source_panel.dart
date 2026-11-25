@@ -2203,15 +2203,21 @@ class _LoginAccountBanner extends StatelessWidget {
 }
 
 class _LoginErrorBanner extends StatelessWidget {
-  const _LoginErrorBanner({required this.message, this.onRetry});
+  const _LoginErrorBanner({
+    required this.message,
+    this.onRetry,
+    this.onOpenSettings,
+  });
 
   final String message;
   final VoidCallback? onRetry;
+  final VoidCallback? onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final hasActions = onRetry != null || onOpenSettings != null;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -2237,15 +2243,25 @@ class _LoginErrorBanner extends StatelessWidget {
               ),
             ],
           ),
-          if (onRetry != null) ...[
+          if (hasActions) ...[
             const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton.tonalIcon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh),
-                label: const Text('重试'),
-              ),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                if (onRetry != null)
+                  FilledButton.tonalIcon(
+                    onPressed: onRetry,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('重试'),
+                  ),
+                if (onOpenSettings != null)
+                  FilledButton.tonalIcon(
+                    onPressed: onOpenSettings,
+                    icon: const Icon(Icons.settings_outlined),
+                    label: const Text('图源设置'),
+                  ),
+              ],
             ),
           ],
         ],
@@ -2270,6 +2286,28 @@ class _LoginDialog extends StatefulWidget {
 }
 
 class _LoginDialogState extends State<_LoginDialog> {
+  static final RegExp _errorPrefixPattern = RegExp(
+    r'^(?:Unhandled Exception|QuickJSException|QuickJsException|JSError|JsError|Bad state|StateError|FormatException|Exception|Error)\s*:\s*',
+    caseSensitive: false,
+  );
+  static final RegExp _dartStackLinePattern = RegExp(
+    r'^(?:#\d+\s{2,}\S|#\d+\s+.*?\([^)]*(?:\.dart|package:|dart:|file:|:\d+)[^)]*\)|<asynchronous suspension>$)',
+  );
+  static final RegExp _jsStackLinePattern = RegExp(
+    r'^at\s+(?:(?:async|get|set|new)\s+)*(?:(?:[\w$.<>\[\]/:-]+\s+)?\([^)]*(?:[:./\\<>]|native|eval|anonymous)[^)]*\)|<[^>]+>(?::\d+(?::\d+)?)?|[\w$.<>/-]+:\d+(?::\d+)?)$',
+  );
+  static final RegExp _stackHeaderLinePattern = RegExp(
+    r'^(?:stack(?:\s*trace)?|backtrace)\s*:?$',
+    caseSensitive: false,
+  );
+  static final RegExp _inlineJsStackPattern = RegExp(
+    r'\s+(?:stack(?:\s*trace)?:\s*)?at\s+(?:(?:async|get|set|new)\s+)*(?:(?:[\w$.<>\[\]/:-]+\s+)?\([^)]*(?:\.js|<eval>|<input>|<anonymous>|native|:\d+)[^)]*\)|<[^>]+>(?::\d+(?::\d+)?)?|[\w$.<>/-]+\.js:\d+(?::\d+)?).*$',
+    caseSensitive: false,
+  );
+  static final RegExp _inlineDartStackPattern = RegExp(
+    r'\s+#\d+\s+.*?\([^)]*(?:\.dart|package:|dart:|file:|:\d+)[^)]*\).*$',
+  );
+
   List<String> _fields = const [];
   List<TextEditingController> _ctrls = const [];
   List<bool> _obscure = const [];
@@ -2277,19 +2315,23 @@ class _LoginDialogState extends State<_LoginDialog> {
   bool _submitting = false;
   bool _importingCookie = false;
   bool _webLoggingIn = false;
+  bool _openingSettings = false;
   String? _importingSource;
   bool _loadFailed = false;
   bool _errorCanRetryLoad = false;
+  bool _errorCanOpenSettings = false;
   String? _error;
   int _loadEpoch = 0;
 
   bool get _isGuest => widget.source.profileId == VeneraLibrary.guestProfileId;
   bool get _isEhGallery => widget.source.isEhGallery;
+  bool get _isOfficialPicacg => widget.source.isOfficialPicacg;
   bool get _canImportEhCookie => _isEhGallery && !_isGuest;
   bool get _canWebLogin => widget.allowWebLogin && !_isGuest;
   bool get _isDesktop =>
       Platform.isWindows || Platform.isMacOS || Platform.isLinux;
-  bool get _busy => _submitting || _importingCookie || _webLoggingIn;
+  bool get _busy =>
+      _submitting || _importingCookie || _webLoggingIn || _openingSettings;
 
   String get _accountDisplayName {
     final label = widget.accountLabel?.trim();
@@ -2297,10 +2339,57 @@ class _LoginDialogState extends State<_LoginDialog> {
     return _profileLabel(widget.source.profileId);
   }
 
+  String _formatConnectionError(VeneraLoginConnectionException error) {
+    final host = error.host;
+    final hasHost = host.isNotEmpty;
+    if (_isOfficialPicacg && !_isGuest) {
+      if (error.certificateFailure) {
+        return hasHost
+            ? '连接 $host 时 TLS 证书校验失败，请点击「图源设置」核对 API 地址，或检查账号卡片的「独立代理」后再重试。'
+            : 'TLS 证书校验失败，请点击「图源设置」核对 API 地址，或检查账号卡片的「独立代理」后再重试。';
+      }
+      return hasHost
+          ? '未能与 $host 建立 TLS 安全连接，请点击「图源设置」核对 API 地址，或检查账号卡片的「独立代理」后再重试。'
+          : '未能建立 TLS 安全连接，请点击「图源设置」核对 API 地址，或检查账号卡片的「独立代理」后再重试。';
+    }
+    if (error.certificateFailure) {
+      return hasHost
+          ? '连接 $host 时 TLS 证书校验失败，请检查网络或代理设置后再重试。'
+          : 'TLS 证书校验失败，请检查网络或代理设置后再重试。';
+    }
+    return hasHost
+        ? '未能与 $host 建立 TLS 安全连接，请检查网络或代理设置后再重试。'
+        : '未能建立 TLS 安全连接，请检查网络或代理设置后再重试。';
+  }
+
+  String _firstCleanErrorLine(String raw) {
+    for (final rawLine in raw.split(RegExp(r'\r?\n'))) {
+      var line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (_dartStackLinePattern.hasMatch(line) ||
+          _jsStackLinePattern.hasMatch(line) ||
+          _stackHeaderLinePattern.hasMatch(line)) {
+        continue;
+      }
+      line = line.replaceFirst(_inlineJsStackPattern, '').trim();
+      line = line.replaceFirst(_inlineDartStackPattern, '').trim();
+      while (true) {
+        final next = line.replaceFirst(_errorPrefixPattern, '').trim();
+        if (next == line) break;
+        line = next;
+      }
+      if (line.isNotEmpty) return line;
+    }
+    return '操作失败';
+  }
+
   String _sanitizeError(
     Object error, {
     Iterable<String> extraSecrets = const [],
   }) {
+    if (error is VeneraLoginConnectionException) {
+      return _formatConnectionError(error);
+    }
     var text = _safeEhErrorText(error);
     for (final raw in extraSecrets) {
       final secret = raw.trim();
@@ -2308,7 +2397,7 @@ class _LoginDialogState extends State<_LoginDialog> {
         text = text.replaceAll(secret, '***');
       }
     }
-    return text;
+    return _firstCleanErrorLine(text);
   }
 
   List<String> _extraCookieSecrets(EhCookie cookie, [String? rawText]) {
@@ -2385,6 +2474,7 @@ class _LoginDialogState extends State<_LoginDialog> {
         _loading = true;
         _loadFailed = false;
         _errorCanRetryLoad = false;
+        _errorCanOpenSettings = false;
         _error = null;
         _fields = const [];
         _ctrls = const [];
@@ -2406,6 +2496,7 @@ class _LoginDialogState extends State<_LoginDialog> {
         _loading = false;
         _loadFailed = false;
         _errorCanRetryLoad = false;
+        _errorCanOpenSettings = false;
         _error = null;
       });
     } catch (e) {
@@ -2414,8 +2505,25 @@ class _LoginDialogState extends State<_LoginDialog> {
         _loading = false;
         _loadFailed = true;
         _errorCanRetryLoad = true;
+        _errorCanOpenSettings = false;
         _error = _sanitizeError(e);
       });
+    }
+  }
+
+  Future<void> _openSourceSettings() async {
+    if (_busy || _isGuest) return;
+    setState(() => _openingSettings = true);
+    try {
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => _SettingsDialog(source: widget.source),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _openingSettings = false);
+      }
     }
   }
 
@@ -2424,6 +2532,7 @@ class _LoginDialogState extends State<_LoginDialog> {
     if (_ctrls.every((c) => c.text.trim().isEmpty)) {
       setState(() {
         _errorCanRetryLoad = false;
+        _errorCanOpenSettings = false;
         _error = '请填写登录信息';
       });
       return;
@@ -2438,6 +2547,7 @@ class _LoginDialogState extends State<_LoginDialog> {
     setState(() {
       _submitting = true;
       _errorCanRetryLoad = false;
+      _errorCanOpenSettings = false;
       _error = null;
     });
     try {
@@ -2449,6 +2559,10 @@ class _LoginDialogState extends State<_LoginDialog> {
       setState(() {
         _submitting = false;
         _errorCanRetryLoad = false;
+        _errorCanOpenSettings =
+            _isOfficialPicacg &&
+            !_isGuest &&
+            e is VeneraLoginConnectionException;
         _error = _sanitizeError(e, extraSecrets: secretInputs);
       });
     }
@@ -2617,6 +2731,7 @@ class _LoginDialogState extends State<_LoginDialog> {
       if (!mounted) return;
       setState(() {
         _errorCanRetryLoad = false;
+        _errorCanOpenSettings = false;
         _error = '打开网页登录失败：${_sanitizeError(e)}';
       });
     } finally {
@@ -2805,6 +2920,13 @@ class _LoginDialogState extends State<_LoginDialog> {
           _LoginErrorBanner(
             message: _error!,
             onRetry: (!_isGuest && _errorCanRetryLoad && !_busy) ? _load : null,
+            onOpenSettings:
+                (_isOfficialPicacg &&
+                    !_isGuest &&
+                    _errorCanOpenSettings &&
+                    !_busy)
+                ? _openSourceSettings
+                : null,
           ),
         if (_canWebLogin)
           _buildWebLoginSection(theme, cs, primary: _fields.isEmpty),

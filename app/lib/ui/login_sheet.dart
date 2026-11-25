@@ -85,7 +85,12 @@ class _LoginSheetState extends State<LoginSheet> {
 
   bool get _isEh => widget.source == null;
 
+  bool get _isOfficialWnacg => widget.source?.isOfficialWnacg ?? false;
+
   bool get _isGuest => widget.source?.profileId == VeneraLibrary.guestProfileId;
+
+  bool _isWnacgCookieField(String field) =>
+      _isOfficialWnacg && field.trim().toLowerCase() == 'cookie';
 
   bool get _supportsDesktopBrowserImport =>
       !kIsWeb && (Platform.isLinux || Platform.isWindows);
@@ -595,7 +600,9 @@ class _LoginSheetState extends State<LoginSheet> {
       }
       if (explicit) {
         _showExplicitFeedback(
-          '尚未检测到登录完成状态，请在页面中完成登录后再试，或改用外部浏览器。',
+          _isOfficialWnacg
+              ? '尚未检测到登录完成状态，请在原站手动完成验证码与登录后再点击「完成登录」进行验证，或改用外部浏览器。'
+              : '尚未检测到登录完成状态，请在页面中完成登录后再试，或改用外部浏览器。',
           isError: false,
         );
       } else if (_inlineNoticeIsError) {
@@ -827,7 +834,11 @@ class _LoginSheetState extends State<LoginSheet> {
       _externalError = null;
     });
     try {
-      await VeneraLibrary.instance.loginWebSession(widget.source!, values);
+      await VeneraLibrary.instance.loginWebSession(
+        widget.source!,
+        values,
+        expectedUrl: _isOfficialWnacg ? _externalUrl : null,
+      );
       if (!mounted || _disposed || _completed) return;
       await _completeWith<bool>(true);
     } catch (e) {
@@ -1077,6 +1088,8 @@ class _LoginSheetState extends State<LoginSheet> {
         Text(
           _isEh
               ? '请在弹出的浏览器窗口中完成登录；如需 EX 权限可先点击「访问 ExHentai」，确认后再点击「完成登录」。'
+              : _isOfficialWnacg
+              ? '请在原站手动完成验证码与登录，回到应用点击「完成登录」进行验证。'
               : '请在弹出的浏览器窗口中完成登录。识别成功后会自动保存；若未自动完成，请点击「完成登录」重新读取。',
           style: theme.textTheme.bodyMedium?.copyWith(
             color: cs.onSurfaceVariant,
@@ -1352,7 +1365,9 @@ class _LoginSheetState extends State<LoginSheet> {
           ),
         ] else ...[
           Text(
-            '请先在外部浏览器中打开原站并完成登录，再将下方要求的会话字段填入保存。',
+            _isOfficialWnacg
+                ? '请先在外部浏览器中打开原站并手动完成验证码与登录，再在下方「Cookie」栏粘贴完整的 Cookie 请求头值（只填名称=值对，可用分号分隔）并保存。'
+                : '请先在外部浏览器中打开原站并完成登录，再将下方要求的会话字段填入保存。',
             style: theme.textTheme.bodyMedium?.copyWith(
               color: cs.onSurfaceVariant,
               height: 1.45,
@@ -1397,6 +1412,15 @@ class _LoginSheetState extends State<LoginSheet> {
               decoration: InputDecoration(
                 border: const OutlineInputBorder(),
                 labelText: _externalFields[i],
+                hintText: _isWnacgCookieField(_externalFields[i])
+                    ? 'name1=value1; name2=value2'
+                    : null,
+                helperText: _isWnacgCookieField(_externalFields[i])
+                    ? '填写完整 Cookie 请求头值（只填名称=值对，可用分号分隔）'
+                    : null,
+                helperMaxLines: _isWnacgCookieField(_externalFields[i])
+                    ? 2
+                    : null,
                 suffixIcon: IconButton(
                   onPressed: _externalSubmitting
                       ? null

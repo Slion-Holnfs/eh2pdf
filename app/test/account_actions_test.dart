@@ -148,4 +148,101 @@ void main() {
     },
     skip: sdk == null,
   );
+  testWidgets(
+    'Picacg login offers account-specific settings and preserves the form after a connection failure',
+    (tester) async {
+      final previous = Config.dirOverride;
+      final temp = Directory.systemTemp.createTempSync('pica-login-route-');
+      Config.dirOverride = temp.path;
+      addTearDown(() {
+        Config.dirOverride = previous;
+        temp.deleteSync(recursive: true);
+      });
+      final cache = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
+        ..createSync(recursive: true);
+      File slot(String url, String version) => File(
+        p.join(
+          cache.path,
+          sha256
+              .convert(
+                utf8.encode(jsonEncode([veneraStorageUrl(url), version])),
+              )
+              .toString(),
+        ),
+      );
+      File(sdk!).copySync(
+        slot(
+          'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js',
+          '2.8.1',
+        ).path,
+      );
+      final port = await tester.runAsync(() async {
+        final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final port = server.port;
+        await server.close();
+        return port;
+      });
+      final src = VeneraSource(
+        'picacg',
+        'Picacg',
+        'fixture',
+        Uri.parse(defaultVeneraIndex).resolve('picacg.js').toString(),
+      );
+      slot(src.scriptUrl, src.version).writeAsStringSync('''
+      class Fixture extends ComicSource { key='picacg';
+        settings={base_url:{type:'input',title:'API 地址',default:'https://127.0.0.1:$port'}};
+        account={login:(u,p)=>Network.post(this.loadSetting('base_url')+'/auth/sign-in',{},JSON.stringify({u,p}))};
+      }
+    ''');
+      VeneraLibrary.instance.setAccountProxy(src, 'direct');
+      Future<void> waitFor(Finder finder) async {
+        for (var i = 0; i < 100 && finder.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(finder, findsWidgets);
+        await tester.pump(const Duration(milliseconds: 350));
+      }
+
+      Future<void> go(Finder target) async {
+        await waitFor(target);
+        await tester.ensureVisible(target.first);
+        await tester.tap(target.first);
+        await tester.pump(const Duration(milliseconds: 350));
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: VeneraAccountsPage(source: src),
+        ),
+      );
+      await go(find.text('账号登录'));
+      await waitFor(find.byType(TextField));
+      await tester.enterText(find.byType(TextField).first, 'test-user');
+      await tester.enterText(find.byType(TextField).last, 'test-password');
+      await go(find.widgetWithText(FilledButton, '登录'));
+      await waitFor(find.textContaining('TLS'));
+      expect(find.textContaining('127.0.0.1'), findsOneWidget);
+      expect(find.textContaining('flutter_qjs'), findsNothing);
+      await go(find.text('图源设置'));
+      await waitFor(find.text('API 地址'));
+      await go(find.text('保存'));
+      await waitFor(find.widgetWithText(FilledButton, '登录').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('API 地址'), findsNothing);
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        'test-user',
+      );
+      expect(
+        tester.widget<TextField>(find.byType(TextField).last).controller!.text,
+        'test-password',
+      );
+      expect(tester.takeException(), isNull);
+    },
+    skip: sdk == null,
+  );
 }

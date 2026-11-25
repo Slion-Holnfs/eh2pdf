@@ -12,6 +12,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart' show CancelToken;
+import 'package:eh2pdf_core/eh2pdf_core.dart' show SourceRequest;
 
 import '../services/search_tags.dart';
 import '../services/venera_library.dart';
@@ -190,6 +191,7 @@ class SourceBookLabel extends StatelessWidget {
     this.library,
     this.profileId,
     this.expanded = false,
+    this.showPageCount = true,
     this.onPageCountResolved,
   });
 
@@ -198,6 +200,7 @@ class SourceBookLabel extends StatelessWidget {
   final VeneraLibrary? library;
   final String? profileId;
   final bool expanded;
+  final bool showPageCount;
   final ValueChanged<int>? onPageCountResolved;
 
   static const int _compactMaxTags = 4;
@@ -536,8 +539,11 @@ class SourceBookLabel extends StatelessWidget {
     final identityKey = identityKeyOf(source, book, profileId: profileId);
     final effectiveLibrary = library ?? VeneraLibrary.instance;
     final trimmedComicId = book.id.trim();
-    final knownPageCount = _validPageCount(book.pageCount);
-    final showPageCount = knownPageCount != null || trimmedComicId.isNotEmpty;
+    final knownPageCount = showPageCount
+        ? _validPageCount(book.pageCount)
+        : null;
+    final showBookPageCount =
+        showPageCount && (knownPageCount != null || trimmedComicId.isNotEmpty);
 
     final titleStyle =
         (expanded ? theme.textTheme.titleMedium : theme.textTheme.titleSmall)
@@ -553,7 +559,7 @@ class SourceBookLabel extends StatelessWidget {
 
     final metaItems = <Widget>[
       if (rating != null) _SourceBookRating(rating: rating, expanded: expanded),
-      if (showPageCount)
+      if (showBookPageCount)
         SourceBookPageCount(
           key: ValueKey<String>('pageCount\u0000$identityKey'),
           source: source,
@@ -770,6 +776,7 @@ class SourceBookPageCount extends StatefulWidget {
     required this.comicId,
     this.library,
     this.profileId,
+    this.chapter,
     this.knownPageCount,
     this.expanded = false,
     this.onPageCountResolved,
@@ -779,6 +786,7 @@ class SourceBookPageCount extends StatefulWidget {
   final String comicId;
   final VeneraLibrary? library;
   final String? profileId;
+  final SourceRequest? chapter;
   final int? knownPageCount;
   final bool expanded;
   final ValueChanged<int>? onPageCountResolved;
@@ -792,6 +800,8 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
 
   int? _resolvedCount;
   _PageCountStatus _status = _PageCountStatus.idle;
+  VeneraPageCountFailure? _failureReason;
+  int? _failureStatusCode;
   int _requestSeq = 0;
   CancelToken? _cancelToken;
   Timer? _autoTimer;
@@ -805,11 +815,36 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
 
   String get _comicId => widget.comicId.trim();
 
-  String get _identityKey => SourceBookLabel._identityKeyForId(
-    widget.source,
-    _comicId,
-    profileId: widget.profileId,
-  );
+  static SourceRequest? _normalizeChapter(SourceRequest? chapter) {
+    if (chapter == null) return null;
+    return SourceBookLabel._str(chapter.chapterId).trim().isEmpty
+        ? null
+        : chapter;
+  }
+
+  static String _chapterIdentityKey(SourceRequest? chapter) {
+    final normalized = _normalizeChapter(chapter);
+    if (normalized == null) return '';
+    return '${SourceBookLabel._str(normalized.taskUri).trim()}\u0000'
+        '${SourceBookLabel._str(normalized.key).trim()}\u0000'
+        '${SourceBookLabel._str(normalized.scriptUrl).trim()}\u0000'
+        '${SourceBookLabel._str(normalized.version).trim()}\u0000'
+        '${SourceBookLabel._str(normalized.profileId).trim()}\u0000'
+        '${SourceBookLabel._str(normalized.comicId).trim()}\u0000'
+        '${SourceBookLabel._str(normalized.chapterId).trim()}\u0000'
+        '${SourceBookLabel._str(normalized.archiveId).trim()}\u0000'
+        '${SourceBookLabel._str(normalized.qualityValue).trim()}';
+  }
+
+  SourceRequest? get _chapter => _normalizeChapter(widget.chapter);
+
+  bool get _isChapter => _chapter != null;
+
+  String get _targetPageCountName => _isChapter ? '本章页数' : '作品总页数';
+
+  String get _identityKey =>
+      '${SourceBookLabel._identityKeyForId(widget.source, _comicId, profileId: widget.profileId)}\u0000'
+      '${_chapterIdentityKey(widget.chapter)}';
 
   int? get _effectiveCount =>
       SourceBookLabel._validPageCount(widget.knownPageCount) ?? _resolvedCount;
@@ -844,11 +879,9 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
   @override
   void didUpdateWidget(covariant SourceBookPageCount oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final oldIdentity = SourceBookLabel._identityKeyForId(
-      oldWidget.source,
-      oldWidget.comicId.trim(),
-      profileId: oldWidget.profileId,
-    );
+    final oldIdentity =
+        '${SourceBookLabel._identityKeyForId(oldWidget.source, oldWidget.comicId.trim(), profileId: oldWidget.profileId)}\u0000'
+        '${_chapterIdentityKey(oldWidget.chapter)}';
     final identityChanged =
         oldIdentity != _identityKey ||
         !identical(oldWidget.library ?? VeneraLibrary.instance, _library) ||
@@ -860,6 +893,7 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
       _stopAutoResolveTracking();
       _resolvedCount = null;
       _status = _PageCountStatus.idle;
+      _clearFailure();
       _autoAttempted = false;
       if (SourceBookLabel._validPageCount(widget.knownPageCount) == null) {
         _syncFromCache();
@@ -876,6 +910,7 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
       _cancelInFlight();
       _stopAutoResolveTracking();
       _status = _PageCountStatus.idle;
+      _clearFailure();
     } else if (_resolvedCount == null && _status == _PageCountStatus.idle) {
       _syncFromCache();
       if (_resolvedCount != null) {
@@ -898,11 +933,12 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
     final comicId = _comicId;
     if (comicId.isEmpty) return;
     final cached = SourceBookLabel._validPageCount(
-      _library.cachedPageCount(widget.source, comicId),
+      _library.cachedPageCount(widget.source, comicId, chapter: _chapter),
     );
     if (cached != null) {
       _resolvedCount = cached;
       _status = _PageCountStatus.idle;
+      _clearFailure();
     }
   }
 
@@ -1069,8 +1105,10 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
 
     final library = _library;
     final source = widget.source;
+    final chapter = _chapter;
+    final requestIdentity = _identityKey;
     final cached = SourceBookLabel._validPageCount(
-      library.cachedPageCount(source, comicId),
+      library.cachedPageCount(source, comicId, chapter: chapter),
     );
     if (cached != null) {
       _autoAttempted = true;
@@ -1098,9 +1136,15 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
           comicId,
           token,
           includeChapters: false,
+          chapter: chapter,
         ),
       );
-      if (!mounted || seq != _requestSeq || token.isCancelled) return;
+      if (!mounted ||
+          seq != _requestSeq ||
+          token.isCancelled ||
+          requestIdentity != _identityKey) {
+        return;
+      }
       if (identical(_cancelToken, token)) {
         _cancelToken = null;
       }
@@ -1113,12 +1157,101 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
         widget.onPageCountResolved?.call(resolved);
       }
     } catch (_) {
-      if (!mounted || seq != _requestSeq || token.isCancelled) return;
+      if (!mounted ||
+          seq != _requestSeq ||
+          token.isCancelled ||
+          requestIdentity != _identityKey) {
+        return;
+      }
       if (identical(_cancelToken, token)) {
         _cancelToken = null;
       }
       _autoInFlight = false;
     }
+  }
+
+  static int? _safeHttpStatusCode(int? statusCode) {
+    if (statusCode == null || statusCode < 100 || statusCode > 599) {
+      return null;
+    }
+    return statusCode;
+  }
+
+  void _clearFailure() {
+    _failureReason = null;
+    _failureStatusCode = null;
+  }
+
+  String _failureLabel() {
+    return switch (_failureReason) {
+      VeneraPageCountFailure.loginRequired => '需登录图源',
+      VeneraPageCountFailure.forbidden => '无访问权限',
+      VeneraPageCountFailure.notFound => '未找到该作品',
+      VeneraPageCountFailure.rateLimited => '请求被限流',
+      VeneraPageCountFailure.network => '网络连接失败',
+      VeneraPageCountFailure.server => '图源服务异常',
+      VeneraPageCountFailure.source => '图源读取失败',
+      null => '获取页数失败',
+    };
+  }
+
+  String _failureTooltip() {
+    final base = switch (_failureReason) {
+      VeneraPageCountFailure.loginRequired => '需登录或重新登录图源后再获取页数',
+      VeneraPageCountFailure.forbidden => '图源拒绝访问或当前账号无权限获取页数',
+      VeneraPageCountFailure.notFound => '图源未找到该作品，可能已下架或变更',
+      VeneraPageCountFailure.rateLimited => '图源请求过于频繁，请稍后重试',
+      VeneraPageCountFailure.network => '网络连接失败或超时，请检查网络后重试',
+      VeneraPageCountFailure.server => '图源服务器异常，请稍后重试',
+      VeneraPageCountFailure.source => '图源页面读取或解析失败，可稍后重试',
+      null => _isChapter ? '获取本章页数失败，请重试' : '获取作品总页数失败，请重试',
+    };
+    final statusCode = _failureStatusCode;
+    if (statusCode == null) {
+      return base;
+    }
+    return '$base（HTTP $statusCode）';
+  }
+
+  String _failureSemanticLabel(String label) {
+    final statusCode = _failureStatusCode;
+    final prefix = _failureReason == null ? label : '获取页数失败：$label';
+    if (statusCode == null) {
+      return prefix;
+    }
+    return '$prefix，HTTP $statusCode';
+  }
+
+  Widget _buildFailedStatus(TextStyle? secondaryStyle, ColorScheme cs) {
+    final label = _failureLabel();
+    return Wrap(
+      spacing: 4,
+      runSpacing: 2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Semantics(
+          liveRegion: true,
+          child: Tooltip(
+            message: _failureTooltip(),
+            excludeFromSemantics: true,
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              semanticsLabel: _failureSemanticLabel(label),
+              style: secondaryStyle?.copyWith(color: cs.error),
+            ),
+          ),
+        ),
+        _buildActionChip(
+          icon: const Icon(Icons.refresh_rounded),
+          label: '重试',
+          tooltip: '重试获取$_targetPageCountName',
+          semanticLabel: '重试获取$_targetPageCountName',
+          onPressed: _fetchPageCount,
+        ),
+      ],
+    );
   }
 
   Future<void> _fetchPageCount() async {
@@ -1131,14 +1264,17 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
 
     final library = _library;
     final source = widget.source;
+    final chapter = _chapter;
+    final requestIdentity = _identityKey;
     final cached = SourceBookLabel._validPageCount(
-      library.cachedPageCount(source, comicId),
+      library.cachedPageCount(source, comicId, chapter: chapter),
     );
     if (cached != null) {
       _cancelInFlight();
       setState(() {
         _resolvedCount = cached;
         _status = _PageCountStatus.idle;
+        _clearFailure();
       });
       widget.onPageCountResolved?.call(cached);
       return;
@@ -1150,17 +1286,29 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
     _cancelToken = token;
     setState(() {
       _status = _PageCountStatus.loading;
+      _clearFailure();
     });
 
     try {
       final resolved = SourceBookLabel._validPageCount(
-        await library.resolvePageCount(source, comicId, token),
+        await library.resolvePageCount(
+          source,
+          comicId,
+          token,
+          chapter: chapter,
+        ),
       );
-      if (!mounted || seq != _requestSeq || token.isCancelled) return;
+      if (!mounted ||
+          seq != _requestSeq ||
+          token.isCancelled ||
+          requestIdentity != _identityKey) {
+        return;
+      }
       if (identical(_cancelToken, token)) {
         _cancelToken = null;
       }
       setState(() {
+        _clearFailure();
         if (resolved != null) {
           _resolvedCount = resolved;
           _status = _PageCountStatus.idle;
@@ -1171,13 +1319,26 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
       if (resolved != null) {
         widget.onPageCountResolved?.call(resolved);
       }
-    } catch (_) {
-      if (!mounted || seq != _requestSeq || token.isCancelled) return;
+    } catch (error) {
+      if (!mounted ||
+          seq != _requestSeq ||
+          token.isCancelled ||
+          requestIdentity != _identityKey) {
+        return;
+      }
       if (identical(_cancelToken, token)) {
         _cancelToken = null;
       }
+      final failureReason = error is VeneraPageCountException
+          ? error.reason
+          : null;
+      final failureStatusCode = error is VeneraPageCountException
+          ? _safeHttpStatusCode(error.statusCode)
+          : null;
       setState(() {
         _status = _PageCountStatus.failed;
+        _failureReason = failureReason;
+        _failureStatusCode = failureStatusCode;
       });
     }
   }
@@ -1217,7 +1378,7 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
     final count = _effectiveCount;
     if (count != null) {
       return Text(
-        '共 $count 页',
+        _isChapter ? '本章 $count 页' : '共 $count 页',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: secondaryStyle,
@@ -1236,8 +1397,8 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
         child: _buildActionChip(
           icon: const Icon(Icons.auto_stories_outlined),
           label: '获取页数',
-          tooltip: '获取作品总页数',
-          semanticLabel: '获取作品总页数',
+          tooltip: '获取$_targetPageCountName',
+          semanticLabel: '获取$_targetPageCountName',
           onPressed: _fetchPageCount,
         ),
       ),
@@ -1256,8 +1417,8 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
               ),
             ),
             label: '获取页数中…',
-            tooltip: '正在获取作品总页数',
-            semanticLabel: '正在获取作品总页数',
+            tooltip: '正在获取$_targetPageCountName',
+            semanticLabel: '正在获取$_targetPageCountName',
             onPressed: null,
           ),
         ),
@@ -1279,35 +1440,13 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
           _buildActionChip(
             icon: const Icon(Icons.refresh_rounded),
             label: '重试',
-            tooltip: '重试获取作品总页数',
-            semanticLabel: '重试获取作品总页数',
+            tooltip: '重试获取$_targetPageCountName',
+            semanticLabel: '重试获取$_targetPageCountName',
             onPressed: _fetchPageCount,
           ),
         ],
       ),
-      _PageCountStatus.failed => Wrap(
-        spacing: 4,
-        runSpacing: 2,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              '获取页数失败',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: secondaryStyle?.copyWith(color: cs.error),
-            ),
-          ),
-          _buildActionChip(
-            icon: const Icon(Icons.refresh_rounded),
-            label: '重试',
-            tooltip: '重试获取作品总页数',
-            semanticLabel: '重试获取作品总页数',
-            onPressed: _fetchPageCount,
-          ),
-        ],
-      ),
+      _PageCountStatus.failed => _buildFailedStatus(secondaryStyle, cs),
     };
   }
 }

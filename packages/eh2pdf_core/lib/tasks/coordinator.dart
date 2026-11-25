@@ -176,6 +176,14 @@ class ConvertTask {
   bool _orderApproved = false;
   String? _pdfPassword;
   List<String> get reviewPages => UnmodifiableListView(_pages);
+  int? get chapterPageCount {
+    if (sourceRequest?.chapterId == null) return null;
+    if (_pages.isNotEmpty) return _pages.length;
+    // For a source task the coordinator sets filecount from this download.
+    final count = meta?.filecount;
+    return count != null && count > 0 ? count : null;
+  }
+
   String get displayTitle =>
       meta?.title ??
       sourceRequest?.title ??
@@ -951,6 +959,8 @@ class Coordinator {
         _active--;
         if (_disposed) return;
         if (imagePaths != null && _tasks.contains(task)) {
+          task.progressText = null;
+          task.frac = null;
           // 下载完成 → 进入封装队列(独立槽位),下载槽立刻腾给下一画廊
           if (_cancelRequested.contains(task.id)) {
             _finishCancelled(task);
@@ -1011,6 +1021,53 @@ class Coordinator {
     }
   }
 
+  Future<List<String>> _downloadFromSource(
+      ConvertTask task, CancelToken token) {
+    final download = sourceDownload ?? (throw StateError('此客户端未加载图源引擎'));
+    final request = task.sourceRequest!;
+    final dir = _sourceCache(task);
+    final meter = DownloadSpeedMeter(fromZero: true);
+    var position = '', speed = '';
+    void publish() {
+      if (token.isCancelled || _disposed) return;
+      task.progressText = [
+        if (position.isNotEmpty) position,
+        if (speed.isNotEmpty) speed
+      ].join(' · ');
+      _emit(task);
+    }
+
+    void progress(int done, int total) {
+      if (token.isCancelled || _disposed) return;
+      if (request.archiveId == null) {
+        task.pageDone = done;
+        task.pageTotal = total;
+        position = '$done / $total 页';
+      } else {
+        task.frac = total > 0 ? (done / total).clamp(0, 1) : null;
+        position = total > 0
+            ? '${humanReadableSize(done)} / ${humanReadableSize(total)}'
+            : humanReadableSize(done);
+      }
+      publish();
+    }
+
+    if (download is! MeteredSourceDownload) {
+      return download(request, dir, token, progress);
+    }
+    Timer? idle;
+    return download(request, dir, token, progress, onBytes: (received) {
+      if (received <= 0 || token.isCancelled || _disposed) return;
+      speed = meter.update(received);
+      publish();
+      idle?.cancel();
+      idle = Timer(const Duration(seconds: 2), () {
+        speed = meter.update(received);
+        publish();
+      });
+    }).whenComplete(() => idle?.cancel());
+  }
+
   /// 下载段:解析元数据 → 转前预览/确认 → 下载图片。
   /// 下载成功返回图片路径(由 [_pump] 调度进入封装段);其余情况返回
   /// null(paused/cancelled/failed 均已就地收尾状态)。
@@ -1046,16 +1103,16 @@ class Coordinator {
       }
       if (t.localFolder != null || t.sourceRequest != null) {
         t.stage = t.localFolder != null ? 'scanning' : 'downloading';
+        t.progressText = null;
+        t.frac = null;
+        if (t.sourceRequest?.archiveId != null) {
+          t.pageDone = 0;
+          t.pageTotal = 0;
+        }
         _emit(t);
         final pages = t.localFolder != null
             ? await folderImages(t.localFolder!)
-            : await (sourceDownload ?? (throw StateError('此客户端未加载图源引擎')))(
-                t.sourceRequest!, _sourceCache(t), token, (done, total) {
-                t.pageDone = done;
-                t.pageTotal = total;
-                t.progressText = '$done / $total';
-                _emit(t);
-              });
+            : await _downloadFromSource(t, token);
         if (pages.isEmpty && t.sourceRequest?.archiveId != null) {
           t.state = TaskState.done;
           t.stage = 'done';

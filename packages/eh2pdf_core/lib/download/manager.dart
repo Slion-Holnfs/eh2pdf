@@ -133,7 +133,7 @@ class DownloadManager {
     var last = -1024 * 1024;
     var lastTotal = -1;
     var lastReportAt = DateTime.fromMillisecondsSinceEpoch(0);
-    final speed = _SpeedMeter();
+    final speed = DownloadSpeedMeter();
     return (received, total) {
       final now = DateTime.now();
       final t = total ?? -1;
@@ -159,14 +159,13 @@ class DownloadManager {
 
   void Function(int)? _speedReporter(void Function(String text)? onSpeed) {
     if (onSpeed == null) return null;
-    final speed = _SpeedMeter();
-    var lastReportAt = DateTime.now();
+    final speed = DownloadSpeedMeter(fromZero: true);
+    final elapsed = Stopwatch()..start();
+    var lastReportMs = -500;
     return (received) {
-      final now = DateTime.now();
-      if (now.difference(lastReportAt) < const Duration(milliseconds: 500)) {
-        return;
-      }
-      lastReportAt = now;
+      final now = elapsed.elapsedMilliseconds;
+      if (now - lastReportMs < 500 || received <= 0) return;
+      lastReportMs = now;
       onSpeed(speed.update(received));
     };
   }
@@ -500,23 +499,27 @@ class DownloadManager {
   }
 }
 
-class _SpeedMeter {
-  var _lastAt = DateTime.now();
+class DownloadSpeedMeter {
+  DownloadSpeedMeter({bool fromZero = false}) : _initialized = fromZero;
+  final _elapsed = Stopwatch()..start();
+  int _lastAt = 0;
   var _lastBytes = 0;
   double _bytesPerSecond = 0;
-  bool _initialized = false;
+  bool _initialized;
 
   String update(int bytes) {
-    final now = DateTime.now();
+    final now = _elapsed.elapsedMicroseconds;
     if (!_initialized || bytes < _lastBytes) {
       _initialized = true;
       _lastAt = now;
       _lastBytes = bytes;
       _bytesPerSecond = 0;
     }
-    final elapsed = now.difference(_lastAt).inMilliseconds;
-    if (elapsed >= 300 && bytes >= _lastBytes) {
-      _bytesPerSecond = (bytes - _lastBytes) * 1000 / elapsed;
+    final elapsed = now - _lastAt;
+    if (elapsed >= 300000 || (_bytesPerSecond == 0 && bytes > _lastBytes)) {
+      _bytesPerSecond = (bytes - _lastBytes) *
+          Duration.microsecondsPerSecond /
+          (elapsed > 0 ? elapsed : 1);
       _lastBytes = bytes;
       _lastAt = now;
     }

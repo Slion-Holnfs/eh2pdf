@@ -76,6 +76,18 @@ void main() {
         res.cookies.add(
           Cookie('user', req.uri.queryParameters['id']!)..path = '/',
         );
+      } else if (path == '/encoded-count') {
+        final accepted = req.headers.value(HttpHeaders.acceptEncodingHeader) ?? '';
+        final plain = utf8.encode('{"page_count":77}');
+        if (accepted.contains('deflate')) {
+          res.headers.set(HttpHeaders.contentEncodingHeader, 'deflate');
+          res.add(zlib.encode(plain));
+        } else if (accepted.contains('gzip')) {
+          res.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
+          res.add(gzip.encode(plain));
+        } else {
+          res.add(plain);
+        }
       } else if (path == '/private') {
         if (!req.cookies.any((c) => c.name == 'user' && c.value == 'A')) {
           res.statusCode = 401;
@@ -411,6 +423,200 @@ void main() {
     },
     skip: sdk == null,
   );
+
+  test('known book count, selected chapter and pinned quality have independent caches', () async {
+    final s = fixture('scoped', """
+      settings={size:{type:'select',default:'normal'}};
+      comic={
+        loadInfo:async id=>{
+          await Network.get('$root/detail');
+          return {title:'Field guide',pageCount:83,chapters:{A:'Spring',B:'Autumn'}};
+        },
+        loadEp:async(_,ep)=>{
+          await Network.get('$root/ch/'+ep);
+          return {images:Array(ep==='A'?(this.loadSetting('size')==='compact'?2:3):7).fill('leaf')};
+        }
+      };
+    """);
+    SourceRequest request(String chapter, [String quality = 'normal']) =>
+        SourceRequest(
+          key: s.key,
+          version: s.version,
+          scriptUrl: s.scriptUrl,
+          comicId: 'album',
+          title: 'Field guide',
+          chapterId: chapter,
+          qualityKey: 'size',
+          qualityValue: quality,
+        );
+    Future<int?> count(SourceRequest? chapter) => library.resolvePageCount(
+      s,
+      'album',
+      CancelToken(),
+      includeChapters: false,
+      chapter: chapter,
+    );
+    expect(await count(null), 83);
+    expect(await Future.wait([count(request('A')), count(request('A'))]), [
+      3,
+      3,
+    ]);
+    expect(await count(request('B')), 7);
+    expect(await count(request('A', 'compact')), 2);
+    expect(library.cachedPageCount(s, 'album', chapter: request('A')), 3);
+    expect(library.cachedPageCount(s, 'album'), 83);
+    expect(received['/detail'], hasLength(1));
+    expect(received['/ch/A'], hasLength(2));
+    expect(received['/ch/B'], hasLength(1));
+    final other = s.withProfile(library.createAccount(s, 'Second').id);
+    expect(
+      library.cachedPageCount(other, 'album', chapter: request('A')),
+      isNull,
+    );
+  }, skip: sdk == null);
+
+  test('LANraragi metadata labels and numeric aliases describe the work, not list or chapter totals', () async {
+    final s = fixture('labels', """
+      rows=()=>({maxPage:900,comics:[
+        new Comic({id:'1',title:'One',description:'页数: 127 | Read later'}),
+        new Comic({id:'2',title:'Two',numPages:21}),
+        new Comic({id:'3',title:'Three',total_views:9000,description:'章节数: 8 | Views: 21'}),
+        new Comic({id:'4',title:'Four',pagecount:'1,024'}),
+        new Comic({id:'5',title:'Five',description:'Pages: 1,2'})
+      ]});
+      search={load:this.rows}; favorites={loadComics:this.rows};
+      comic={loadInfo:id=>new ComicDetails({title:'One',tags:id==='wn'?new Map([['頁數',['36頁']],['章節',['12']]]):{Pages:['127']}})};
+    """);
+    for (final page in [
+      await library.searchPage(s, 'leaf', 1),
+      await library.favorites(s),
+    ]) {
+      expect(page.books.map((b) => b.pageCount), [127, 21, null, 1024, null]);
+    }
+    expect(
+      await library.resolvePageCount(
+        s,
+        '1',
+        CancelToken(),
+        includeChapters: false,
+      ),
+      127,
+    );
+    expect(
+      await library.resolvePageCount(
+        s,
+        'wn',
+        CancelToken(),
+        includeChapters: false,
+      ),
+      36,
+    );
+  }, skip: sdk == null);
+
+  test('a failed refresh reports a safe reason and can be retried', () async {
+    final s = fixture('retrycount', """
+      comic={loadInfo:async()=>{
+        const r=await Network.get('$root/count-retry');
+        if(!this.loadData('seen')){
+          this.saveData('seen',true);
+          throw Error('HTTP 429 from https://invalid.example/?key=private-test-value');
+        }
+        return {title:'Leaves',pageCount:12};
+      }};
+    """);
+    await expectLater(
+      library.resolvePageCount(s, 'leaf', CancelToken()),
+      throwsA(
+        isA<VeneraPageCountException>()
+            .having(
+              (e) => e.reason,
+              'reason',
+              VeneraPageCountFailure.rateLimited,
+            )
+            .having((e) => e.statusCode, 'http', 429)
+            .having(
+              (e) => e.toString(),
+              'message',
+              isNot(contains('private-test-value')),
+            ),
+      ),
+    );
+    expect(await library.resolvePageCount(s, 'leaf', CancelToken()), 12);
+    expect(received['/count-retry'], hasLength(2));
+  }, skip: sdk == null);
+
+  final officialScripts =
+      Platform.environment['EH2PDF_VENERA_TEST_LOGIN_SOURCES'];
+  test('official JM keeps album totals in search, favorites and details without enumerating chapters', () async {
+    final url = Uri.parse(defaultVeneraIndex).resolve('jm.js').toString();
+    final s = VeneraSource('jm', 'JM', 'fixture', url);
+    final script = File(p.join(officialScripts!, 'jm.js')).readAsStringSync();
+    // Keep the official list and detail parsers. Replace only its external transport and login.
+    cache(
+      url,
+      'fixture',
+      script +
+          """
+      JM.prototype.init=function(){this.account.login=()=>true;};
+      Object.defineProperty(JM.prototype,'baseUrl',{get:()=>'$root'});
+      JM.prototype.get=async function(url){
+        await Network.get(url);
+        const row={id:51,name:'Field notes',author:'A',category:{},category_sub:{},total_photos:'1053'};
+        if(url.includes('/search?')) return JSON.stringify({content:[row],total:160});
+        if(url.includes('/favorite?')) return JSON.stringify({list:[row],total:20});
+        if(url.includes('/album?id=')) return JSON.stringify({name:'Field notes',total_photos:'1053',total_views:12000,
+          series:[{id:'41',sort:1},{id:'42',sort:2}]});
+        if(url.includes('/chapter?id=41')) return JSON.stringify({images:['a.jpg','b.jpg']});
+        throw Error('unexpected endpoint');
+      };
+    """,
+    );
+    await library.login(s, ['fixture', 'fixture']);
+    expect(
+      (await library.searchPage(s, 'leaf', 1)).books.single.pageCount,
+      1053,
+    );
+    expect(
+      (await library.favorites(s, folder: '0')).books.single.pageCount,
+      1053,
+    );
+    expect((await library.detailsById(s, 'jm51')).pageCount, 1053);
+    expect(
+      await library.resolvePageCount(
+        s,
+        '51',
+        CancelToken(),
+        includeChapters: false,
+      ),
+      1053,
+    );
+    expect(received.containsKey('/chapter'), isFalse);
+    final chapter = SourceRequest(
+      scriptUrl: url,
+      key: s.key,
+      version: s.version,
+      comicId: '51',
+      chapterId: '41',
+      title: 'Part one',
+    );
+    expect(
+      await library.resolvePageCount(s, '51', CancelToken(), chapter: chapter),
+      2,
+    );
+    expect(received['/chapter'], hasLength(1));
+  }, skip: sdk == null || officialScripts == null);
+
+  test('page counts remain readable when sources supply browser compression headers', () async {
+    final s = fixture('compression', """
+      comic={loadInfo:async id=>{
+        const r=await Network.get('$root/encoded-count',{'Accept-Encoding':id});
+        return {title:'Leaves',pageCount:JSON.parse(r.body).page_count};
+      }};
+    """);
+    for (final encodings in ['gzip, deflate, br, zstd', 'br', 'identity']) {
+      expect(await library.resolvePageCount(s, encodings, CancelToken()), 77);
+    }
+  }, skip: sdk == null);
 
   test(
     'gallery diagnostics report a signed-out profile without a site request',

@@ -81,6 +81,14 @@ typedef SourceDownload = Future<List<String>> Function(
     CancelToken cancel,
     void Function(int, int) progress);
 
+/// Cumulative network bytes for this attempt, excluding reused files and range offsets.
+typedef MeteredSourceDownload = Future<List<String>> Function(
+    SourceRequest request,
+    Directory destination,
+    CancelToken cancel,
+    void Function(int, int) progress,
+    {void Function(int received)? onBytes});
+
 final _numbers = RegExp(r'[0-9]+|[^0-9]+');
 int comparePageNames(String a, String b) {
   final left = _numbers.allMatches(a.toLowerCase()).iterator;

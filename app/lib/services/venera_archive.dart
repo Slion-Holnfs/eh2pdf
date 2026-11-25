@@ -21,6 +21,7 @@ extension _RuntimeArchives on _Runtime {
     String archiveId,
     Directory dir,
     void Function(int, int) progress,
+    void Function(int)? onChunk,
   ) async {
     dir.createSync(recursive: true);
     _atomic(File(p.join(dir.path, sourceCacheMarker)), [1]);
@@ -88,6 +89,9 @@ extension _RuntimeArchives on _Runtime {
             mode: append ? FileMode.append : FileMode.write,
           );
           var count = append ? offset : 0;
+          final progressTimer = Stopwatch()..start();
+          final knownTotal = total < 0 ? 0 : total;
+          progress(count, knownTotal);
           try {
             _write(state, {
               'url': url,
@@ -99,12 +103,17 @@ extension _RuntimeArchives on _Runtime {
               host.checkSession();
               count += bytes.length;
               if (count > limit) throw StateError('归档超过大小限制');
+              onChunk?.call(bytes.length);
               await sink.writeFrom(bytes);
-              progress(count, total < 0 ? 0 : total);
+              if (progressTimer.elapsedMilliseconds >= 350) {
+                progress(count, knownTotal);
+                progressTimer.reset();
+              }
             }
             if (total >= 0 && total != count) {
               throw const HttpException('归档下载不完整');
             }
+            progress(count, knownTotal);
           } finally {
             await sink.close();
           }

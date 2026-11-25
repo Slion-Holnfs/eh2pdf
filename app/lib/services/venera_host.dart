@@ -1,10 +1,15 @@
 part of 'venera_library.dart';
 
-Future<Uint8List> _readBody(HttpClientResponse response, int limit) async {
+Future<Uint8List> _readBody(
+  HttpClientResponse response,
+  int limit, {
+  void Function(int)? onChunk,
+}) async {
   final buffer = BytesBuilder(copy: false);
   await for (final chunk in response.timeout(const Duration(seconds: 45))) {
     if (buffer.length + chunk.length > limit) throw StateError('图源响应超过大小限制');
     buffer.add(chunk);
+    onChunk?.call(chunk.length);
   }
   return buffer.takeBytes();
 }
@@ -36,6 +41,8 @@ class _Host {
   final String? proxy;
   VeneraLoginConnectionException? loginConnectionError;
   PicacgLoginException? picacgLoginError;
+  void Function()? onCountProgress;
+  void Function(int)? onDownloadChunk;
   late Map? _wnacgBrowserAgent =
       _read(_slot(dir, 'data', '_wnacgAgent')) as Map?;
   final Directory dir, settingsDir;
@@ -119,6 +126,9 @@ class _Host {
   dynamic _dispatch(Map m) {
     File slot(String type, String key) => _slot(dir, type, key);
     switch (m['method']) {
+      case 'count_progress':
+        onCountProgress?.call();
+        return null;
       case 'probe_page':
         return _probePage(m['url'] as String);
       case 'probe_begin':
@@ -519,6 +529,7 @@ class _Host {
     var uri = _networkUri(m['url']),
         method = (m['http_method'] as String).toUpperCase();
     var data = m['data'];
+    final onChunk = onDownloadChunk;
     final headers = Map<String, dynamic>.from(m['headers'] ?? {});
     final picaLogin =
         source?.isOfficialPicacg == true &&
@@ -544,6 +555,30 @@ class _Host {
         );
       }
       for (final h in headers.entries) {
+        // Dart's HttpClient decodes gzip. A browser's broader Accept-Encoding
+        // can otherwise leave compressed bytes in a source's JSON or HTML text.
+        if (h.key.toLowerCase() == HttpHeaders.acceptEncodingHeader &&
+            m['bytes'] != true &&
+            streamTo == null &&
+            h.value != null) {
+          final values = h.value is List
+              ? (h.value as List).join(',')
+              : h.value.toString();
+          final supported = values
+              .split(',')
+              .map((v) => v.trim())
+              .where(
+                (v) => const {
+                  'gzip',
+                  'identity',
+                }.contains(v.split(';').first.trim().toLowerCase()),
+              );
+          req.headers.set(
+            h.key,
+            supported.isEmpty ? 'identity' : supported.join(', '),
+          );
+          continue;
+        }
         if (h.value != null &&
             !{
               'host',
@@ -663,7 +698,11 @@ class _Host {
         await streamTo(res);
         return {'status': res.statusCode};
       }
-      final bytes = await _readBody(res, maxBytes);
+      final bytes = await _readBody(
+        res,
+        maxBytes,
+        onChunk: res.statusCode >= 200 && res.statusCode < 300 ? onChunk : null,
+      );
       checkSession();
       final responseHeaders = <String, String>{};
       res.headers.forEach(

@@ -99,6 +99,9 @@ class _Runtime {
     if (source.isOfficialWnacg) {
       vm.evaluate('installWnacgBrowser(__source); void 0;');
     }
+    if (source._official('jm')) {
+      vm.evaluate('preserveJmCounts(__source); void 0;');
+    }
     final catalog = Uri.parse(defaultVeneraIndex);
     final scriptUrl = veneraFetchUrl(source.scriptUrl);
     if (source.key == 'nhentai' &&
@@ -123,9 +126,11 @@ class _Runtime {
     Directory dir,
     int concurrency,
     void Function(int, int) progress,
+    void Function(int)? onChunk,
   ) async {
     final urls = (await call('pages', [id, chapter]) as List).cast<String>();
     if (urls.isEmpty) throw StateError('图源返回空章节');
+    host.onDownloadChunk = onChunk;
     dir.createSync(recursive: true);
     _atomic(File(p.join(dir.path, sourceCacheMarker)), [1]);
     // Scripts that supply their own transport or image hook may share state.
@@ -255,7 +260,8 @@ function entries(value) {
 const titleFields = ['japaneseTitle','japanese_title','titleJapanese','title_japanese','titleJpn','title_jpn','titleJp','title_jp','titleJa','title_ja'];
 const japaneseLocales = ['ja','ja-JP','ja_JP','jp','japanese'];
 const chineseLocales = ['zh-Hans','zh_CN','zh-CN','zh','zh-hans','zh-TW','zh_TW','zh-Hant'];
-const countFields = ['pageCount','pagesCount','page_count','num_pages','filecount','totalPages','pages'];
+const countFields = ['pageCount','pagesCount','page_count','pages_count','pagecount','num_pages','numPages',
+  'filecount','totalPages','total_pages','total_photos','pages'];
 function preserveBookFields(ctor) {
   return new Proxy(ctor, {construct(target, args, newTarget) {
     const book = Reflect.construct(target, args, newTarget);
@@ -269,6 +275,44 @@ function preserveBookFields(ctor) {
 }
 Comic = preserveBookFields(Comic);
 ComicDetails = preserveBookFields(ComicDetails);
+
+// JM's decrypted album response contains the total for all chapters. Its
+// ComicDetails constructor keeps the series but discards that total.
+function preserveJmCounts(source) {
+  const comic = source.comic;
+  if (typeof source.get !== 'function' || typeof comic?.loadInfo !== 'function') return;
+  const counts = new Map(), get = source.get.bind(source), load = comic.loadInfo.bind(comic);
+  source.get = async (url, ...args) => {
+    const body = await get(url, ...args);
+    const album = /\/album\?id=(\d+)(?:&|$)/.exec(url);
+    if (!album || typeof body !== 'string') return body;
+    const data = JSON.parse(body);
+    if (!data || typeof data !== 'object') return body;
+    const count = positiveCount(data.total_photos);
+    if (count != null) counts.set(album[1], count);
+    // Recommendations are optional and some versions of the catalog map
+    // them unconditionally, before returning the otherwise valid album.
+    if (data.related_list == null && typeof data.name === 'string') {
+      data.related_list = [];
+      return JSON.stringify(data);
+    }
+    return body;
+  };
+  comic.loadInfo = async id => {
+    const book = await load(id);
+    const count = counts.get(String(id).replace(/^jm/i,''));
+    if (book && count != null) book.pageCount = count;
+    return book;
+  };
+  if (typeof source.parseComic === 'function') {
+    const parse = source.parseComic.bind(source);
+    source.parseComic = row => {
+      const book = parse(row), count = positiveCount(row?.total_photos);
+      if (book && count != null) book.pageCount = count;
+      return book;
+    };
+  }
+}
 
 function installGalleryFallback(source) {
   const comic = source.comic;
@@ -368,9 +412,30 @@ function preserveMangaDexNames(source) {
   };
 }
 function positiveCount(value) {
-  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
+  if (typeof value === 'string' && /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(value.trim())) {
+    value = value.trim().replace(/,/g,'');
+  } else if (typeof value !== 'number') return null;
   const count = Number(value);
   return Number.isSafeInteger(count) && count > 0 ? count : null;
+}
+function labeledPageCount(book) {
+  // Some sources (e.g. LANraragi) expose the count as a metadata tag or
+  // a labeled field in the summary. Ignore prose, chapter totals and views.
+  const label = /^(?:pages|page\s*count|[总總]?页数|[总總]?頁數)$/i;
+  if (book.tags && !Array.isArray(book.tags)) {
+    for (const [name,value] of entries(book.tags)) {
+      if (!label.test(name)) continue;
+      const field = Array.isArray(value) && value.length === 1 ? value[0] : value;
+      const count = positiveCount(typeof field === 'string'
+        ? field.trim().replace(/\s*(?:pages?|頁|页|張|张|P)$/i,'') : field);
+      if (count != null) return count;
+    }
+  }
+  if (typeof book.description === 'string') {
+    const match = /(?:^|[|\n])\s*(?:pages|page\s*count|[总總]?页数|[总總]?頁數)\s*[:：]\s*([\d,]+)\s*(?:页|頁|pages?)?\s*(?=[|\n]|$)/i.exec(book.description);
+    if (match) return positiveCount(match[1]);
+  }
+  return null;
 }
 function bookMetadata(book, page = {}, detail = false) {
   const clean = v => typeof v === 'string' ? v.trim() : '';
@@ -423,7 +488,7 @@ function bookMetadata(book, page = {}, detail = false) {
   return {
     japaneseTitle:clean(page.japaneseTitle)||japanese||
       (detail && officialGallery ? clean(book.subtitle)||clean(book.subTitle) : '')||null,
-    pageCount:counts.map(positiveCount).find(v=>v!=null) ?? null,
+    pageCount:counts.map(positiveCount).find(v=>v!=null) ?? labeledPageCount(book),
     cover:clean(book.cover)||page.cover||null, subtitle:clean(book.subtitle)||clean(book.subTitle)||page.subtitle||null,
     authors:[...authors], uploader:clean(book.uploader)||page.uploader||null,
     rating:page.rating ?? (Number.isFinite(n) && n>=0 && n<=5 ? n : null),
@@ -593,7 +658,16 @@ async function bookDetails(comic, input, linkHost, countOnly = false) {
   return [String(id), defaultTitle(book,id), chapters, bookMetadata(book, page ?? {}, true)];
 }
 
-async function galleryPageCount(comic,id,includeChapters) {
+async function chapterPageCount(comic,id,chapter) {
+  if (typeof comic?.loadEp !== 'function') return null;
+  const images = (await comic.loadEp(id,chapter))?.images;
+  return Array.isArray(images) && images.length && images.every(image=>typeof image === 'string' && image.trim())
+    ? images.length : null;
+}
+
+async function galleryPageCount(comic,id,includeChapters,chapterId) {
+  if (chapterId != null) return chapterPageCount(comic,id,chapterId);
+  if (typeof comic?.loadInfo !== 'function') return includeChapters ? chapterPageCount(comic,id,null) : null;
   const [, , chapters, metadata] = await bookDetails(comic,id,null,true);
   if (metadata.pageCount != null) return metadata.pageCount;
   if (!includeChapters || typeof comic.loadEp !== 'function') return null;
@@ -602,10 +676,10 @@ async function galleryPageCount(comic,id,includeChapters) {
   // Reader hooks may share session state. Use the source's reading order and
   // return no total if even one chapter couldn't supply a complete manifest.
   for (const chapter of ids) {
-    const images = (await comic.loadEp(id,chapter))?.images;
-    if (!Array.isArray(images) || images.length === 0 ||
-        images.some(image=>typeof image !== 'string' || !image.trim())) return null;
-    total += images.length;
+    const count = await chapterPageCount(comic,id,chapter);
+    if (count == null) return null;
+    total += count;
+    sdkSendMessage({method:'count_progress'});
   }
   return total;
 }

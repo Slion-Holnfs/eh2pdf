@@ -2,6 +2,7 @@ import 'vault_fixture.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:archive/archive.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
@@ -65,6 +66,58 @@ void main() {
     expect(calls, 1);
     await coord.dispose();
   });
+
+  for (final archive in [false, true]) {
+    test(
+        'source task shows active transfer speed before the first page, archive=$archive',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('meter-source-');
+      addTearDown(() => dir.delete(recursive: true));
+      final first = Completer<void>(), finish = Completer<void>();
+      final file = File(p.join(dir.path, 'leaf.png'))
+        ..writeAsBytesSync(img.encodePng(img.Image(width: 3, height: 2)));
+      Future<List<String>> download(SourceRequest req, Directory dest,
+          CancelToken cancel, void Function(int, int) progress,
+          {void Function(int)? onBytes}) async {
+        progress(archive ? 8192 : 0, archive ? 0 : 3);
+        onBytes!(1024);
+        progress(archive ? 9216 : 0, archive ? 0 : 3);
+        first.complete();
+        await finish.future;
+        return [file.path];
+      }
+
+      final coord = Coordinator(
+          config: Config(),
+          jobsDir: dir.path,
+          persistJobs: false,
+          sourceDownload: download);
+      addTearDown(coord.dispose);
+      final task = coord.submitSource(
+          SourceRequest(
+              key: 'leaf',
+              version: '1',
+              scriptUrl: 'https://example.test/leaf.js',
+              title: 'Leaf',
+              comicId: '7',
+              archiveId: archive ? 'zip' : null),
+          const ConvertOptions(reviewPages: true));
+      await first.future.timeout(const Duration(seconds: 5));
+      expect(task.progressText, matches(RegExp(r'[1-9][0-9.]* ?[A-Za-z]+/s')));
+      expect(task.progressText,
+          contains(archive ? humanReadableSize(9216) : '0 / 3'));
+      expect(task.pageDone, 0);
+      expect(task.pageTotal, archive ? 0 : 3);
+      expect(task.frac, isNull);
+      if (!archive) {
+        await Future<void>.delayed(const Duration(milliseconds: 2100));
+        expect(task.progressText, endsWith('0 B/s'));
+      }
+      finish.complete();
+      await waitFor(task, TaskState.awaitingConfirm);
+      expect(task.progressText, isNot(contains('/s')));
+    });
+  }
 
   test(
       'enhanced gallery jobs resolve the pinned Venera profile and never fall back to CLI accounts',

@@ -837,8 +837,9 @@ class VeneraLibrary {
     SourceRequest request,
     Directory destination,
     CancelToken cancel,
-    void Function(int, int) progress,
-  ) async {
+    void Function(int, int) progress, {
+    void Function(int received)? onBytes,
+  }) async {
     final s = VeneraSource(
       request.key,
       request.key,
@@ -857,6 +858,7 @@ class VeneraLibrary {
           request.qualityKey!: request.qualityValue,
       },
       progress: progress,
+      onBytes: onBytes,
     );
     return (result as List).cast<String>();
   }
@@ -928,6 +930,7 @@ Future<dynamic> _runSource(
   Directory? session,
   Map<String, Object?> taskSettings = const {},
   void Function(int, int)? progress,
+  void Function(int)? onBytes,
 }) async {
   final base = Directory(root);
   final generation = _accountGeneration(base, s, allowDisabled: op == 'logout');
@@ -965,6 +968,10 @@ Future<dynamic> _runSource(
         if (interrupted != null) control!.send(null);
       case 'progress':
         if (interrupted == null) progress?.call(event[1], event[2]);
+      case 'bytes':
+        if (interrupted == null) onBytes?.call(event[1]);
+      case 'heartbeat':
+        break;
       case 'result':
         if (interrupted != null) {
           result.completeError(interrupted!);
@@ -1010,6 +1017,7 @@ Future<dynamic> _runSource(
         taskSettings,
         generation,
         CredentialVault.isolateKey,
+        onBytes != null,
       ],
       onError: port.sendPort,
       onExit: port.sendPort,
@@ -1046,12 +1054,30 @@ Future<void> _sourceWorker(List request) async {
     allowDisabled: request[2] == 'logout',
   );
   final control = ReceivePort();
+  if (request[2] == 'pageCount') {
+    runtime.host.onCountProgress = () => port.send(['heartbeat', null]);
+  }
   final interrupted = Completer<void>();
   control.listen((_) {
     runtime.host.stop();
     if (!interrupted.isCompleted) interrupted.complete();
   });
   port.send(['control', control.sendPort]);
+  var received = 0, sent = 0;
+  final sinceReport = Stopwatch()..start();
+  void reportBytes() {
+    if (received == sent) return;
+    port.send(['bytes', received]);
+    sent = received;
+    sinceReport.reset();
+  }
+
+  void addBytes(int length) {
+    received += length;
+    if (sent == 0 || sinceReport.elapsedMilliseconds >= 350) reportBytes();
+  }
+
+  final onChunk = request[11] == true ? addBytes : null;
   Future<dynamic> run() async {
     runtime.host.checkSession();
     await runtime.open();
@@ -1065,6 +1091,7 @@ Future<void> _sourceWorker(List request) async {
           a[3],
           Directory(a[2]),
           (i, n) => port.send(['progress', i, n]),
+          onChunk,
         );
       }
       return runtime.download(
@@ -1073,6 +1100,7 @@ Future<void> _sourceWorker(List request) async {
         Directory(a[2]),
         network.pageConcurrency,
         (i, n) => port.send(['progress', i, n]),
+        onChunk,
       );
     }
     if (request[2] == 'thumbnail') {
@@ -1120,6 +1148,7 @@ Future<void> _sourceWorker(List request) async {
   } catch (e) {
     response = ['error', e.toString()];
   }
+  reportBytes();
   control.close();
   Isolate.exit(port, response);
 }

@@ -351,6 +351,7 @@ class AahClient {
           mode:
               downloaded == 0 ? FileMode.writeOnly : FileMode.writeOnlyAppend);
       try {
+        onBytes?.call(downloaded, total);
         await for (final chunk in body.stream) {
           if (cancelToken?.isCancelled ?? false) {
             throw const DownloadInterrupt();

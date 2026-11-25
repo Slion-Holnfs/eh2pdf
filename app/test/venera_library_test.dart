@@ -1133,30 +1133,187 @@ class Fixture extends ComicSource {
       comicId: 'book',
       archiveId: id,
     );
+    final bytes = <int>[], positions = <(int, int)>[];
     final images = await library.download(
       request('zip'),
       dir,
       CancelToken(),
-      (_, _) {},
+      (done, total) => positions.add((done, total)),
+      onBytes: bytes.add,
     );
+    final archiveSize = await File(p.join(dir.path, '.venera-archive.zip')).length();
+    expect(bytes.last, archiveSize);
+    expect(positions.last.$1, archiveSize);
+    bytes.clear();
     expect(images.map(p.basename), [
       'archive-000001.png',
       'archive-000002.png',
     ]);
     expect(await File(images.first).readAsBytes(), image);
     expect(
-      await library.download(request('zip'), dir, CancelToken(), (_, _) {}),
+      await library.download(request('zip'), dir, CancelToken(), (_, _) {}, onBytes: bytes.add),
       images,
     );
     expect(served, 1);
     expect(await clearSourcePages(dir), isPositive);
     expect(dir.existsSync(), isFalse);
     expect(
-      await library.download(request('remote'), dir, CancelToken(), (_, _) {}),
+      await library.download(request('remote'), dir, CancelToken(), (_, _) {}, onBytes: bytes.add),
       isEmpty,
     );
     expect(served, 1);
+    expect(bytes, isEmpty);
   }, skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false);
+
+  test('a resumed source archive meters only the new bytes arriving over the connection', () async {
+    await seedSdk();
+    final zip = ar.ZipEncoder().encode(
+      ar.Archive()..addFile(ar.ArchiveFile.bytes('leaf.png', image)),
+    );
+    final split = zip.length ~/ 2;
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final hold = Completer<void>(), started = Completer<void>();
+    final ranges = <String?>[];
+    origin.listen((req) async {
+      final res = req.response;
+      final range = req.headers.value('range');
+      ranges.add(range);
+      res.bufferOutput = false;
+      res.headers.set('etag', '"fixture"');
+      try {
+        if (range == null) {
+          res.contentLength = zip.length;
+          res.add(zip.sublist(0, split));
+          await res.flush();
+          await hold.future;
+          res.add(zip.sublist(split));
+        } else {
+          res.statusCode = 206;
+          res.headers.set(
+            'content-range',
+            'bytes $split-${zip.length - 1}/${zip.length}',
+          );
+          res.contentLength = zip.length - split;
+          res.add(zip.sublist(split));
+        }
+        await res.close();
+      } on IOException {
+        // The initial connection is deliberately cancelled mid-response.
+      }
+    });
+    addTearDown(() async {
+      if (!hold.isCompleted) hold.complete();
+      await origin.close(force: true);
+    });
+    final s = seedSource(
+      'ranged',
+      """comic={archive:{getDownloadUrl:()=> 'http://127.0.0.1:${origin.port}/leaf.zip'}};""",
+    );
+    final request = SourceRequest(
+      key: s.key,
+      version: s.version,
+      scriptUrl: s.scriptUrl,
+      comicId: 'leaves',
+      title: 'Leaves',
+      archiveId: 'zip',
+    );
+    final dest = Directory(p.join(temp.path, 'partial'));
+    final cancel = CancelToken();
+    final first = library.download(
+      request,
+      dest,
+      cancel,
+      (_, _) {},
+      onBytes: (n) {
+        if (n == split && !started.isCompleted) started.complete();
+      },
+    );
+    await started.future.timeout(const Duration(seconds: 5));
+    final part = File(p.join(dest.path, '.venera-archive.part'));
+    for (
+      var i = 0;
+      i < 100 && (!part.existsSync() || part.lengthSync() != split);
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(part.lengthSync(), split);
+    final interrupted = expectLater(first, throwsA(isA<DioException>()));
+    cancel.cancel();
+    await interrupted;
+    hold.complete();
+    final reports = <int>[], positions = <(int, int)>[];
+    final files = await library.download(
+      request,
+      dest,
+      CancelToken(),
+      (a, b) => positions.add((a, b)),
+      onBytes: reports.add,
+    );
+    expect(ranges, [null, 'bytes=$split-']);
+    expect(positions.first, (split, zip.length));
+    expect(positions.last, (zip.length, zip.length));
+    expect(reports.last, zip.length - split);
+    expect(await File(files.single).readAsBytes(), image);
+  }, skip: sdk == null);
+
+  test('speed is observable while a single image is still in flight', () async {
+    await seedSdk();
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final hold = Completer<void>(), first = Completer<int>();
+    final split = image.length ~/ 2;
+    origin.listen((req) async {
+      final res = req.response;
+      res.bufferOutput = false;
+      res.add(image.sublist(0, split));
+      await res.flush();
+      await hold.future;
+      res.add(image.sublist(split));
+      await res.close();
+    });
+    addTearDown(() async {
+      if (!hold.isCompleted) hold.complete();
+      await origin.close(force: true);
+    });
+    final s = seedSource(
+      'streamed',
+      """comic={loadEp:()=>({images:['http://127.0.0.1:${origin.port}/leaf.png']})};""",
+    );
+    final req = SourceRequest(
+      key: s.key,
+      version: s.version,
+      scriptUrl: s.scriptUrl,
+      comicId: '1',
+      title: 'Leaf',
+    );
+    final dest = Directory(p.join(temp.path, 'streamed'));
+    final progress = <int>[], totals = <int>[];
+    final downloading = library.download(
+      req,
+      dest,
+      CancelToken(),
+      (done, _) => progress.add(done),
+      onBytes: (n) {
+        totals.add(n);
+        if (!first.isCompleted) first.complete(n);
+      },
+    );
+    expect(await first.future.timeout(const Duration(seconds: 5)), split);
+    expect(progress, [0]);
+    hold.complete();
+    await downloading;
+    expect(totals.last, image.length);
+    expect(progress, [0, 1]);
+    totals.clear();
+    await library.download(
+      req,
+      dest,
+      CancelToken(),
+      (_, _) {},
+      onBytes: totals.add,
+    );
+    expect(totals, isEmpty);
+  }, skip: sdk == null);
 
   test('migrates old account IDs, keeps metadata source-scoped and allows a clean guest', () async {
     final src = VeneraSource('shared', 'first', '1', '$root/one.js');
@@ -1321,7 +1478,7 @@ class Fixture extends ComicSource {
           await res.close();
         });
         try {
-          final progress = <int>[];
+          final progress = <int>[], bytes = <int>[];
           final download = library.download(
             SourceRequest(
               key: 'sched',
@@ -1333,10 +1490,12 @@ class Fixture extends ComicSource {
             Directory(p.join(temp.path, 'ordered')),
             CancelToken(),
             (done, total) => progress.add(done),
+            onBytes: bytes.add,
           );
           if (mode == 'failure') {
             await expectLater(download, throwsA(isA<StateError>()));
             expect(started, [0]);
+            expect(bytes, isEmpty);
             return;
           }
           if (mode == 'plain') {
@@ -1347,6 +1506,8 @@ class Fixture extends ComicSource {
           final files = await download;
           expect(peak, mode == 'plain' ? 2 : 1);
           expect(progress, [0, 1, 2, 3, 4, 5]);
+          expect(bytes.last, images.fold<int>(0, (n, page) => n + page.length));
+          expect(bytes, orderedEquals(bytes.toSet().toList()..sort()));
           for (var i = 0; i < files.length; i++) {
             expect(await File(files[i]).readAsBytes(), images[i]);
           }

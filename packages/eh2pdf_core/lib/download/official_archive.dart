@@ -202,6 +202,7 @@ class OfficialArchiver {
             part.openWrite(mode: offset > 0 ? FileMode.append : FileMode.write);
         var written = offset;
         try {
+          onBytes?.call(written, total);
           await for (final chunk in body.stream) {
             if (cancelToken?.isCancelled ?? false) {
               throw const DownloadInterrupt();

@@ -3,7 +3,8 @@ library;
 
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tray_manager/tray_manager.dart';
@@ -34,6 +35,14 @@ class PlatformServices {
   static const _foregroundIcon = NotificationIcon(
     metaDataName: 'org.slion.eh2pdf.NOTIFICATION_ICON',
   );
+
+  static Future<void> copyPassword(String password) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      return const MethodChannel('org.slion.eh2pdf/device')
+          .invokeMethod<void>('copyPassword', password);
+    }
+    return Clipboard.setData(ClipboardData(text: password));
+  }
 
   static Future<void> init() async {
     await _initNotifications();

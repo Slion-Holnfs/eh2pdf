@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
+import '../platform/services.dart';
+
 /// Displays a modal sheet to enter, generate, or pick a PDF password.
 /// Returns the confirmed password, or `null` when cancelled or dismissed.
 Future<String?> showPdfPasswordSheet(BuildContext context) {
@@ -25,6 +27,7 @@ class _PdfPasswordSheet extends StatefulWidget {
 
 class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
   static const int _maxBytes = 127;
+  static const String _copyFailedStatus = '复制失败，请重试';
   static const PdfPasswordStore _store = PdfPasswordStore();
 
   final TextEditingController _pwdCtrl = TextEditingController();
@@ -44,6 +47,7 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
   String? _genError;
   String? _favError;
   String? _status;
+  int _copyRequestId = 0;
 
   @override
   void dispose() {
@@ -90,6 +94,7 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
 
   void _applyPassword(String password, String message) {
     setState(() {
+      _copyRequestId++;
       _pwdCtrl.value = TextEditingValue(
         text: password,
         selection: TextSelection.collapsed(offset: password.length),
@@ -132,6 +137,7 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
   void _onRememberChanged(bool value) {
     _store.setRememberLast(value);
     setState(() {
+      _copyRequestId++;
       _rememberLast = _store.rememberLast;
       _last = _rememberLast ? _store.last : null;
       _status = value ? null : '已关闭记住上次密码并清除记录';
@@ -152,6 +158,7 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
     final bool existed = _favorites.containsKey(name);
     _store.saveFavorite(name, pwd);
     setState(() {
+      _copyRequestId++;
       _favorites = Map<String, String>.from(_store.favorites);
       _favCtrl.clear();
       _favError = null;
@@ -162,9 +169,29 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
   void _removeFavorite(String name) {
     _store.removeFavorite(name);
     setState(() {
+      _copyRequestId++;
       _favorites = Map<String, String>.from(_store.favorites);
       _status = '已删除收藏「$name」';
     });
+  }
+
+  Future<void> _copyPassword() async {
+    final String pwd = _pwdCtrl.text;
+    if (pwd.isEmpty) {
+      return;
+    }
+    final int requestId = ++_copyRequestId;
+    bool copied = false;
+    try {
+      await PlatformServices.copyPassword(pwd);
+      copied = true;
+    } on Object {
+      copied = false;
+    }
+    if (!mounted || requestId != _copyRequestId || _pwdCtrl.text != pwd) {
+      return;
+    }
+    setState(() => _status = copied ? '已复制到剪贴板' : _copyFailedStatus);
   }
 
   void _confirm() {
@@ -319,6 +346,7 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
               enableIMEPersonalizedLearning: false,
               textInputAction: TextInputAction.done,
               onChanged: (String _) => setState(() {
+                _copyRequestId++;
                 _submittedEmpty = false;
                 _favError = null;
                 _status = null;
@@ -344,13 +372,29 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
                 ),
               ),
             ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Tooltip(
+                message: '复制密码',
+                excludeFromSemantics: true,
+                child: FilledButton.tonalIcon(
+                  key: const ValueKey<String>('copyPdfPassword'),
+                  onPressed: pwd.isNotEmpty ? _copyPassword : null,
+                  icon: const Icon(Icons.content_copy_outlined),
+                  label: const Text('复制密码'),
+                ),
+              ),
+            ),
             if (_status != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   _status!,
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.primary,
+                    color: _status == _copyFailedStatus
+                        ? scheme.error
+                        : scheme.primary,
                   ),
                 ),
               ),

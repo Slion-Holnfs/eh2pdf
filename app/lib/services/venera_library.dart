@@ -20,6 +20,7 @@ import 'package:uuid/uuid.dart';
 
 import 'browser_login_snapshot.dart';
 import 'search_history.dart';
+import 'source_transport.dart';
 
 part 'venera_accounts.dart';
 part 'venera_archive.dart';
@@ -46,6 +47,12 @@ class VeneraSource {
   String get identityUrl => veneraStorageUrl(scriptUrl);
   bool get isEhGallery =>
       key == 'ehentai' && veneraFetchUrl(scriptUrl) == officialGalleryScript;
+  bool _official(String id) =>
+      key == id &&
+      veneraFetchUrl(scriptUrl) ==
+          Uri.parse(defaultVeneraIndex).resolve('$id.js').toString();
+  bool get isOfficialPicacg => _official('picacg');
+  bool get isOfficialWnacg => _official('wnacg');
   VeneraSource withProfile(String id) => VeneraSource(
     key,
     name,
@@ -189,6 +196,17 @@ class VeneraPage {
   final bool hasMore;
 }
 
+class VeneraLoginConnectionException implements Exception {
+  const VeneraLoginConnectionException(
+    this.host, {
+    required this.certificateFailure,
+  });
+  final String host;
+  final bool certificateFailure;
+  @override
+  String toString() => 'TLS connection to $host failed';
+}
+
 /// Pins the account and its previous session when the browser is opened.
 class VeneraBrowserLogin {
   VeneraBrowserLogin._(this.url, this._accept);
@@ -273,15 +291,11 @@ _NetworkSettings _networkSettings([String? proxy]) {
   );
 }
 
-HttpClient _client(_NetworkSettings settings) {
+HttpClient _client(_NetworkSettings settings, {bool picacg = false}) {
   final http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 20)
     ..userAgent = settings.userAgent ?? EhSession.defaultUserAgent;
-  final proxy = settings.proxy;
-  if (proxy != null) {
-    final directive = EhClient.proxyDirective(proxy);
-    if (directive != null) http.findProxy = (_) => directive;
-  }
+  configureSourceTransport(http, settings.proxy, picacg: picacg);
   return http;
 }
 
@@ -645,8 +659,14 @@ class VeneraLibrary {
         : _webFields(_networkUri(spec['url'] as String));
   }
 
-  Future<void> loginWebSession(VeneraSource s, Map<String, String> values) =>
-      _signIn(s, 'webLogin', [values]);
+  Future<void> loginWebSession(
+    VeneraSource s,
+    Map<String, String> values, {
+    String? expectedUrl,
+  }) => _signIn(s, 'webLogin', [
+    values,
+    if (expectedUrl != null) _networkUri(expectedUrl).origin,
+  ]);
 
   Future<VeneraBrowserLogin> beginBrowserLogin(VeneraSource s) async {
     if (s.profileId == guestProfileId) throw StateError('请选择用于登录的账号');
@@ -879,6 +899,14 @@ Future<dynamic> _runSource(
         }
       case 'error':
         result.completeError(interrupted ?? StateError(event[1]));
+      case 'loginConnection':
+        result.completeError(
+          interrupted ??
+              VeneraLoginConnectionException(
+                event[1] as String,
+                certificateFailure: event[2] == true,
+              ),
+        );
       default:
         result.completeError(StateError(event.first.toString()));
     }
@@ -983,7 +1011,18 @@ Future<void> _sourceWorker(List request) async {
       ]),
     ];
   } catch (e) {
-    response = ['error', e.toString()];
+    final failure = runtime.host.loginConnectionError;
+    if (request[2] == 'login' && failure != null) {
+      response = ['loginConnection', failure.host, failure.certificateFailure];
+    } else {
+      final webLogin =
+          runtime.source.isOfficialWnacg &&
+          (request[2] == 'browserLogin' || request[2] == 'webLogin');
+      response = [
+        'error',
+        webLogin ? e.toString().split('\n').first : e.toString(),
+      ];
+    }
   }
   try {
     await runtime.close();

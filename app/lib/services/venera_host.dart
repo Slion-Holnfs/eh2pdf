@@ -28,8 +28,15 @@ class _Host {
     this.taskSettings,
     this.validateAccount, {
     this.gallery,
+    this.source,
+    this.proxy,
   }) : cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
   final _GalleryDocuments? gallery;
+  final VeneraSource? source;
+  final String? proxy;
+  VeneraLoginConnectionException? loginConnectionError;
+  late Map? _wnacgBrowserAgent =
+      _read(_slot(dir, 'data', '_wnacgAgent')) as Map?;
   final Directory dir, settingsDir;
   final _Cookies cookies;
   final HttpClient http;
@@ -166,6 +173,11 @@ class _Host {
         return null;
       case 'import_web_session':
         return importWebSession(m);
+      case 'wnacg_session':
+        if (source?.isOfficialWnacg != true) {
+          throw UnsupportedError('wnacg_session');
+        }
+        return _wnacgSession(m);
       case 'browser_page':
         checkSession();
         final page = m['page'] as Map;
@@ -329,19 +341,182 @@ class _Host {
     };
   }
 
+  Future<bool> _wnacgSession(Map request) async {
+    checkSession();
+    final site = _networkUri(request['url']);
+    if (request['expectedOrigin'] != null &&
+        site.origin != request['expectedOrigin']) {
+      throw StateError('登录站点已变更，请重新打开登录页');
+    }
+    final browserPage = request['page'] as Map?;
+    if (browserPage != null) {
+      final pageUrl = _networkUri(browserPage['url']);
+      if (pageUrl.origin != site.origin ||
+          browserPage['hasLoginForm'] == true) {
+        return false;
+      }
+      final agent = browserPage['userAgent'];
+      if (agent is String &&
+          agent.isNotEmpty &&
+          agent.length <= 512 &&
+          !agent.contains(RegExp(r'[\x00-\x1f\x7f]'))) {
+        _wnacgBrowserAgent = {'origin': site.origin, 'value': agent};
+        _write(_slot(dir, 'data', '_wnacgAgent'), _wnacgBrowserAgent);
+      }
+    }
+    final header = request['cookie'] as String?;
+    if (header != null) {
+      // Import request cookies for this host only. Session publication is transactional.
+      var value = header.trim();
+      if (value.toLowerCase().startsWith('cookie:')) {
+        value = value.substring(7).trim();
+      }
+      if (value.isEmpty ||
+          value.length > 16384 ||
+          value.contains(RegExp(r'[\r\n]'))) {
+        throw const FormatException('Cookie 格式无效');
+      }
+      for (final item in value.split(';')) {
+        if (item.trim().isEmpty) continue;
+        final i = item.indexOf('=');
+        if (i < 1) throw const FormatException('Cookie 格式无效');
+        late Cookie cookie;
+        try {
+          cookie =
+              Cookie(item.substring(0, i).trim(), item.substring(i + 1).trim())
+                ..path = '/'
+                ..secure = site.isScheme('https');
+        } catch (_) {
+          throw const FormatException('Cookie 格式无效');
+        }
+        cookies.store(site, cookie);
+      }
+    }
+    final target = site.resolve('/users-users_fav.html');
+    final sessionCookies = cookies.forUrl(target);
+    if (sessionCookies.isEmpty) return false;
+    // A signed-in page in the isolated browser provides direct evidence when
+    // the site challenges a separate HTTP client. Clearance alone proves nothing.
+    final browserConfirmed =
+        browserPage?['hasAccountLogout'] == true &&
+        sessionCookies.any(
+          (c) =>
+              (c['value'] as String).isNotEmpty &&
+              !RegExp(
+                r'^(?:cf_|__cf|_ga|_gid|_gat)',
+                caseSensitive: false,
+              ).hasMatch(c['name']),
+        );
+    for (final uri in [target, site.resolve('/users-addfav-id-210814.html')]) {
+      final result = await network(
+        {'url': uri.toString(), 'http_method': 'GET'},
+        maxBytes: 4 << 20,
+        sameOrigin: true,
+      );
+      final status = result['status'] as int;
+      if (status == 401) return false;
+      if (status == 404) continue;
+      if (status != 200) {
+        if (browserConfirmed &&
+            (status == 403 || status == 429 || status == 503)) {
+          return true;
+        }
+        throw HttpException('HTTP $status', uri: uri);
+      }
+      final page = html.parse(result['body'] as String);
+      final landing = _networkUri(result['url']);
+      if (landing.path.startsWith('/users-login') ||
+          page.querySelector(
+                'input[name="login_pass"], form[action*="users-check_login"]',
+              ) !=
+              null ||
+          (page.body?.text.contains('您沒有權限，需要登錄') ?? false)) {
+        return false;
+      }
+      for (final link in page.querySelectorAll('a[href*="users-logout"]')) {
+        final href = Uri.tryParse(link.attributes['href']!);
+        if (href == null) continue;
+        final url = landing.resolveUri(href);
+        if ((url.isScheme('https') || url.isScheme('http')) &&
+            url.hasAuthority &&
+            url.host.isNotEmpty &&
+            url.origin == site.origin &&
+            url.path == '/users-logout.html') {
+          return true;
+        }
+      }
+      if (landing.path == uri.path &&
+          page.querySelector(
+                'a[onclick*="users-fav_del-id-"], a[href*="users-fav_del-id-"], a[href*="users-favc_modify-id-"], select[name="favc_id"]',
+              ) !=
+              null) {
+        return true;
+      }
+    }
+    if (browserConfirmed) return true;
+    throw StateError('站点未能确认当前账号的登录状态');
+  }
+
   Future<Map> network(
     Map m, {
     Future<void> Function(HttpClientResponse)? streamTo,
     int maxBytes = 64 << 20,
+    bool sameOrigin = false,
   }) async {
     var uri = _networkUri(m['url']),
         method = (m['http_method'] as String).toUpperCase();
     var data = m['data'];
     final headers = Map<String, dynamic>.from(m['headers'] ?? {});
+    final picaLogin =
+        source?.isOfficialPicacg == true &&
+        method == 'POST' &&
+        uri.path.endsWith('/auth/sign-in');
+    if (picaLogin) {
+      if (!uri.isScheme('https')) {
+        throw const FormatException('Picacg 登录需要 HTTPS API 地址');
+      }
+      sameOrigin = true;
+    }
     for (var hop = 0; hop <= 6; hop++) {
       checkSession();
-      final req = await http.openUrl(method, uri);
+      late HttpClientRequest req;
+      try {
+        try {
+          req = await http.openUrl(method, uri);
+        } on HandshakeException catch (e) {
+          // Direct TLS handles each DNS address in its connection factory.
+          // Through a proxy, retry only the tunnel handshake, before the POST.
+          final proxied = proxy == null
+              ? HttpClient.findProxyFromEnvironment(uri) != 'DIRECT'
+              : proxy!.isNotEmpty && proxy != 'direct';
+          if (!picaLogin || !proxied || !isEarlyTlsDisconnect(e)) rethrow;
+          checkSession();
+          req = await http.openUrl(method, uri);
+        }
+      } catch (e) {
+        if (picaLogin &&
+            (e is TlsException ||
+                e is SocketException ||
+                e is TimeoutException)) {
+          final reason = e.toString().toUpperCase();
+          loginConnectionError = VeneraLoginConnectionException(
+            uri.host,
+            certificateFailure:
+                e is TlsException &&
+                (reason.contains('CERTIFICATE') ||
+                    reason.contains('UNKNOWN_CA')),
+          );
+        }
+        rethrow;
+      }
       req.followRedirects = false;
+      if (source?.isOfficialWnacg == true &&
+          _wnacgBrowserAgent?['origin'] == uri.origin) {
+        req.headers.set(
+          HttpHeaders.userAgentHeader,
+          _wnacgBrowserAgent!['value'],
+        );
+      }
       for (final h in headers.entries) {
         if (h.value != null &&
             !{
@@ -349,6 +524,7 @@ class _Host {
               'content-length',
               'connection',
               'transfer-encoding',
+              'http_client',
             }.contains(h.key.toLowerCase())) {
           req.headers.set(h.key, h.value);
         }
@@ -395,12 +571,13 @@ class _Host {
         }
       }
       if (data != null && method != 'GET' && method != 'HEAD') {
+        final List<int> body;
         if (data is Uint8List) {
-          req.add(data);
+          body = data;
         } else if (data is Map &&
             req.headers.contentType?.mimeType ==
                 'application/x-www-form-urlencoded') {
-          req.write(
+          body = utf8.encode(
             Uri(
               queryParameters: data.map(
                 (k, v) => MapEntry(k.toString(), v.toString()),
@@ -408,8 +585,10 @@ class _Host {
             ).query,
           );
         } else {
-          req.write(data is String ? data : jsonEncode(data));
+          body = utf8.encode(data is String ? data : jsonEncode(data));
         }
+        req.contentLength = body.length;
+        req.add(body);
       }
       final res = await req.close().timeout(const Duration(seconds: 40));
       checkSession();
@@ -420,6 +599,10 @@ class _Host {
       if ([301, 302, 303, 307, 308].contains(res.statusCode) &&
           location != null) {
         final next = _networkUri(uri.resolve(location).toString());
+        if (sameOrigin && next.origin != uri.origin) {
+          await _readBody(res, 1 << 20);
+          throw StateError('登录站点重定向到了其他来源');
+        }
         if (next.origin != uri.origin) {
           headers.removeWhere(
             (k, _) => {

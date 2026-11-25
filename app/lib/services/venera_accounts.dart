@@ -130,7 +130,7 @@ extension VeneraAccounts on VeneraLibrary {
     final proxy = value?.trim();
     if (proxy != null &&
         proxy.isNotEmpty &&
-        EhClient.proxyDirective(proxy) == null) {
+        sourceProxyDirective(proxy) == null) {
       throw const FormatException('代理地址无效');
     }
     final file = File(p.join(_profile(_dir, source).path, 'eh_network.json'));

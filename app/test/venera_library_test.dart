@@ -187,15 +187,349 @@ class Fixture extends ComicSource {
     await File(sdk!).copy(p.join(cache.path, key.toString()));
   }
 
-  VeneraSource seedSource(String key, String fields) {
-    final url = '$root/$key.js';
-    final hash = sha256.convert(utf8.encode(jsonEncode([url, '1'])));
+  VeneraSource seedSource(String key, String fields, {bool official = false}) {
+    final url = official
+        ? Uri.parse(defaultVeneraIndex).resolve('$key.js').toString()
+        : '$root/$key.js';
+    final hash = sha256.convert(
+      utf8.encode(jsonEncode([veneraStorageUrl(url), '1'])),
+    );
     File(p.join(Config.dataDirPath, 'venera', 'scripts', hash.toString()))
         .writeAsStringSync(
           'class Fixture extends ComicSource { key="$key"; $fields }',
         );
     return VeneraSource(key, key, '1', url);
   }
+
+  test(
+    'WNACG publishes only a confirmed browser session for the selected account',
+    () async {
+      await seedSdk();
+      final site = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => site.close(force: true));
+      final origin = 'http://127.0.0.1:${site.port}';
+      var state = 'signedIn', protectedGets = 0, passwordPosts = 0;
+      site.listen((req) async {
+        final res = req.response;
+        if (req.method == 'POST') passwordPosts++;
+        final sid = req.cookies
+            .where((c) => c.name == 'session')
+            .firstOrNull
+            ?.value;
+        if (req.uri.path == '/identity') {
+          res.write('$sid/${req.headers.value(HttpHeaders.userAgentHeader)}');
+        } else {
+          protectedGets++;
+          if (state == 'challenge') {
+            res.statusCode = 403;
+          } else if (state == 'expired' || sid != 'valid=token') {
+            res.write('<p>您沒有權限，需要登錄！</p>');
+          } else if (state == 'folders') {
+            res.write(
+              req.uri.path.contains('addfav')
+                  ? '<select name="favc_id"></select>'
+                  : '<main></main>',
+            );
+          } else {
+            res.write('<a href="/users-logout.html">登出</a>');
+          }
+        }
+        await res.close();
+      });
+      final fields =
+          '''
+      get baseUrl(){return this.loadSetting('server') || '$origin';}
+      settings={server:{type:'input',default:'$origin'}};
+      account={login:()=>Network.post(this.baseUrl+'/users-check_login.html',{},'legacy')};
+      comic={loadInfo:async id=>({title:(await Network.get(this.baseUrl+'/identity',{})).body})};
+    ''';
+      final source = seedSource('wnacg', fields, official: true);
+      final other = source.withProfile(
+        library.createAccount(source, 'second').id,
+      );
+      final caps = await library.capabilities(source);
+      expect(caps.formLogin, isFalse);
+      expect(caps.webLogin, isTrue);
+      expect(await library.webLoginFields(source), ['Cookie']);
+      expect(
+        (await library.capabilities(seedSource('wnacg', fields))).formLogin,
+        isTrue,
+      );
+      await library.saveSettings(other, {'server': 'https://wnacg.com'});
+      expect(
+        await library.webLoginUrl(other),
+        'https://www.wnacg.com/users-login.html',
+      );
+      await library.saveSettings(other, {'server': origin});
+      BrowserLoginSnapshot page({
+        String? url,
+        String? session,
+        bool logout = false,
+        bool form = false,
+      }) => BrowserLoginSnapshot(
+        url: Uri.parse(url ?? '$origin/users-home.html'),
+        title: '',
+        cookies: [
+          {'name': 'cf_clearance', 'value': 'gate', 'path': '/'},
+          if (session != null)
+            {
+              'name': 'session',
+              'value': session,
+              'httpOnly': true,
+              'path': '/',
+            },
+        ],
+        localStorage: {},
+        userAgent: 'FixtureWebView',
+        hasAccountLogout: logout,
+        hasLoginForm: form,
+      );
+      final login = await library.beginBrowserLogin(other);
+      expect(login.url.toString(), '$origin/users-login.html');
+      expect(
+        await login.accept(
+          page(
+            url: 'https://foreign.invalid/',
+            session: 'valid=token',
+            logout: true,
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        await login.accept(page(url: '$origin/users-login.html', form: true)),
+        isFalse,
+      );
+      expect(protectedGets, 0);
+      expect(
+        await login.accept(page(session: 'expired', logout: true)),
+        isFalse,
+      );
+      state = 'challenge';
+      await expectLater(login.accept(page(logout: true)), throwsStateError);
+      await expectLater(
+        login.accept(page(session: 'valid=token')),
+        throwsStateError,
+      );
+      expect(library.isSignedIn(other), isFalse);
+      expect(
+        await login.accept(page(session: 'valid=token', logout: true)),
+        isTrue,
+      );
+      expect(library.isSignedIn(source), isFalse);
+      expect(
+        (await library.detailsById(other, '1')).title,
+        'valid=token/FixtureWebView',
+      );
+      expect(await library.testAccount(other), VeneraProbeStatus.inconclusive);
+      state = 'expired';
+      expect(await library.testAccount(other), VeneraProbeStatus.signedOut);
+      await expectLater(
+        library.loginWebSession(other, {'Cookie': 'session=bad'}),
+        throwsStateError,
+      );
+      final cancelled = await library.beginBrowserLogin(other);
+      cancelled.cancel();
+      expect(await cancelled.accept(page(session: 'expired')), isFalse);
+      expect(
+        (await library.detailsById(other, '1')).title,
+        'valid=token/FixtureWebView',
+      );
+      state = 'folders';
+      final beforeChange = protectedGets;
+      await expectLater(
+        library.loginWebSession(source, {
+          'Cookie': 'session=valid=token',
+        }, expectedUrl: 'https://different.invalid/users-login.html'),
+        throwsStateError,
+      );
+      expect(protectedGets, beforeChange);
+      await library.loginWebSession(source, {
+        'Cookie': 'Cookie: theme=dark; session=valid=token',
+      }, expectedUrl: login.url.toString());
+      expect(await library.testAccount(source), VeneraProbeStatus.available);
+      await expectLater(
+        library.loginWebSession(source, {
+          'Cookie': 'session=bad\r\nInjected: x',
+        }),
+        throwsStateError,
+      );
+      expect(await library.testAccount(source), VeneraProbeStatus.available);
+      expect(passwordPosts, 0);
+    },
+    skip: sdk == null,
+  );
+
+  test('official Picacg login reports the failed TLS host without exposing credentials', () async {
+    await seedSdk();
+    final closed = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(closed.close);
+    var attempts = 0;
+    closed.listen((socket) {
+      attempts++;
+      socket.destroy();
+    });
+    final source = seedSource('picacg', '''
+      settings={base_url:{type:'input',default:'https://127.0.0.1:${closed.port}'}};
+      account={login:(user,password)=>Network.post(this.loadSetting('base_url')+'/auth/sign-in',
+        {http_client:'dart:io'},JSON.stringify({email:user,password}))};
+    ''', official: true);
+    library.setAccountProxy(source, 'direct');
+    await library.saveSettings(source, {'base_url': '   '});
+    await expectLater(
+      library.login(source, ['fixture-user', 'fixture-password']),
+      throwsA(
+        isA<VeneraLoginConnectionException>()
+            .having((e) => e.host, 'host', '127.0.0.1')
+            .having((e) => e.certificateFailure, 'certificate failure', false),
+      ),
+    );
+    expect(attempts, 2);
+    expect(library.isSignedIn(source), isFalse);
+    await library.saveSettings(source, {'base_url': root});
+    await expectLater(library.login(source, ['u', 'p']), throwsStateError);
+    expect(library.isSignedIn(source), isFalse);
+    library.setAccountProxy(source, 'socks5h://localhost:1080');
+    expect(library.accountProxy(source), 'socks5h://localhost:1080');
+  }, skip: sdk == null);
+
+  final realScripts = Platform.environment['EH2PDF_VENERA_TEST_LOGIN_SOURCES'];
+  test('official catalog scripts expose their working login routes', () async {
+    await seedSdk();
+    Future<VeneraSource> load(String key) async {
+      final src = seedSource(key, '', official: true);
+      final hash = sha256.convert(
+        utf8.encode(jsonEncode([src.identityUrl, src.version])),
+      );
+      await File(
+        p.join(realScripts!, '$key.js'),
+      ).copy(p.join(Config.dataDirPath, 'venera', 'scripts', hash.toString()));
+      return src;
+    }
+
+    final wn = await load('wnacg');
+    expect((await library.capabilities(wn)).formLogin, isFalse);
+    expect(
+      await library.webLoginUrl(wn),
+      'https://www.wnacg.com/users-login.html',
+    );
+    await library.saveSettings(wn, {'domain0': 'configured.example'});
+    expect(
+      await library.webLoginUrl(wn),
+      'https://configured.example/users-login.html',
+    );
+    final pica = await load('picacg');
+    expect((await library.capabilities(pica)).formLogin, isTrue);
+    expect(await library.loginFields(pica), hasLength(2));
+    final local = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(local.close);
+    local.listen((socket) => socket.destroy());
+    library.setAccountProxy(pica, 'direct');
+    await library.saveSettings(pica, {
+      'base_url': ' https://127.0.0.1:${local.port}/ ',
+    });
+    await expectLater(
+      library.login(pica, ['local-user', 'local-password']),
+      throwsA(
+        isA<VeneraLoginConnectionException>().having(
+          (e) => e.host,
+          'host',
+          '127.0.0.1',
+        ),
+      ),
+    );
+  }, skip: sdk == null || realScripts == null);
+
+  // The optional TLS fixture uses a CA trusted only by the isolated test
+  // process. The source worker uses its regular certificate verification.
+  final tlsDir = Platform.environment['EH2PDF_VENERA_TEST_TLS_DIR'];
+  test('the catalog Picacg login signs one UTF-8 POST and keeps passwords on the selected API', () async {
+    await seedSdk();
+    final source = seedSource('picacg', '', official: true);
+    final hash = sha256.convert(
+      utf8.encode(jsonEncode([source.identityUrl, source.version])),
+    );
+    await File(p.join(realScripts!, 'picacg.js'))
+        .copy(p.join(Config.dataDirPath, 'venera', 'scripts', hash.toString()));
+    final ctx = SecurityContext()
+      ..useCertificateChain(p.join(tlsDir!, 'ca.pem'))
+      ..usePrivateKey(p.join(tlsDir, 'private.pem'));
+    final api = await HttpServer.bindSecure(
+      InternetAddress.loopbackIPv4,
+      0,
+      ctx,
+    );
+    final other = await HttpServer.bindSecure(
+      InternetAddress.loopbackIPv4,
+      0,
+      ctx,
+    );
+    addTearDown(() => api.close(force: true));
+    addTearDown(() => other.close(force: true));
+    var foreignRequests = 0,
+        loginRequests = 0,
+        redirect = false,
+        reject = false;
+    final tokens = <String?>[];
+    other.listen((req) async {
+      foreignRequests++;
+      await req.response.close();
+    });
+    api.listen((req) async {
+      if (req.uri.path == '/auth/sign-in') {
+        loginRequests++;
+        final bytes = await req.fold<List<int>>(
+          [],
+          (b, chunk) => b..addAll(chunk),
+        );
+        expect(req.method, 'POST');
+        expect(req.contentLength, bytes.length);
+        expect(req.headers.value('http_client'), isNull);
+        expect(
+          req.headers.value('signature'),
+          matches(RegExp(r'^[a-fA-F0-9]{64}$')),
+        );
+        expect(jsonDecode(utf8.decode(bytes)), {
+          'email': '本地账号',
+          'password': 'fixture-🔐',
+        });
+        if (redirect) {
+          req.response.statusCode = 307;
+          req.response.headers.set(
+            'location',
+            'https://127.0.0.1:${other.port}/auth/sign-in',
+          );
+        } else if (reject) {
+          req.response.statusCode = 401;
+        } else {
+          req.response.write('{"data":{"token":"fixture-session"}}');
+        }
+      } else if (req.uri.path == '/users/favourite') {
+        tokens.add(req.headers.value('authorization'));
+        req.response.write('{"data":{"comics":{"docs":[],"pages":1}}}');
+      } else {
+        req.response.statusCode = 404;
+      }
+      await req.response.close();
+    });
+    await library.saveSettings(source, {
+      'base_url': ' https://127.0.0.1:${api.port}/ ',
+    });
+    library.setAccountProxy(source, 'direct');
+    const credentials = ['本地账号', 'fixture-🔐'];
+    await library.login(source, credentials);
+    expect(library.isSignedIn(source), isTrue);
+    expect((await library.favorites(source)).books, isEmpty);
+    redirect = true;
+    await expectLater(library.login(source, credentials), throwsStateError);
+    redirect = false;
+    reject = true;
+    await expectLater(library.login(source, credentials), throwsStateError);
+    expect((await library.favorites(source)).books, isEmpty);
+    expect(tokens, ['fixture-session', 'fixture-session']);
+    expect(loginRequests, 3);
+    expect(foreignRequests, 0);
+  }, skip: sdk == null || realScripts == null || tlsDir == null);
 
   test('separates home quality from editable settings and honors source tag syntax', () async {
     await seedSdk();

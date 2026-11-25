@@ -13,7 +13,7 @@ class _Runtime {
   }) : host = _Host(
          session,
          _profileLocation(root, source),
-         _client(settings),
+         _client(settings, picacg: source.isOfficialPicacg),
          trackSession,
          taskSettings,
          () {
@@ -23,6 +23,8 @@ class _Runtime {
            }
          },
          gallery: source.isEhGallery ? _GalleryDocuments() : null,
+         source: source,
+         proxy: settings.proxy,
        );
   final Directory root;
   final VeneraSource source;
@@ -81,7 +83,7 @@ class _Runtime {
     ).firstMatch(scripts.last)?[1];
     if (name == null) throw const FormatException('未找到 ComicSource 类');
     vm.evaluate(
-      'const officialGallery = ${source.isEhGallery};\n$_bridge\n;void 0;',
+      'const officialGallery = ${source.isEhGallery}, officialPicacg = ${source.isOfficialPicacg};\n$_bridge\n;void 0;',
     );
     vm.evaluate(
       '(() => {\n${scripts.last}\n;globalThis.__source = new $name();})(); void 0;',
@@ -94,6 +96,9 @@ class _Runtime {
     vm.evaluate(
       'ComicSource.sources[__source.key]=__source; if (officialGallery) installGalleryFallback(__source); void 0;',
     );
+    if (source.isOfficialWnacg) {
+      vm.evaluate('installWnacgBrowser(__source); void 0;');
+    }
     final catalog = Uri.parse(defaultVeneraIndex);
     final scriptUrl = veneraFetchUrl(source.scriptUrl);
     if (source.key == 'nhentai' &&
@@ -204,9 +209,38 @@ class _Runtime {
 
 const _bridge = r'''
 const sdkFetchBytes = Network.fetchBytes, sdkSendMessage = globalThis.sendMessage;
+let wnacgBrowser = false;
+
+// Older official scripts POST two fields and cannot present the site's captcha.
+function installWnacgBrowser(source) {
+  const account = source.account;
+  if (!account || typeof account.loginWithWebview?.checkStatus === 'function') return;
+  const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(source), 'baseUrl')?.get;
+  if (!base) return;
+  const loginOrigin = () => base.call(source).replace(/\/+$/, '').replace(/^https:\/\/wnacg\.com$/i, 'https://www.wnacg.com');
+  Object.defineProperty(source, 'baseUrl', {get() {
+    const configured = base.call(this);
+    // A host-only www cookie belongs on www. Keep older form sessions on their original host.
+    return configured === 'https://wnacg.com' && this.loadData('_browserOrigin') === 'https://www.wnacg.com'
+      ? 'https://www.wnacg.com' : configured;
+  }});
+  delete account.login;
+  wnacgBrowser = true;
+  account.loginWithWebview = {
+    get url() { return loginOrigin() + '/users-login.html'; },
+    checkStatus: (_url, _title, page) => sdkSendMessage({
+      method:'wnacg_session', url:loginOrigin(), page:page ?? null
+    }),
+    onLoginSuccess: () => source.saveData('_browserOrigin', loginOrigin()),
+  };
+}
 const storedSetting = ComicSource.prototype.loadSetting;
 ComicSource.prototype.loadSetting = function(key) {
-  return storedSetting.call(this, key) ?? this.settings?.[key]?.default;
+  const value = storedSetting.call(this, key) ?? this.settings?.[key]?.default;
+  if (officialPicacg && key === 'base_url' && typeof value === 'string') {
+    return (value.trim() || this.settings[key].default).replace(/\/+$/, '');
+  }
+  return value;
 };
 compute = async (script, ...args) => (0, eval)(script)(...args);
 
@@ -441,7 +475,7 @@ function sourceSettings(settings, quality = qualityField(settings)) {
 
 function capabilities(s) {
   const comic = s.comic, account = s.account, f = s.favorites;
-  const web = !!account?.loginWithWebview?.url && typeof account.loginWithWebview.checkStatus === 'function';
+  const web = wnacgBrowser || (!!account?.loginWithWebview?.url && typeof account.loginWithWebview.checkStatus === 'function');
   const settings = settingsFor(s);
   const quality = qualityField(settings);
   const form = !!(account?.login || account?.loginWithCookies?.validate);
@@ -638,6 +672,9 @@ async function runSource(operation, args) {
   const web = account?.loginWithWebview;
   if (operation === 'capabilities') return capabilities(source);
   if (operation === 'fields') return account?.login ? ['账号','密码'] : (account?.loginWithCookies?.fields ?? []);
+  if (wnacgBrowser && operation === 'webFields') return {fields:['Cookie']};
+  const wnLogin = wnacgBrowser && ['webUrl','browserLogin','webLogin','probeAccount'].includes(operation);
+  if (wnLogin && Number(source.loadSetting('domainSelection') ?? 0) !== 0) await source.init?.();
   if (operation === 'webUrl') return web?.url;
   if (operation === 'webFields') return {
     url:web?.url, fields:account?.loginWithCookies?.validate ? account.loginWithCookies.fields : null,
@@ -661,10 +698,17 @@ async function runSource(operation, args) {
     return true;
   }
 
-  await source.init?.();
+  if (!wnLogin) await source.init?.();
   switch (operation) {
     case 'probeSource': return probeSource(source,false);
-    case 'probeAccount': return probeSource(source,true);
+    case 'probeAccount':
+      if (wnacgBrowser) {
+        if (!source.isLogged) return 'signedOut';
+        try {
+          return await sdkSendMessage({method:'wnacg_session',url:source.baseUrl}) ? 'available' : 'signedOut';
+        } catch (_) { return 'inconclusive'; }
+      }
+      return probeSource(source,true);
     case 'login':
       if (account?.login) {
         if (args.length !== 2 || await account.login(...args) === false) throw Error('图源未接受登录信息');
@@ -680,13 +724,24 @@ async function runSource(operation, args) {
     case 'browserLogin': {
       const page = args[0];
       await sendMessage({method:'browser_page',loginUrl:web.url,page});
-      if (!await web.checkStatus(page.url, page.title)) return false;
+      const signedIn = wnacgBrowser
+        ? await web.checkStatus(page.url, page.title, page)
+        : await web.checkStatus(page.url, page.title);
+      if (!signedIn) return false;
       await web.onLoginSuccess?.();
       if (source.loadData('account') == null) source.saveData('account', 'ok');
       sendMessage({method:'signed_in'});
       return true;
     }
     case 'webLogin': {
+      if (wnacgBrowser) {
+        if (!await sdkSendMessage({method:'wnacg_session',url:web.url,expectedOrigin:args[1] ?? null,cookie:args[0].Cookie}))
+          throw Error('站点未确认登录状态');
+        await web.onLoginSuccess();
+        source.saveData('account','ok');
+        sendMessage({method:'signed_in'});
+        return true;
+      }
       const form = account?.loginWithCookies;
       if (form?.validate && form.fields?.length) {
         if (!await form.validate(form.fields.map(name => args[0][name] ?? '')))

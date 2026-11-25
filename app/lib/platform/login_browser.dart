@@ -214,7 +214,12 @@ class LoginBrowser {
         if (location.origin !== ${jsonEncode(initial.origin)} || document.readyState === "loading") return null;
         let storage = {};
         try { storage = Object.fromEntries(Object.entries(localStorage)); } catch (_) {}
-        return JSON.stringify({url:location.href,title:document.title,storage});
+        const hasLoginForm = !!document.querySelector('input[name="login_pass"]');
+        const hasAccountLogout = !hasLoginForm &&
+          Array.from(document.querySelectorAll('a[href*="users-logout"]')).some(a =>
+            a.origin === location.origin && a.pathname === '/users-logout.html');
+        return JSON.stringify({url:location.href,title:document.title,storage,
+          userAgent:navigator.userAgent,hasAccountLogout,hasLoginForm});
       })()
     ''';
     Object? data = mobile != null
@@ -246,6 +251,9 @@ class LoginBrowser {
       title: data['title'] as String? ?? '',
       cookies: cookies,
       localStorage: Map<String, String>.from(data['storage'] as Map),
+      userAgent: data['userAgent'] as String?,
+      hasAccountLogout: data['hasAccountLogout'] == true,
+      hasLoginForm: data['hasLoginForm'] == true,
     );
   }
 

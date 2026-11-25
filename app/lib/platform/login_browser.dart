@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/services.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -10,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../services/browser_login_snapshot.dart';
+import 'wnacg_login_probe.dart';
 
 /// A login window owns the app's WebView storage until it closes. Browser
 /// profiles managed by Chrome, Firefox and other external apps are separate.
@@ -76,6 +78,11 @@ class LoginBrowser {
   void Function()? _desktopListener;
   Future<void>? _opening, _closing;
   bool _closed = false;
+  bool _wnacg = false;
+  Timer? _sessionWatch;
+  Digest? _lastWnacgState;
+  DateTime? _retryAfter;
+  int _probeId = 0, _rechecks = 0;
 
   WebViewController? get androidController => _android;
 
@@ -83,6 +90,7 @@ class LoginBrowser {
     Uri url, {
     required String title,
     required Set<String> origins,
+    bool wnacg = false,
     required void Function() onPageChanged,
     required void Function() onWindowClosed,
   }) {
@@ -91,6 +99,7 @@ class LoginBrowser {
       throw const FormatException('登录地址无效');
     }
     _origins = Set.unmodifiable(origins);
+    _wnacg = wnacg;
     return _opening = _open(url, title, onPageChanged, onWindowClosed);
   }
 
@@ -178,6 +187,13 @@ class LoginBrowser {
       } else {
         throw UnsupportedError(Platform.operatingSystem);
       }
+      if (_wnacg && !_closed) {
+        // The mobile login form submits via AJAX, sometimes with no navigation.
+        _sessionWatch = Timer.periodic(
+          const Duration(seconds: 2),
+          (_) => changed(),
+        );
+      }
     } catch (_) {
       await _release();
       rethrow;
@@ -193,7 +209,7 @@ class LoginBrowser {
     }
   }
 
-  Future<BrowserLoginSnapshot?> snapshot() async {
+  Future<BrowserLoginSnapshot?> snapshot({bool forceCheck = false}) async {
     if (_closed || !identical(_owner, this)) return null;
     final mobile = _android;
     final desktop = _desktop;
@@ -213,7 +229,9 @@ class LoginBrowser {
       (() => {
         if (location.origin !== ${jsonEncode(initial.origin)} || document.readyState === "loading") return null;
         let storage = {};
-        try { storage = Object.fromEntries(Object.entries(localStorage)); } catch (_) {}
+        if (!$_wnacg) {
+          try { storage = Object.fromEntries(Object.entries(localStorage)); } catch (_) {}
+        }
         const hasLoginForm = Array.from(document.querySelectorAll('input[name="login_pass"]'))
           .some(field => field.getClientRects().length > 0);
         const logoutAction = value => (value || '').split(/['"]/).some((arg, i) =>
@@ -223,32 +241,79 @@ class LoginBrowser {
             (a.origin === location.origin && a.pathname === '/users-logout.html') ||
             logoutAction(a.getAttribute('onclick')) ||
             (a.protocol === 'javascript:' && logoutAction(a.getAttribute('href'))));
+        const loginPosts = $_wnacg ? performance.getEntriesByType('resource')
+          .filter(r => { try { return new URL(r.name).pathname === '/users-check_login.html'; } catch (_) { return false; } })
+          .length : 0;
         return JSON.stringify({url:location.href,title:document.title,storage,
-          userAgent:navigator.userAgent,hasAccountLogout,hasLoginForm});
+          userAgent:navigator.userAgent,hasAccountLogout,hasLoginForm,loginPosts});
       })()
     ''';
-    Object? data = mobile != null
-        ? await mobile.runJavaScriptReturningResult(script)
-        : await desktop!.evaluateJavaScript(script);
-    // Android and WebView2 return JS strings with different JSON wrapping.
-    for (var i = 0; i < 2 && data is String; i++) {
-      data = jsonDecode(data);
-    }
+    Future<Object?> evaluate(String js) async => mobile != null
+        ? await mobile.runJavaScriptReturningResult(js)
+        : await desktop!.evaluateJavaScript(js);
+    final data = _decodeResult(await evaluate(script));
     if (data is! Map || _closed) return null;
     final url = Uri.tryParse(data['url'] as String? ?? '');
     if (!_webUrl(url) || url!.origin != initial.origin) return null;
-    final cookies = mobile == null
-        ? _desktopCookies(await desktop!.getAllCookies(), url)
-        : _androidCookies(
-            await _channel.invokeListMethod<String>(
-                  'cookies',
-                  url.toString(),
-                ) ??
-                [],
+    var cookies = await _readCookies(url);
+    bool? membership;
+    if (_wnacg) {
+      final candidates = cookies.where(wnacgSessionCookie);
+      final names =
+          candidates
+              .map(
+                (c) =>
+                    jsonEncode([c['domain'], c['path'], c['name'], c['value']]),
+              )
+              .toList()
+            ..sort();
+      final state = sha256.convert(
+        utf8.encode(
+          jsonEncode([
+            url.path,
+            data['hasLoginForm'],
+            data['hasAccountLogout'],
+            data['loginPosts'],
+            names,
+          ]),
+        ),
+      );
+      final now = DateTime.now();
+      if (!forceCheck &&
+          _lastWnacgState == state &&
+          !(_retryAfter?.isBefore(now) ?? false)) {
+        return null;
+      }
+      if (_closed) return null;
+      if (_lastWnacgState != state || forceCheck) _rechecks = 0;
+      _lastWnacgState = state;
+      _retryAfter = null;
+      if (names.isNotEmpty) {
+        final status = await _browserMembership(url.origin, evaluate);
+        if (status == 'gone') {
+          _lastWnacgState = null;
+          return null;
+        }
+        if (status == 'member') membership = true;
+        if (status == 'guest') membership = false;
+        if (membership == true) {
+          cookies = await _readCookies(
             url,
-          );
+          ); // A protected response can rotate the session cookie.
+        } else if (_rechecks < 2 &&
+            (membership == null ||
+                data['hasLoginForm'] != true ||
+                data['loginPosts'] != 0)) {
+          _rechecks++;
+          _retryAfter = DateTime.now().add(const Duration(seconds: 20));
+        }
+      }
+    }
     final finalUrl = Uri.tryParse(await currentUrl() ?? '');
-    if (_closed || !identical(_owner, this) || finalUrl != url) {
+    if (_closed ||
+        !identical(_owner, this) ||
+        !_webUrl(finalUrl) ||
+        (_wnacg ? finalUrl!.origin != url.origin : finalUrl != url)) {
       return null;
     }
     return BrowserLoginSnapshot(
@@ -259,7 +324,75 @@ class LoginBrowser {
       userAgent: data['userAgent'] as String?,
       hasAccountLogout: data['hasAccountLogout'] == true,
       hasLoginForm: data['hasLoginForm'] == true,
+      wnacgMembership: membership,
     );
+  }
+
+  Future<String> _browserMembership(
+    String origin,
+    Future<Object?> Function(String) evaluate,
+  ) async {
+    final id = ++_probeId;
+    try {
+      final started = _decodeResult(
+        await evaluate(startWnacgLoginProbe(origin, id)),
+      );
+      if (started != 'pending') return started == 'gone' ? 'gone' : 'unknown';
+      final elapsed = Stopwatch()..start();
+      while (!_closed && elapsed.elapsed < const Duration(seconds: 6)) {
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+        if (_closed) return 'gone';
+        final state = _decodeResult(
+          await evaluate(readWnacgLoginProbe(origin, id)),
+        );
+        if (state != 'pending') return state is String ? state : 'gone';
+      }
+    } on PlatformException {
+      // Navigation can tear down the document during evaluation. The final
+      // origin check still applies when the native HTTP check takes over.
+    }
+    return _closed ? 'gone' : 'unknown';
+  }
+
+  Future<List<Map<String, dynamic>>> _readCookies(Uri url) async {
+    if (_android == null) {
+      final desktop = _desktop;
+      return desktop == null
+          ? []
+          : _desktopCookies(await desktop.getAllCookies(), url);
+    }
+    final list = await _readAndroidCookies(url);
+    if (!_wnacg) return list;
+    // Android only returns cookies for the requested path, including HttpOnly cookies.
+    final accountUrl = url.resolve('/users-users_fav.html');
+    if (accountUrl.path == url.path) return list;
+    final keys = list.map((c) => (c['domain'], c['path'], c['name'])).toSet();
+    for (final c in await _readAndroidCookies(accountUrl)) {
+      if (keys.add((c['domain'], c['path'], c['name']))) list.add(c);
+    }
+    return list;
+  }
+
+  static Future<List<Map<String, dynamic>>> _readAndroidCookies(Uri uri) async {
+    final raw = await _channel.invokeMapMethod<String, dynamic>(
+      'cookies',
+      uri.toString(),
+    );
+    return parseAndroidLoginCookies(
+      (raw?['details'] as List? ?? []).cast<String>(),
+      raw?['header'] as String?,
+      uri,
+    );
+  }
+
+  static Object? _decodeResult(Object? data) {
+    // Android and desktop return JS strings with different JSON wrapping.
+    for (var i = 0; i < 2 && data is String; i++) {
+      if (data.isEmpty || data == 'null') return null;
+      if (!data.startsWith('"') && !data.startsWith('{')) break;
+      data = jsonDecode(data);
+    }
+    return data;
   }
 
   static List<Map<String, dynamic>> _desktopCookies(
@@ -267,7 +400,7 @@ class LoginBrowser {
     Uri url,
   ) => [
     for (final cookie in cookies)
-      if (_matchesDomain(url.host, cookie.domain))
+      if (loginCookieMatchesDomain(url.host, cookie.domain))
         {
           'name': cookie.name,
           'value': cookie.value,
@@ -281,42 +414,10 @@ class LoginBrowser {
         },
   ];
 
-  static bool _matchesDomain(String host, String domain) {
-    final name = domain.toLowerCase().replaceFirst(RegExp(r'^\.'), '');
-    return name.isNotEmpty && (host == name || host.endsWith('.$name'));
-  }
-
-  static List<Map<String, dynamic>> _androidCookies(
-    List<String> headers,
-    Uri url,
-  ) {
-    final cookies = <Map<String, dynamic>>[];
-    for (final header in headers) {
-      try {
-        final c = Cookie.fromSetCookieValue(header);
-        if (c.domain != null && !_matchesDomain(url.host, c.domain!)) continue;
-        final expires = c.maxAge == null
-            ? c.expires
-            : DateTime.now().add(Duration(seconds: c.maxAge!));
-        cookies.add({
-          'name': c.name,
-          'value': c.value,
-          'domain': c.domain,
-          'path': c.path ?? '/',
-          'secure':
-              c.secure || (url.scheme == 'https' && !header.contains(';')),
-          'httpOnly': c.httpOnly,
-          'expires': expires?.millisecondsSinceEpoch,
-        });
-      } on FormatException {
-        // An unsupported attribute on one cookie must not discard the rest.
-      }
-    }
-    return cookies;
-  }
-
   Future<void> close() {
     _closed = true;
+    _sessionWatch?.cancel();
+    _lastWnacgState = null;
     return _closing ??= _close();
   }
 

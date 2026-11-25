@@ -713,6 +713,7 @@ async function runSource(operation, args) {
       return probeSource(source,true);
     case 'login':
       if (account?.login) {
+        if (officialPicacg && args.length === 2) args[0] = args[0].trim();
         if (args.length !== 2 || await account.login(...args) === false) throw Error('图源未接受登录信息');
         source.saveData('account', args);
       } else if (account?.loginWithCookies?.validate) {

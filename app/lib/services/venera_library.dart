@@ -207,6 +207,80 @@ class VeneraLoginConnectionException implements Exception {
   String toString() => 'TLS connection to $host failed';
 }
 
+enum PicacgLoginFailure {
+  credentials,
+  clock,
+  invalidRequest,
+  denied,
+  rateLimited,
+  unavailable,
+  invalidResponse,
+}
+
+class PicacgLoginException implements Exception {
+  const PicacgLoginException(this.status, this.code, this.reason);
+  final int status;
+  final String? code;
+  final PicacgLoginFailure reason;
+
+  static PicacgLoginException? fromResponse(int status, Object body) {
+    Map? response;
+    if (body is String && body.length <= 256 * 1024) {
+      try {
+        final data = jsonDecode(body);
+        if (data is Map) response = data;
+      } on FormatException {
+        // A proxy or a changed endpoint can return HTML.
+      }
+    }
+    final data = response?['data'];
+    final token = data is Map ? data['token'] : null;
+    final success = status >= 200 && status < 300;
+    if (success && token is String && token.trim().isNotEmpty) return null;
+    String? code;
+    for (final value in [response?['error'], response?['code']]) {
+      if (value is! String && value is! int) continue;
+      final text = value.toString();
+      if (text != '$status' && RegExp(r'^(?:E)?[0-9]{1,6}$').hasMatch(text)) {
+        code = text;
+        break;
+      }
+    }
+    // Site responses can echo credentials. Only the reason and a short
+    // machine code cross the isolate boundary.
+    final message = [
+      response?['message'],
+      response?['error'],
+      response?['detail'],
+    ].whereType<String>().join(' ').toLowerCase();
+    final reason = switch (status) {
+      429 => PicacgLoginFailure.rateLimited,
+      >= 500 => PicacgLoginFailure.unavailable,
+      _
+          when RegExp(
+            r'\b(?:invalid|incorrect|wrong)\s+(?:(?:e-?mail|username|account)\s*(?:or|/)\s*)?(?:password|credentials)\b'
+            r'|\b(?:e-?mail|username|account)\s*(?:or|/)\s*password\s+(?:is|are)\s+(?:invalid|incorrect)\b',
+          ).hasMatch(message) =>
+        PicacgLoginFailure.credentials,
+      _
+          when RegExp(r'timestamp|clock skew|request time (?:expired|invalid)')
+              .hasMatch(message) =>
+        PicacgLoginFailure.clock,
+      _
+          when status == 400 ||
+              RegExp(r'validation error|invalid (?:signature|request)')
+                  .hasMatch(message) =>
+        PicacgLoginFailure.invalidRequest,
+      401 || 403 => PicacgLoginFailure.denied,
+      _ => PicacgLoginFailure.invalidResponse,
+    };
+    return PicacgLoginException(status, code, reason);
+  }
+
+  @override
+  String toString() => 'Picacg login HTTP $status (${reason.name})';
+}
+
 /// Pins the account and its previous session when the browser is opened.
 class VeneraBrowserLogin {
   VeneraBrowserLogin._(this.url, this._accept);
@@ -907,6 +981,15 @@ Future<dynamic> _runSource(
                 certificateFailure: event[2] == true,
               ),
         );
+      case 'picacgLogin':
+        result.completeError(
+          interrupted ??
+              PicacgLoginException(
+                event[1] as int,
+                event[2] as String?,
+                PicacgLoginFailure.values.byName(event[3] as String),
+              ),
+        );
       default:
         result.completeError(StateError(event.first.toString()));
     }
@@ -1012,7 +1095,15 @@ Future<void> _sourceWorker(List request) async {
     ];
   } catch (e) {
     final failure = runtime.host.loginConnectionError;
-    if (request[2] == 'login' && failure != null) {
+    final rejection = runtime.host.picacgLoginError;
+    if (request[2] == 'login' && rejection != null) {
+      response = [
+        'picacgLogin',
+        rejection.status,
+        rejection.code,
+        rejection.reason.name,
+      ];
+    } else if (request[2] == 'login' && failure != null) {
       response = ['loginConnection', failure.host, failure.certificateFailure];
     } else {
       final webLogin =

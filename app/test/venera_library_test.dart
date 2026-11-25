@@ -202,6 +202,75 @@ class Fixture extends ComicSource {
   }
 
   test(
+    'Android WebView merges HttpOnly cookies and isolates malformed attributes',
+    () {
+      final url = Uri.parse('https://www.wnacg.com/users-login.html');
+      final result = parseAndroidLoginCookies(
+        [
+          'prefs=dark; Domain=.wnacg.com; Path=/; Secure',
+          'obsolete=secret; SameSite=invalid',
+          'sid=fixture=token; HttpOnly=invalid',
+          'foreign=secret; Domain=foreign.invalid',
+        ],
+        'sid=fixture=token; prefs=dark; cf_clearance=gate',
+        url,
+      );
+      expect(result.map((c) => c['name']), ['prefs', 'sid', 'cf_clearance']);
+      final session = result[1];
+      expect(session['value'], 'fixture=token');
+      expect(session['httpOnly'], isTrue);
+      expect(session['secure'], isTrue);
+      expect(session['domain'], isNull);
+      expect(session['path'], '/');
+      expect(wnacgSessionCookie(result.last), isFalse);
+      final scoped = parseAndroidLoginCookies(
+        [],
+        'sid=fixture',
+        url.resolve('/account/login'),
+      );
+      expect(scoped.single['path'], '/account');
+    },
+  );
+
+  test(
+    'Picacg keeps API failure categories and only returns a safe machine code',
+    () {
+      PicacgLoginException error(
+        int status,
+        String message, [
+        String code = '1004',
+      ]) => PicacgLoginException.fromResponse(
+        status,
+        jsonEncode({'error': code, 'message': message}),
+      )!;
+      expect(
+        error(400, 'invalid email or password').reason,
+        PicacgLoginFailure.credentials,
+      );
+      expect(error(400, 'invalid timestamp').reason, PicacgLoginFailure.clock);
+      expect(error(401, 'request denied', 'some private text').code, isNull);
+      expect(error(403, 'request denied').reason, PicacgLoginFailure.denied);
+      expect(error(429, '').reason, PicacgLoginFailure.rateLimited);
+      expect(error(503, '').reason, PicacgLoginFailure.unavailable);
+      expect(
+        PicacgLoginException.fromResponse(200, '<html></html>')?.reason,
+        PicacgLoginFailure.invalidResponse,
+      );
+      expect(
+        PicacgLoginException.fromResponse(
+          400,
+          '{"error":"1002","message":"validation error"}',
+        )?.code,
+        '1002',
+      );
+      expect(
+        PicacgLoginException.fromResponse(200, '{"data":{"token":"ok"}}'),
+        isNull,
+      );
+    },
+  );
+
+  test(
     'WNACG publishes only a confirmed browser session for the selected account',
     () async {
       await seedSdk();
@@ -224,7 +293,9 @@ class Fixture extends ComicSource {
             res.statusCode = 403;
           } else if (state == 'expired' || sid != 'valid=token') {
             res.write('<p>您沒有權限，需要登錄！</p>');
-          } else if (state == 'folders') {
+          } else if (state == 'mixed' && req.uri.path.contains('users_fav')) {
+            res.write('<p>您沒有權限，需要登錄！</p>');
+          } else if (state == 'folders' || state == 'mixed') {
             res.write(
               req.uri.path.contains('addfav')
                   ? '<select name="favc_id"></select>'
@@ -270,6 +341,7 @@ class Fixture extends ComicSource {
         String? session,
         bool logout = false,
         bool form = false,
+        bool? membership,
       }) => BrowserLoginSnapshot(
         url: Uri.parse(url ?? '$origin/users-home.html'),
         title: '',
@@ -287,6 +359,7 @@ class Fixture extends ComicSource {
         userAgent: 'FixtureWebView',
         hasAccountLogout: logout,
         hasLoginForm: form,
+        wnacgMembership: membership,
       );
       final login = await library.beginBrowserLogin(other);
       expect(login.url.toString(), '$origin/users-login.html');
@@ -310,7 +383,7 @@ class Fixture extends ComicSource {
         isFalse,
       );
       state = 'challenge';
-      await expectLater(login.accept(page(logout: true)), throwsStateError);
+      expect(await login.accept(page(logout: true)), isFalse);
       await expectLater(
         login.accept(page(session: 'valid=token')),
         throwsStateError,
@@ -339,6 +412,46 @@ class Fixture extends ComicSource {
         (await library.detailsById(other, '1')).title,
         'valid=token/FixtureWebView',
       );
+      // The AJAX form can stay on screen and a second network client can see
+      // a guest page while the WebView's own protected request succeeded.
+      state = 'expired';
+      final observed = await library.beginBrowserLogin(other);
+      final beforeBrowserProof = protectedGets;
+      expect(
+        await observed.accept(page(membership: true, form: true)),
+        isFalse,
+      );
+      expect(
+        await observed.accept(page(session: 'guest', membership: false)),
+        isFalse,
+      );
+      expect(
+        await observed.accept(
+          page(
+            url: 'https://foreign.invalid/users-login.html',
+            session: 'valid=token',
+            membership: true,
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        await observed.accept(
+          page(
+            url: '$origin/users-login.html',
+            session: 'valid=token',
+            membership: true,
+            form: true,
+          ),
+        ),
+        isTrue,
+      );
+      expect(protectedGets, beforeBrowserProof);
+      expect(
+        (await library.detailsById(other, '1')).title,
+        'valid=token/FixtureWebView',
+      );
+      expect(await library.testAccount(other), VeneraProbeStatus.signedOut);
       state = 'folders';
       final beforeChange = protectedGets;
       await expectLater(
@@ -351,6 +464,8 @@ class Fixture extends ComicSource {
       await library.loginWebSession(source, {
         'Cookie': 'Cookie: theme=dark; session=valid=token',
       }, expectedUrl: login.url.toString());
+      expect(await library.testAccount(source), VeneraProbeStatus.available);
+      state = 'mixed';
       expect(await library.testAccount(source), VeneraProbeStatus.available);
       await expectLater(
         library.loginWebSession(source, {
@@ -466,8 +581,13 @@ class Fixture extends ComicSource {
     final hash = sha256.convert(
       utf8.encode(jsonEncode([source.identityUrl, source.version])),
     );
-    await File(p.join(realScripts!, 'picacg.js'))
-        .copy(p.join(Config.dataDirPath, 'venera', 'scripts', hash.toString()));
+    final catalogScript = await File(p.join(realScripts!, 'picacg.js'))
+        .readAsString();
+    await File(p.join(Config.dataDirPath, 'venera', 'scripts', hash.toString()))
+        .writeAsString(catalogScript);
+    final signingKey = RegExp(r"let key = '([^']+)'")
+        .firstMatch(catalogScript)![1]!
+        .replaceAll(r'\\', '\\');
     final ctx = SecurityContext()
       ..useCertificateChain(p.join(tlsDir!, 'ca.pem'))
       ..usePrivateKey(p.join(tlsDir, 'private.pem'));
@@ -483,10 +603,8 @@ class Fixture extends ComicSource {
     );
     addTearDown(() => api.close(force: true));
     addTearDown(() => other.close(force: true));
-    var foreignRequests = 0,
-        loginRequests = 0,
-        redirect = false,
-        reject = false;
+    var foreignRequests = 0, loginRequests = 0, redirect = false, status = 200;
+    var reply = '{"data":{"token":"fixture-session"}}';
     final tokens = <String?>[];
     other.listen((req) async {
       foreignRequests++;
@@ -495,6 +613,12 @@ class Fixture extends ComicSource {
     api.listen((req) async {
       if (req.uri.path == '/auth/sign-in') {
         loginRequests++;
+        // Dart's Set-Cookie exception would include the raw line and conceal
+        // the login result entirely if a gateway returned a malformed cookie.
+        req.response.headers.add(
+          'set-cookie',
+          'invalid=private; HttpOnly=not-valid',
+        );
         final bytes = await req.fold<List<int>>(
           [],
           (b, chunk) => b..addAll(chunk),
@@ -502,13 +626,24 @@ class Fixture extends ComicSource {
         expect(req.method, 'POST');
         expect(req.contentLength, bytes.length);
         expect(req.headers.value('http_client'), isNull);
+        final timestamp = req.headers.value('time')!;
+        final nonce = req.headers.value('nonce')!;
+        final appId = req.headers.value('api-key')!;
         expect(
-          req.headers.value('signature'),
-          matches(RegExp(r'^[a-fA-F0-9]{64}$')),
+          (int.parse(timestamp) - DateTime.now().millisecondsSinceEpoch ~/ 1000)
+              .abs(),
+          lessThan(15),
         );
+        expect(nonce, matches(RegExp(r'^[a-fA-F0-9]{32}$')));
+        final input = 'auth/sign-in$timestamp${nonce}POST$appId'.toLowerCase();
+        final expected = Hmac(
+          sha256,
+          utf8.encode(signingKey),
+        ).convert(utf8.encode(input));
+        expect(req.headers.value('signature'), expected.toString());
         expect(jsonDecode(utf8.decode(bytes)), {
           'email': '本地账号',
-          'password': 'fixture-🔐',
+          'password': ' fixture-🔐 ',
         });
         if (redirect) {
           req.response.statusCode = 307;
@@ -516,10 +651,9 @@ class Fixture extends ComicSource {
             'location',
             'https://127.0.0.1:${other.port}/auth/sign-in',
           );
-        } else if (reject) {
-          req.response.statusCode = 401;
         } else {
-          req.response.write('{"data":{"token":"fixture-session"}}');
+          req.response.statusCode = status;
+          req.response.write(reply);
         }
       } else if (req.uri.path == '/users/favourite') {
         tokens.add(req.headers.value('authorization'));
@@ -533,18 +667,52 @@ class Fixture extends ComicSource {
       'base_url': ' https://127.0.0.1:${api.port}/ ',
     });
     library.setAccountProxy(source, 'direct');
-    const credentials = ['本地账号', 'fixture-🔐'];
+    const credentials = [' 本地账号\n', ' fixture-🔐 '];
     await library.login(source, credentials);
     expect(library.isSignedIn(source), isTrue);
     expect((await library.favorites(source)).books, isEmpty);
     redirect = true;
     await expectLater(library.login(source, credentials), throwsStateError);
     redirect = false;
-    reject = true;
-    await expectLater(library.login(source, credentials), throwsStateError);
+    status = 400;
+    reply = '{"code":400,"error":"1002","message":"validation error","detail":"fixture-🔐"}';
+    await expectLater(
+      library.login(source, credentials),
+      throwsA(
+        isA<PicacgLoginException>()
+            .having(
+              (e) => e.reason,
+              'reason',
+              PicacgLoginFailure.invalidRequest,
+            )
+            .having((e) => e.status, 'status', 400)
+            .having((e) => e.code, 'code', '1002')
+            .having(
+              (e) => e.toString(),
+              'no echoed password',
+              isNot(contains('fixture-🔐')),
+            ),
+      ),
+    );
+    status = 200;
+    reply = '{"data":{"token":"  "},"detail":"private account"}';
+    await expectLater(
+      library.login(source, credentials),
+      throwsA(
+        isA<PicacgLoginException>().having(
+          (e) => e.reason,
+          'reason',
+          PicacgLoginFailure.invalidResponse,
+        ),
+      ),
+    );
     expect((await library.favorites(source)).books, isEmpty);
-    expect(tokens, ['fixture-session', 'fixture-session']);
-    expect(loginRequests, 3);
+    status = 201;
+    reply = '{"data":{"token":"new-session"}}';
+    await library.login(source, credentials);
+    expect((await library.favorites(source)).books, isEmpty);
+    expect(tokens, ['fixture-session', 'fixture-session', 'new-session']);
+    expect(loginRequests, 5);
     expect(foreignRequests, 0);
   }, skip: sdk == null || realScripts == null || tlsDir == null);
 

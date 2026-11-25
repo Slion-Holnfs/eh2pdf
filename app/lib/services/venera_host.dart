@@ -35,6 +35,7 @@ class _Host {
   final VeneraSource? source;
   final String? proxy;
   VeneraLoginConnectionException? loginConnectionError;
+  PicacgLoginException? picacgLoginError;
   late Map? _wnacgBrowserAgent =
       _read(_slot(dir, 'data', '_wnacgAgent')) as Map?;
   final Directory dir, settingsDir;
@@ -393,23 +394,15 @@ class _Host {
     }
     final target = site.resolve('/users-users_fav.html');
     final sessionCookies = cookies.forUrl(target);
-    if (sessionCookies.isEmpty) return false;
     // A signed-in page in the isolated browser provides direct evidence when
     // the site challenges a separate HTTP client. Clearance alone proves nothing.
-    final hasSessionCookie = sessionCookies.any(
-      (c) =>
-          (c['value'] as String).isNotEmpty &&
-          !RegExp(
-            r'^(?:cf_|__cf|_ga|_gid|_gat)',
-            caseSensitive: false,
-          ).hasMatch(c['name']),
-    );
+    if (!sessionCookies.any(wnacgSessionCookie)) return false;
+    final membership = browserPage?['wnacgMembership'];
+    if (membership is bool) return membership;
     final loginForm = browserPage?['hasLoginForm'] == true;
-    if (loginForm && !hasSessionCookie) return false;
     final browserConfirmed =
-        !loginForm &&
-        browserPage?['hasAccountLogout'] == true &&
-        hasSessionCookie;
+        !loginForm && browserPage?['hasAccountLogout'] == true;
+    var sawGuest = false;
     for (final uri in [target, site.resolve('/users-addfav-id-210814.html')]) {
       final result = await network(
         {'url': uri.toString(), 'http_method': 'GET'},
@@ -417,7 +410,10 @@ class _Host {
         sameOrigin: true,
       );
       final status = result['status'] as int;
-      if (status == 401) return false;
+      if (status == 401) {
+        sawGuest = true;
+        continue;
+      }
       if (status == 404) continue;
       if (status != 200) {
         if (loginForm && status == 403) return false;
@@ -430,12 +426,20 @@ class _Host {
       final page = html.parse(result['body'] as String);
       final landing = _networkUri(result['url']);
       if (landing.path.startsWith('/users-login') ||
-          page.querySelector(
-                'input[name="login_pass"], form[action*="users-check_login"]',
-              ) !=
-              null ||
-          (page.body?.text.contains('您沒有權限，需要登錄') ?? false)) {
-        return false;
+          RegExp(r'[沒没]有[權权]限.{0,12}登[錄录陸陆]').hasMatch(page.body?.text ?? '')) {
+        sawGuest = true;
+        continue;
+      }
+      if (landing.path != uri.path) continue;
+      if (page.querySelector(wnacgMemberControls) != null) return true;
+      if (page.querySelector(wnacgLoginForm) != null) {
+        sawGuest = true;
+        continue;
+      }
+      if (uri.path.startsWith('/users-addfav-') &&
+          (page.body?.text.contains('收藏') ?? false) &&
+          page.querySelector(wnacgFolderOptions) != null) {
+        return true;
       }
       for (final link in page.querySelectorAll(
         'a[href*="users-logout"], [onclick*="users-logout"]',
@@ -461,14 +465,8 @@ class _Host {
           return true;
         }
       }
-      if (landing.path == uri.path &&
-          page.querySelector(
-                'a[onclick*="users-fav_del-id-"], a[href*="users-fav_del-id-"], a[href*="users-favc_modify-id-"], select[name="favc_id"]',
-              ) !=
-              null) {
-        return true;
-      }
     }
+    if (sawGuest) return false;
     if (browserConfirmed) return true;
     throw StateError('站点未能确认当前账号的登录状态');
   }
@@ -620,8 +618,19 @@ class _Host {
       }
       final res = await req.close().timeout(const Duration(seconds: 40));
       checkSession();
-      for (final c in res.cookies) {
-        cookies.store(uri, c);
+      for (final value
+          in res.headers[HttpHeaders.setCookieHeader] ?? const <String>[]) {
+        late final Cookie cookie;
+        try {
+          cookie = Cookie.fromSetCookieValue(value);
+        } on FormatException {
+          continue;
+        } on HttpException {
+          // Invalid attributes in one cookie must not discard the response or
+          // expose the Set-Cookie line via Dart's parser exception.
+          continue;
+        }
+        cookies.store(uri, cookie);
       }
       final location = res.headers.value('location');
       if ([301, 302, 303, 307, 308].contains(res.statusCode) &&
@@ -663,6 +672,18 @@ class _Host {
       final body = m['bytes'] == true
           ? bytes
           : utf8.decode(bytes, allowMalformed: true);
+      var statusForScript = res.statusCode;
+      if (picaLogin) {
+        // The catalog discards every non-200 reason and includes the raw body
+        // in one error. Inspect it here before it enters QuickJS.
+        picacgLoginError = PicacgLoginException.fromResponse(
+          res.statusCode,
+          body is String ? body : utf8.decode(bytes, allowMalformed: true),
+        );
+        if (picacgLoginError != null) throw picacgLoginError!;
+        statusForScript =
+            HttpStatus.ok; // A successful response with a validated token.
+      }
       if (probeResponses != null) {
         var status = res.statusCode;
         if (status == 200 && body is String) {
@@ -694,7 +715,7 @@ class _Host {
         gallery?.received(uri, body);
       }
       return {
-        'status': res.statusCode,
+        'status': statusForScript,
         'url': uri.toString(),
         'headers': responseHeaders,
         'body': body,

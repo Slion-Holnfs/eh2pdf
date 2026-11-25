@@ -33,12 +33,21 @@ internal fun registerLoginBrowser(engine: FlutterEngine, context: Context) {
                 "cookies" -> {
                     val url = call.arguments as String
                     val cookies = CookieManager.getInstance()
-                    if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) {
-                        result.success(CookieManagerCompat.getCookieInfo(cookies, url))
-                    } else {
-                        // Older engines expose only a request header. Preserve '=' inside values.
-                        result.success(cookies.getCookie(url)?.split(';')?.map { it.trim() } ?: emptyList<String>())
+                    val details = if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) {
+                        try {
+                            CookieManagerCompat.getCookieInfo(cookies, url)
+                        } catch (_: RuntimeException) {
+                            emptyList<String>()
+                        }
+                    } else emptyList<String>()
+                    // Some WebView providers return an incomplete attribute list.
+                    // Dart fills missing names from the request header for this URL.
+                    val header = try {
+                        cookies.getCookie(url)
+                    } catch (_: RuntimeException) {
+                        null
                     }
+                    result.success(mapOf("details" to details, "header" to header))
                 }
                 else -> result.notImplemented()
             }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:eh2pdf_app/services/venera_library.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -99,7 +100,7 @@ void main() {
 
   test('SDK carries source metadata from search, favorites, details and an offline queued preview', () async {
     final s = fixture('botany', '''
-    books=()=>({comics:[new Comic({id:'b',title:'Botany',cover:'$root/cover',
+    books=()=>({comics:[new Comic({id:'b',title:'Botany',title_jpn:'植物図鑑',maxPage:37,cover:'$root/cover',
         authors:['Iris'], stars:0, tags:['botany'], tagStyles:{botany:{background:'#abcdef',vote:'up'}}}),
         new Comic({id:'plain',title:'Plain'})],maxPage:1});
     search={load:this.books};
@@ -108,15 +109,21 @@ void main() {
     ''');
     final search = await library.searchPage(s, 'flowers', 1);
     final favorite = (await library.favorites(s)).books.first;
+    expect(search.books.first.title, '植物図鑑');
+    expect(favorite.title, '植物図鑑');
+    expect(favorite.japaneseTitle, '植物図鑑');
+    expect(favorite.pageCount, 37);
     expect(favorite.cover, '$root/cover');
     expect(favorite.rating, 0);
     expect(favorite.authors, ['Iris']);
     expect(favorite.tagStyles['botany']?.background, '#abcdef');
     final sparse = search.books.last;
+    expect(sparse.pageCount, isNull);
     expect(sparse.tags, isEmpty);
     expect(sparse.rating, isNull);
     final details = (await library.detailsById(s, 'b')).withFallback(favorite);
-    expect(details.title, 'Botanical atlas');
+    expect(details.title, '植物図鑑');
+    expect(details.pageCount, 37);
     expect(details.subtitle, 'Herbarium');
     expect(details.cover, favorite.cover);
     expect(details.rating, 4.5);
@@ -129,12 +136,14 @@ void main() {
       key: s.key,
       version: '1',
       comicId: 'b',
-      title: 'Botanical atlas',
+      title: details.title,
       profileId: 'other',
       metadata: details,
     );
     final saved = SourceRequest.fromJson(jsonDecode(jsonEncode(req.toJson())));
     final offline = await library.previewBook(saved);
+    expect(offline.pageCount, 37);
+    expect(offline.title, '植物図鑑');
     expect(offline.tagStyles['botany']?.vote, 'up');
     expect(offline.authors, details.authors);
     final legacy = SourceRequest.fromJson(req.toJson()..remove('metadata'));
@@ -190,6 +199,8 @@ void main() {
     );
     final d = await library.detailsById(s, '42/0123456789');
     expect(d.title, 'Botanical atlas');
+    expect(d.japaneseTitle, '植物図譜');
+    expect(d.pageCount, 24);
     expect(d.rating, 4.8);
     expect(d.uploader, 'Librarian');
     expect(d.authors, contains('Ada Lin'));
@@ -252,6 +263,120 @@ void main() {
       isNull,
     );
   }, skip: sdk == null);
+
+  test(
+    'per-book localized titles and counts are independent of list pagination',
+    () async {
+      final s = fixture('localized', '''
+      search={load:()=>({comics:[new Comic({id:'a',title:{en:'Spring',ja:'春'},pagesCount:'42'}),new Comic({id:'b',title:'Autumn',subTitle:'Unrelated',maxPage:0})],maxPage:17})};
+      comic={loadInfo:()=>new ComicDetails({title:'Spring',altTitles:[{ja:'春'}],pageCount:42})};
+    ''');
+      final page = await library.searchPage(s, 'season', 1);
+      expect(page.books.map((b) => b.title), ['春', 'Autumn']);
+      expect(page.books.map((b) => b.pageCount), [42, null]);
+      expect(page.hasMore, isTrue);
+      expect((await library.detailsById(s, 'a')).title, '春');
+      await Config(settings: AppSettings(preferJapaneseTitle: false)).save();
+      expect(
+        (await library.searchPage(s, 'season', 1)).books.first.title,
+        'Spring',
+      );
+      expect((await library.detailsById(s, 'a')).title, 'Spring');
+    },
+    skip: sdk == null,
+  );
+
+  test('official NH keeps Japanese alternatives from the existing catalog and detail response', () async {
+    final s = VeneraSource(
+      'nhentai',
+      'NH',
+      'fixture',
+      Uri.parse(defaultVeneraIndex).resolve('nhentai.js').toString(),
+    );
+    cache(s.scriptUrl, s.version, '''
+      class Example extends ComicSource {
+        key='nhentai';
+        parseComicFromApi(item){return new Comic({id:'42',title:item.english_title,maxPage:13});}
+        search={load:()=>({comics:[this.parseComicFromApi({english_title:'Garden',japanese_title:'庭園'})],maxPage:3})};
+        sendAuthRequest=async()=>({status:200,body:JSON.stringify({title:{japanese:'庭園'},num_pages:13})});
+        comic={loadInfo:async id=>{await this.sendAuthRequest('GET','https://example.test/galleries/'+id+'?include=related');return new ComicDetails({title:'Garden',maxPage:13});}};
+      }
+    ''');
+    expect((await library.searchPage(s, 'garden', 1)).books.single.title, '庭園');
+    final book = await library.detailsById(s, '42');
+    expect(book.title, '庭園');
+    expect(book.pageCount, 13);
+  }, skip: sdk == null);
+
+  test(
+    'counts are shared for one profile and sum only complete chapter manifests',
+    () async {
+      final s = fixture('manifest', '''
+      comic={
+        loadInfo:()=>new ComicDetails({title:'Herbarium',chapters:{first:'Spring',second:'Autumn'}}),
+        loadEp:async(id,ep)=>{
+          await Network.get('$root/manifest/'+ep,{});
+          return {images: id==='partial' && ep==='second' ? [] : (ep==='first'?['a','b']:['a','b','c'])};
+        }
+      };
+    ''');
+      final other = s.withProfile(library.createAccount(s, 'Second').id);
+      expect(library.cachedPageCount(s, 'atlas'), isNull);
+      expect(
+        await Future.wait([
+          library.resolvePageCount(s, 'atlas', CancelToken()),
+          library.resolvePageCount(s, 'atlas', CancelToken()),
+        ]),
+        [5, 5],
+      );
+      expect(received['/manifest/first'], hasLength(1));
+      expect(received['/manifest/second'], hasLength(1));
+      expect(library.cachedPageCount(s, 'atlas'), 5);
+      expect(library.cachedPageCount(other, 'atlas'), isNull);
+      expect(
+        await library.resolvePageCount(other, 'partial', CancelToken()),
+        isNull,
+      );
+      expect(library.cachedPageCount(other, 'partial'), isNull);
+      await expectLater(
+        library.resolvePageCount(s, 'unused', CancelToken()..cancel()),
+        throwsA(anything),
+      );
+      expect(received.keys, isNot(contains('/a')));
+    },
+    skip: sdk == null,
+  );
+
+  test(
+    'gallery diagnostics report a signed-out profile without a site request',
+    () async {
+      const gallery = VeneraSource(
+        'ehentai',
+        'EH',
+        'local',
+        officialGalleryScript,
+      );
+      final other = gallery.withProfile(
+        library.createAccount(gallery, 'Garden').id,
+      );
+      final check = await library.checkGallerySites(other);
+      expect(check.loginDetermined, isTrue);
+      expect(check.loggedIn, isFalse);
+      expect(check.exhentaiOk, isFalse);
+      expect(await library.testAccount(other), VeneraProbeStatus.signedOut);
+      const custom = VeneraSource(
+        'ehentai',
+        'Custom',
+        '1',
+        'https://example.test/ehentai.js',
+      );
+      await expectLater(
+        library.checkGallerySites(custom),
+        throwsUnsupportedError,
+      );
+      expect(received, isEmpty);
+    },
+  );
 
   test('probes distinguish a successful public API, rejected and verified profiles, and unsupported checks', () async {
     final s = fixture('checks', '''

@@ -16,7 +16,6 @@ extension VeneraDiagnostics on VeneraLibrary {
 
   Future<VeneraProbeStatus> testAccount(VeneraSource s) async {
     if (!s.isEhGallery) return _probe(s, account: true);
-    if (!isSignedIn(s)) return VeneraProbeStatus.signedOut;
     try {
       final check = await checkGallerySites(s);
       if (check.loggedIn) return VeneraProbeStatus.available;
@@ -75,14 +74,20 @@ extension VeneraDiagnostics on VeneraLibrary {
     }
   }
 
-  Future<AccountCheckResult> checkGallerySites(VeneraSource s) =>
-      _withGalleryClient(
-        s,
-        (dio, _) => AccountChecker(dio: dio).check(
-          galleryAccount(s),
-          exAccount: galleryAccount(s, site: EhSite.exhentai),
-        ),
-      );
+  Future<AccountCheckResult> checkGallerySites(VeneraSource s) async {
+    _requireGallery(s);
+    if (!isSignedIn(s)) {
+      _accountGeneration(_dir, s);
+      return const AccountCheckResult(loggedIn: false, exhentaiOk: false);
+    }
+    return _withGalleryClient(
+      s,
+      (dio, _) => AccountChecker(dio: dio).check(
+        galleryAccount(s),
+        exAccount: galleryAccount(s, site: EhSite.exhentai),
+      ),
+    );
+  }
 
   Future<AccountBalance> galleryBalance(VeneraSource s) => _withGalleryClient(
     s,

@@ -722,8 +722,10 @@ class EhClient {
             : (cs != null && cs.isNotEmpty)
                 ? cs
                 : null;
-        final gpc = container.querySelector('.gpc')?.text.trim();
-        pages = int.tryParse(gpc?.replaceAll(RegExp(r'[^0-9]'), '') ?? '');
+        final gpc = container.querySelector('.gpc')?.text.trim() ?? '';
+        final count = RegExp(r'^([\d,]+)(?:\s*pages?)?$', caseSensitive: false)
+            .firstMatch(gpc)?[1];
+        pages = int.tryParse(count?.replaceAll(',', '') ?? '');
         final img = container.querySelector('img');
         thumbUrl = img?.attributes['data-src'] ?? img?.attributes['src'];
         if (thumbUrl != null && thumbUrl.startsWith('//')) {
@@ -900,14 +902,23 @@ class EhClient {
     final jpn = doc.querySelector('#gj')?.text.trim();
     final titleJpn = (jpn == null || jpn.isEmpty) ? null : jpn;
 
-    final pageLinks = _imagePageLinks(doc, u.gid);
     final length = RegExp(r'([\d,]+)\s+pages?\b', caseSensitive: false)
-        .firstMatch(doc.querySelector('#gdd')?.text ?? '')
-        ?.group(1);
-    final filecount = int.tryParse(length?.replaceAll(',', '') ?? '') ??
-        (pageLinks.isEmpty
-            ? null
-            : pageLinks.map((e) => e.$2).reduce((a, b) => a > b ? a : b));
+            .firstMatch(doc.querySelector('#gdd')?.text ?? '')
+            ?.group(1) ??
+        RegExp(r'\bof\s+([\d,]+)\s+images?\b', caseSensitive: false)
+            .firstMatch(doc.querySelector('.gpc')?.text ?? '')
+            ?.group(1);
+    var filecount = int.tryParse(length?.replaceAll(',', '') ?? '');
+    if (filecount == null &&
+        doc.querySelector('.ptt a[href*="p="], a[rel="next"]') == null) {
+      final numbers =
+          _imagePageLinks(doc, u.gid).map((link) => link.$2).toSet();
+      if (numbers.isNotEmpty &&
+          numbers.contains(1) &&
+          numbers.reduce((a, b) => a > b ? a : b) == numbers.length) {
+        filecount = numbers.length;
+      }
+    }
 
     final tags = <String>{};
     for (final node in doc.querySelectorAll('#taglist [id^="td_"]')) {

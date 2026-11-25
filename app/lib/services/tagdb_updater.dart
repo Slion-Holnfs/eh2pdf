@@ -7,6 +7,8 @@ library;
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 
+import 'search_tags.dart';
+
 class TagDbAutoUpdater {
   TagDbAutoUpdater._();
 
@@ -25,11 +27,11 @@ class TagDbAutoUpdater {
               Duration(hours: s.tagDbAutoUpdateHours)) {
         return; // 未到间隔
       }
-      await TagDb.fetch(
-        Config.dataDirPath,
-        proxy: s.globalProxy,
-        userAgent: s.userAgent,
-      );
+      if (local == null) {
+        await SearchTags.load();
+      } else {
+        await SearchTags.refresh();
+      }
     } catch (_) {
       // 自动更新失败不打扰用户(设置页可手动重试)
     } finally {

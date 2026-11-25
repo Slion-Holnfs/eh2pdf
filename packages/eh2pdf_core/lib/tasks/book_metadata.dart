@@ -5,6 +5,8 @@ class BookMetadata {
   const BookMetadata({
     this.cover,
     this.subtitle,
+    this.japaneseTitle,
+    this.pageCount,
     this.authors = const [],
     this.uploader,
     this.rating,
@@ -13,7 +15,8 @@ class BookMetadata {
     this.thumbnailHook = false,
   });
 
-  final String? cover, subtitle, uploader;
+  final String? cover, subtitle, uploader, japaneseTitle;
+  final int? pageCount;
   final double? rating;
   final List<String> authors, tags;
   final Map<String, GalleryTagStyle> tagStyles;
@@ -33,9 +36,12 @@ class BookMetadata {
     final tags = strings(value['tags']);
     final styles = value['tagStyles'];
     final rating = value['rating'];
+    final count = int.tryParse(value['pageCount']?.toString() ?? '');
     return BookMetadata(
       cover: text(value['cover']),
       subtitle: text(value['subtitle']),
+      japaneseTitle: text(value['japaneseTitle']),
+      pageCount: count != null && count > 0 ? count : null,
       uploader: text(value['uploader']),
       authors:
           {...strings(value['authors']), ...authorsFromTags(tags)}.toList(),
@@ -84,6 +90,8 @@ class BookMetadata {
   Map<String, dynamic> toJson() => {
         if (cover != null) 'cover': cover,
         if (subtitle != null) 'subtitle': subtitle,
+        if (japaneseTitle != null) 'japaneseTitle': japaneseTitle,
+        if (pageCount != null) 'pageCount': pageCount,
         if (authors.isNotEmpty) 'authors': authors,
         if (uploader != null) 'uploader': uploader,
         if (rating != null) 'rating': rating,

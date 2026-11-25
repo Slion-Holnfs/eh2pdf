@@ -37,8 +37,26 @@ void main() {
       expect(identical(first, SearchTags.load()), isTrue);
       final db = await first;
       expect(db.searchTags('双').single.key, 'two words');
+      expect(
+        SearchTags.displayNames.value!.label('artist:Two_Words'),
+        'artist:双词',
+      );
+      expect(SearchTags.displayNames.value!.label('Two Words'), '双词');
       update('second');
       expect((await SearchTags.load()).version, 'second');
     },
   );
+  test('bare tags with conflicting meanings keep their original name', () {
+    final names = TagDisplayNames(
+      const TagDb(
+        namespaces: {'artist': '作者', 'other': '其他'},
+        tags: {'artist:fern': '费恩', 'other:fern': '蕨类'},
+        version: 'local',
+      ),
+    );
+    expect(names.label('Fern'), 'Fern');
+    expect(names.label('other:Fern'), '其他:蕨类');
+    expect(names.label('artist:unlisted'), '作者:unlisted');
+    expect(names.label('custom:fern'), 'custom:fern');
+  });
 }

@@ -34,6 +34,18 @@ void main() {
     expect(meta.filecount, 2);
   });
 
+  test('a partial thumbnail index does not establish the gallery total', () {
+    const pager =
+        '<table class="ptt"><tr><td><a href="?p=1">2</a></td></tr></table>';
+    final gallery =
+        ParsedUrl(site: EhSite.ehentai, gid: 123456, token: 'token12345');
+    GalleryMeta parse(String extra) =>
+        client.parseGalleryPage('$_fixture$pager$extra', gallery, 'token12345');
+    expect(parse('').filecount, isNull);
+    expect(parse('<p class="gpc">Showing 1 - 2 of 1,034 images</p>').filecount,
+        1034);
+  });
+
   test('画廊页解析:标签', () {
     final meta = client.parseGalleryPage(
       _fixture,

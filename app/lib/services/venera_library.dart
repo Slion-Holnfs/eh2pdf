@@ -28,6 +28,7 @@ part 'venera_recents.dart';
 part 'venera_gallery.dart';
 part 'venera_diagnostics.dart';
 part 'venera_gallery_metadata.dart';
+part 'venera_page_counts.dart';
 part 'venera_host.dart';
 part 'venera_runtime.dart';
 
@@ -61,6 +62,8 @@ class VeneraBook extends BookMetadata {
     this.title, {
     super.cover,
     super.subtitle,
+    super.japaneseTitle,
+    super.pageCount,
     super.tags,
     super.thumbnailHook,
     super.authors,
@@ -69,17 +72,24 @@ class VeneraBook extends BookMetadata {
     super.tagStyles,
   });
   final String id, title;
-  VeneraBook.fromMetadata(this.id, this.title, BookMetadata data)
-    : super(
-        cover: data.cover,
-        subtitle: data.subtitle,
-        tags: data.tags,
-        thumbnailHook: data.thumbnailHook,
-        authors: data.authors,
-        uploader: data.uploader,
-        rating: data.rating,
-        tagStyles: data.tagStyles,
-      );
+  VeneraBook.fromMetadata(
+    this.id,
+    String sourceTitle,
+    BookMetadata data, {
+    bool preferJapanese = false,
+  }) : title = preferJapanese ? data.japaneseTitle ?? sourceTitle : sourceTitle,
+       super(
+         cover: data.cover,
+         subtitle: data.subtitle,
+         japaneseTitle: data.japaneseTitle,
+         pageCount: data.pageCount,
+         tags: data.tags,
+         thumbnailHook: data.thumbnailHook,
+         authors: data.authors,
+         uploader: data.uploader,
+         rating: data.rating,
+         tagStyles: data.tagStyles,
+       );
 }
 
 class VeneraDetails extends VeneraBook {
@@ -92,11 +102,17 @@ class VeneraDetails extends VeneraBook {
     if (book == null) return this;
     return VeneraDetails._(
       id,
-      title,
+      japaneseTitle == null &&
+              book.japaneseTitle != null &&
+              Config.load().settings.preferJapaneseTitle
+          ? book.japaneseTitle ?? title
+          : title,
       chapters,
       BookMetadata(
         cover: cover ?? book.cover,
         subtitle: subtitle ?? book.subtitle,
+        japaneseTitle: japaneseTitle ?? book.japaneseTitle,
+        pageCount: pageCount ?? book.pageCount,
         authors: {...authors, ...book.authors}.toList(),
         uploader: uploader ?? book.uploader,
         rating: rating ?? book.rating,
@@ -479,7 +495,7 @@ class VeneraLibrary {
 
   Future<VeneraCapabilities> capabilities(VeneraSource s) async =>
       VeneraCapabilities.fromMap(await _call(s, 'capabilities'));
-  List<VeneraBook> _books(List rows) => [
+  List<VeneraBook> _books(List rows, {bool preferJapanese = false}) => [
     for (final r in rows)
       VeneraBook.fromMetadata(
         r[0] as String,
@@ -487,6 +503,7 @@ class VeneraLibrary {
         r.length > 2
             ? BookMetadata.fromJson(r[2] as Map)
             : const BookMetadata(),
+        preferJapanese: preferJapanese,
       ),
   ];
   Future<VeneraPage> _page(
@@ -498,7 +515,10 @@ class VeneraLibrary {
     if (page < 1) throw RangeError.value(page, 'page');
     final result = await _call(s, op, [...args, page]) as Map;
     return VeneraPage(
-      _books(result['books'] as List),
+      _books(
+        result['books'] as List,
+        preferJapanese: Config.load().settings.preferJapaneseTitle,
+      ),
       result['hasMore'] == true,
     );
   }
@@ -547,8 +567,8 @@ class VeneraLibrary {
         ? await _call(s, 'details', [await galleryDetailsUrl(s, id), null])
         : await _call(s, 'details', [id, linkHost]);
     final metadata = BookMetadata.fromJson(r[3] as Map);
-    final japanese = s.isEhGallery && Config.load().settings.preferJapaneseTitle
-        ? metadata.subtitle
+    final japanese = Config.load().settings.preferJapaneseTitle
+        ? metadata.japaneseTitle
         : null;
     return VeneraDetails._(
       r[0],

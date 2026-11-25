@@ -46,6 +46,7 @@ class _GalleryDocuments {
     _details[(parsed.site, parsed.gid, parsed.token)] = {
       'title': meta.title,
       'subtitle': meta.titleJpn,
+      'japaneseTitle': meta.titleJpn,
       'uploader': meta.uploader,
       'cover': meta.thumbUrl,
       'maxPage': meta.filecount,
@@ -148,6 +149,8 @@ class _GalleryDocuments {
       }
       out[item.key] = {
         ...?page,
+        'japaneseTitle': page?['japaneseTitle'] ?? api?.titleJpn,
+        'pageCount': page?['maxPage'] ?? api?.filecount ?? row?.pages,
         'cover': page?['cover'] ?? api?.thumbUrl ?? row?.thumbUrl,
         'uploader': page?['uploader'] ?? api?.uploader,
         'rating': page?['rating'] ?? api?.rating,

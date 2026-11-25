@@ -94,6 +94,11 @@ class _Runtime {
     vm.evaluate(
       'ComicSource.sources[__source.key]=__source; if (officialGallery) installGalleryFallback(__source); void 0;',
     );
+    if (source.key == 'nhentai' &&
+        veneraFetchUrl(source.scriptUrl) ==
+            Uri.parse(defaultVeneraIndex).resolve('nhentai.js').toString()) {
+      vm.evaluate('preserveNhTitles(__source); void 0;');
+    }
   }
 
   Future<dynamic> call(String op, List args) async {
@@ -207,11 +212,14 @@ function entries(value) {
 
 // The SDK constructors copy only their documented fields. A source can
 // supply richer metadata directly in its constructor arguments.
+const titleFields = ['japaneseTitle','japanese_title','titleJapanese','title_japanese','titleJpn','title_jpn','titleJp','title_jp'];
+const countFields = ['pageCount','pagesCount','page_count','num_pages','filecount','totalPages','pages'];
 function preserveBookFields(ctor) {
   return new Proxy(ctor, {construct(target, args, newTarget) {
     const book = Reflect.construct(target, args, newTarget);
     const extra = args[0];
-    for (const key of ['authors','author','artists','artist','uploader','rating','tagStyles']) {
+    for (const key of ['authors','author','artists','artist','uploader','rating','tagStyles',
+                       'titles','altTitles',...titleFields,...countFields]) {
       if (book[key] == null && extra?.[key] != null) book[key] = extra[key];
     }
     return book;
@@ -235,7 +243,63 @@ function installGalleryFallback(source) {
   };
 }
 
-function bookMetadata(book, page = {}) {
+// This catalog adapter chooses the English field before constructing Comic.
+// Keep the Japanese field from the very same response, without a second fetch.
+function preserveNhTitles(source) {
+  if (typeof source.parseComicFromApi === 'function') {
+    const parse = source.parseComicFromApi.bind(source);
+    source.parseComicFromApi = item => {
+      const book = parse(item);
+      if (book && item?.japanese_title) book.japaneseTitle = item.japanese_title;
+      return book;
+    };
+  }
+  if (typeof source.sendAuthRequest !== 'function' || typeof source.comic?.loadInfo !== 'function') return;
+  const request = source.sendAuthRequest.bind(source);
+  const titles = new Map();
+  source.sendAuthRequest = async (...args) => {
+    const response = await request(...args);
+    const id = /\/galleries\/(\d+)(?:\?|$)/.exec(String(args[1]))?.[1];
+    if (args[0] === 'GET' && id && response?.status === 200) {
+      try {
+        const data = JSON.parse(response.body);
+        const japanese = data.title?.japanese ?? data.japanese_title;
+        if (typeof japanese === 'string' && japanese.trim()) titles.set(id, japanese);
+      } catch (_) { /* Keep the source's own error handling. */ }
+    }
+    return response;
+  };
+  const load = source.comic.loadInfo.bind(source.comic);
+  source.comic.loadInfo = async id => {
+    const book = await load(id);
+    const key = String(typeof source.normalizeComicId === 'function' ? source.normalizeComicId(id) : id);
+    if (book && titles.has(key)) book.japaneseTitle = titles.get(key);
+    return book;
+  };
+}
+
+function titleText(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+function localizedTitle(titles, languages) {
+  for (const set of Array.isArray(titles) ? titles : [titles]) {
+    if (set == null || typeof set !== 'object') continue;
+    for (const language of languages) {
+      const title = titleText(set[language]);
+      if (title) return title;
+    }
+  }
+  return '';
+}
+function defaultTitle(book, id) {
+  return titleText(book.title) || localizedTitle(book.title,['en','english','pretty','ja','japanese']) || String(id);
+}
+function positiveCount(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count > 0 ? count : null;
+}
+function bookMetadata(book, page = {}, detail = false) {
   const clean = v => typeof v === 'string' ? v.trim() : '';
   const strings = v => (Array.isArray(v) ? v : [v]).map(x => clean(x?.name ?? x)).filter(Boolean);
   const tags = new Set(), authors = new Set(strings(book.authors ?? book.author ?? book.artists ?? book.artist));
@@ -262,7 +326,16 @@ function bookMetadata(book, page = {}) {
   }
   const stars = book.stars ?? book.rating;
   const n = typeof stars === 'number' || clean(stars) ? Number(stars) : NaN;
+  const languages = ['ja','ja-JP','jp','japanese'];
+  const japanese = titleFields.map(k => clean(book[k])).find(Boolean) ||
+    localizedTitle(book.title, languages) || localizedTitle(book.titles,languages) ||
+    localizedTitle(book.altTitles,languages);
+  // The official EH detail script defaults maxPage to 1 if its Length cell is missing.
+  const counts = [page.pageCount,...countFields.map(k=>book[k])];
+  if (!(detail && officialGallery)) counts.push(book.maxPage);
   return {
+    japaneseTitle:clean(page.japaneseTitle)||japanese||null,
+    pageCount:counts.map(positiveCount).find(v=>v!=null) ?? null,
     cover:clean(book.cover)||page.cover||null, subtitle:clean(book.subtitle)||clean(book.subTitle)||page.subtitle||null,
     authors:[...authors], uploader:clean(book.uploader)||page.uploader||null,
     rating:page.rating ?? (Number.isFinite(n) && n>=0 && n<=5 ? n : null),
@@ -352,7 +425,7 @@ async function bookPage(key, page, byNumber, byCursor) {
   const rows = (result?.comics ?? []).filter(b => b?.id != null);
   const extra = officialGallery && rows.length ? await sdkSendMessage({method:'gallery_previews', ids:rows.map(b=>String(b.id)),
     tags:Object.fromEntries(rows.map(b=>[String(b.id),bookMetadata(b).tags]))}) : {};
-  const books = rows.map(b => [String(b.id),String(b.title ?? b.id),bookMetadata(b,extra[b.id] ?? {})]);
+  const books = rows.map(b => [String(b.id),defaultTitle(b,b.id),bookMetadata(b,extra[b.id] ?? {})]);
   return {books, hasMore};
 }
 
@@ -421,7 +494,23 @@ async function bookDetails(comic, input, linkHost) {
   }
   const page = officialGallery ? (await sdkSendMessage({method:'gallery_previews',ids:[String(id)],details:true,
     tags:{[String(id)]:bookMetadata(book).tags}}))[id] : null;
-  return [String(id), String(book.title ?? id), chapters, bookMetadata(book, page ?? {})];
+  return [String(id), defaultTitle(book,id), chapters, bookMetadata(book, page ?? {}, true)];
+}
+
+async function galleryPageCount(comic,id) {
+  const [, , chapters, metadata] = await bookDetails(comic,id,null);
+  if (metadata.pageCount != null) return metadata.pageCount;
+  if (typeof comic.loadEp !== 'function') return null;
+  const ids = chapters.length ? [...new Set(chapters.map(c=>c[0]))] : [null];
+  let total = 0;
+  // Reader hooks may share session state. Use the source's reading order and
+  // return no total if even one chapter couldn't supply a complete manifest.
+  for (const chapter of ids) {
+    const images = (await comic.loadEp(id,chapter))?.images;
+    if (!Array.isArray(images) || images.length === 0) return null;
+    total += images.length;
+  }
+  return total;
 }
 
 async function probeSource(source, accountOnly) {
@@ -564,6 +653,7 @@ async function runSource(operation, args) {
     case 'archives': return (await source.comic.archive.getArchives(args[0])).map(a =>
       [String(a.id), String(a.title ?? a.id), String(a.description ?? '')]);
     case 'archiveUrl': return await source.comic.archive.getDownloadUrl(...args);
+    case 'pageCount': return galleryPageCount(source.comic,args[0]);
     case 'pages': return (await source.comic.loadEp(...args)).images;
     default: throw Error('未知图源操作');
   }

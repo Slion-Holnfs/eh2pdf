@@ -32,7 +32,8 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _cacheDir;
   late final TextEditingController _retry;
   late final TextEditingController _timeout;
-  late final TextEditingController _jitter;
+  late final TextEditingController _jitterMin;
+  late final TextEditingController _jitterMax;
   late final TextEditingController _cjkFont;
   late final TextEditingController _userAgent;
   late final TextEditingController _globalProxy;
@@ -61,8 +62,12 @@ class _SettingsPageState extends State<SettingsPage> {
     _cacheDir = TextEditingController(text: s.cacheDir ?? '');
     _retry = TextEditingController(text: '${s.retry}');
     _timeout = TextEditingController(text: '${s.timeoutSeconds}');
-    _jitter = TextEditingController(
-      text: s.delayJitter.map((e) => e.toString()).join(', '),
+    final delayJitter = s.normalizedDelayJitter;
+    _jitterMin = TextEditingController(
+      text: _formatIntervalSeconds(delayJitter.first),
+    );
+    _jitterMax = TextEditingController(
+      text: _formatIntervalSeconds(delayJitter.last),
     );
     _cjkFont = TextEditingController(text: s.cjkFont ?? '');
     _userAgent = TextEditingController(text: s.userAgent ?? '');
@@ -83,7 +88,8 @@ class _SettingsPageState extends State<SettingsPage> {
       _cacheDir,
       _retry,
       _timeout,
-      _jitter,
+      _jitterMin,
+      _jitterMax,
       _cjkFont,
       _userAgent,
       _globalProxy,
@@ -106,7 +112,8 @@ class _SettingsPageState extends State<SettingsPage> {
     _cacheDir.dispose();
     _retry.dispose();
     _timeout.dispose();
-    _jitter.dispose();
+    _jitterMin.dispose();
+    _jitterMax.dispose();
     _cjkFont.dispose();
     _userAgent.dispose();
     _globalProxy.dispose();
@@ -117,12 +124,13 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() {});
   }
 
-  String _draftSnapshot() => jsonEncode({
+  String _draftSnapshot({String? jitterMin, String? jitterMax}) => jsonEncode({
     'downloadDir': _downloadDir.text,
     'cacheDir': _cacheDir.text,
     'retry': _retry.text,
     'timeout': _timeout.text,
-    'jitter': _jitter.text,
+    'jitterMin': jitterMin ?? _jitterMin.text,
+    'jitterMax': jitterMax ?? _jitterMax.text,
     'cjkFont': _cjkFont.text,
     'userAgent': _userAgent.text,
     'globalProxy': _globalProxy.text,
@@ -160,18 +168,45 @@ class _SettingsPageState extends State<SettingsPage> {
     return null;
   }
 
-  String? _jitterError() {
-    final text = _jitter.text.trim();
-    if (text.isEmpty) return null;
-    final values = text
-        .split(',')
-        .map((e) => double.tryParse(e.trim()))
-        .whereType<double>()
-        .toList();
-    if (values.isEmpty || values.any((v) => v < 0)) {
-      return '请输入逗号分隔的非负秒数，如 1.0, 4.0';
+  String _formatIntervalSeconds(double value) {
+    final normalized = value == 0 ? 0.0 : value;
+    final text = normalized.toString();
+    return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
+  }
+
+  ({double? value, String? error}) _parseIntervalEndpoint(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return (value: null, error: null);
+    final value = double.tryParse(text);
+    if (value == null) {
+      return (value: null, error: '请输入数字');
     }
-    return null;
+    if (!value.isFinite) {
+      return (value: null, error: '请输入有限数字');
+    }
+    if (value < 0) {
+      return (value: null, error: '不能小于 0');
+    }
+    return (value: value == 0 ? 0.0 : value, error: null);
+  }
+
+  ({double? min, double? max, String? minError, String? maxError})
+  _evaluateRequestInterval() {
+    final minParsed = _parseIntervalEndpoint(_jitterMin.text);
+    final maxParsed = _parseIntervalEndpoint(_jitterMax.text);
+    final min = minParsed.value;
+    final max = maxParsed.value;
+    var minError = minParsed.error;
+    var maxError = maxParsed.error;
+    if (minError == null &&
+        maxError == null &&
+        min != null &&
+        max != null &&
+        min > max) {
+      minError = '不能大于最长间隔';
+      maxError = '不能小于最短间隔';
+    }
+    return (min: min, max: max, minError: minError, maxError: maxError);
   }
 
   String? _proxyError() {
@@ -188,6 +223,19 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<bool> _save({bool showSuccess = true}) async {
+    final interval = _evaluateRequestInterval();
+    if (interval.minError != null || interval.maxError != null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('请先修正请求间隔范围后再保存')));
+      }
+      return false;
+    }
+    final intervalMin = interval.min;
+    final intervalMax = interval.max;
+    final submittedMinText = _jitterMin.text;
+    final submittedMaxText = _jitterMax.text;
+    final shouldNormalizeInterval = intervalMin == null || intervalMax == null;
     try {
       final cfg = Config.load();
       final s = cfg.settings;
@@ -207,12 +255,10 @@ class _SettingsPageState extends State<SettingsPage> {
         archiveDltype: s.archiveDltype,
         archiveConcurrency: s.archiveConcurrency,
         directConcurrency: _directConcurrency,
-        delayJitter: AppSettings.normalizeDelayJitter(
-          _jitter.text
-              .split(',')
-              .map((e) => double.tryParse(e.trim()))
-              .whereType<double>(),
-        ),
+        delayJitter: AppSettings.normalizeDelayJitter([
+          ?intervalMin,
+          ?intervalMax,
+        ]),
         // 旧字段仅为配置兼容；生成封面页已统一由首页任务配置控制。
         pdfCover: s.pdfCover,
         jpegQuality: _jpegQuality.round(),
@@ -237,15 +283,38 @@ class _SettingsPageState extends State<SettingsPage> {
         logLevel: _logLevel,
         clearCacheOnExit: _clearCacheOnExit,
       );
+      final savedJitter = shouldNormalizeInterval
+          ? updated.normalizedDelayJitter
+          : null;
+      final plannedMinText = savedJitter != null
+          ? _formatIntervalSeconds(savedJitter.first)
+          : submittedMinText;
+      final plannedMaxText = savedJitter != null
+          ? _formatIntervalSeconds(savedJitter.last)
+          : submittedMaxText;
+      final submittedDraft = _draftSnapshot(
+        jitterMin: plannedMinText,
+        jitterMax: plannedMaxText,
+      );
       await Config(
         accounts: cfg.accounts,
         aahKeys: cfg.aahKeys,
         settings: updated,
       ).save();
       CoordinatorHost.instance.reloadConfig();
-      AppLog.instance.setMinimumLevel(_logLevel);
+      AppLog.instance.setMinimumLevel(updated.logLevel);
       if (mounted) {
-        setState(() => _savedDraft = _draftSnapshot());
+        if (shouldNormalizeInterval &&
+            _jitterMin.text == submittedMinText &&
+            _jitterMax.text == submittedMaxText) {
+          if (_jitterMin.text != plannedMinText) {
+            _jitterMin.text = plannedMinText;
+          }
+          if (_jitterMax.text != plannedMaxText) {
+            _jitterMax.text = plannedMaxText;
+          }
+        }
+        setState(() => _savedDraft = submittedDraft);
         if (showSuccess) {
           ScaffoldMessenger.of(context)
               .showSnackBar(const SnackBar(content: Text('设置已保存')));
@@ -294,10 +363,10 @@ class _SettingsPageState extends State<SettingsPage> {
       _promptingUnsavedChanges = false;
     }
     if (!mounted || choice == null || choice == _UnsavedChoice.cancel) return;
-    if (choice == _UnsavedChoice.save && !await _save(showSuccess: false)) {
-      return;
+    if (choice == _UnsavedChoice.save) {
+      final saved = await _save(showSuccess: false);
+      if (!mounted || !saved || _hasUnsavedChanges) return;
     }
-    if (!mounted) return;
     setState(() => _allowPop = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) Navigator.of(context).pop(result);
@@ -630,19 +699,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: _jitter,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    textInputAction: TextInputAction.done,
-                    decoration: InputDecoration(
-                      labelText: '请求间隔范围（秒）',
-                      hintText: '1.0, 4.0',
-                      errorText: _jitterError(),
-                      errorMaxLines: 2,
-                    ),
-                  ),
+                  const SizedBox(height: 18),
+                  _buildRequestIntervalField(context),
                 ],
               ),
             ],
@@ -765,6 +823,70 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildRequestIntervalField(BuildContext context) {
+    final theme = Theme.of(context);
+    final interval = _evaluateRequestInterval();
+    final minEmpty = _jitterMin.text.trim().isEmpty;
+    final maxEmpty = _jitterMax.text.trim().isEmpty;
+    final minHint = minEmpty && maxEmpty
+        ? '默认 1'
+        : (minEmpty && interval.max != null ? '同最长' : '1');
+    final maxHint = minEmpty && maxEmpty
+        ? '默认 4'
+        : (maxEmpty && interval.min != null ? '同最短' : '4');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('请求间隔范围', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Text(
+          '直下时各页之间随机等待，仅填一端用固定间隔，均留空恢复默认 1–4 秒。',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 10),
+        _buildResponsivePair(
+          breakpoint: 400,
+          spacing: 12,
+          first: TextField(
+            key: const ValueKey('requestIntervalMin'),
+            controller: _jitterMin,
+            autocorrect: false,
+            enableSuggestions: false,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.next,
+            decoration: InputDecoration(
+              labelText: '最短间隔',
+              hintText: minHint,
+              suffixText: '秒',
+              floatingLabelBehavior: FloatingLabelBehavior.always,
+              errorText: interval.minError,
+              errorMaxLines: 2,
+            ),
+          ),
+          second: TextField(
+            key: const ValueKey('requestIntervalMax'),
+            controller: _jitterMax,
+            autocorrect: false,
+            enableSuggestions: false,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              labelText: '最长间隔',
+              hintText: maxHint,
+              suffixText: '秒',
+              floatingLabelBehavior: FloatingLabelBehavior.always,
+              errorText: interval.maxError,
+              errorMaxLines: 2,
+            ),
+          ),
+        ),
       ],
     );
   }

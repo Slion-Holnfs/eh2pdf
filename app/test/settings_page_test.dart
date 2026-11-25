@@ -115,7 +115,7 @@ void main() {
     expect(find.textContaining('归档下载线程'), findsNothing);
 
     await tester.scrollUntilVisible(
-      find.widgetWithText(TextField, '请求间隔范围（秒）'),
+      find.byKey(const ValueKey('requestIntervalMin')),
       250,
       scrollable: find.byType(Scrollable).first,
     );
@@ -137,6 +137,114 @@ void main() {
     );
     expect(normalize.value, isTrue);
   });
+
+  testWidgets(
+    'request interval bounds retain precision and fixed values and reject invalid drafts',
+    (tester) async {
+      await tester.runAsync(
+        () =>
+            const Config(settings: AppSettings(delayJitter: [7.5, 1.25, 4]))
+                .save(),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                child: const Text('Open'),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final lower = find.byKey(const ValueKey('requestIntervalMin'));
+      final upper = find.byKey(const ValueKey('requestIntervalMax'));
+      Future<void> show(Finder field) async {
+        await tester.scrollUntilVisible(
+          field,
+          320,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(field);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> edit(Finder field, String text) async {
+        await show(field);
+        await tester.enterText(field, text);
+        await tester.pump();
+      }
+
+      double value(Finder f) =>
+          double.parse(tester.widget<TextField>(f).controller!.text);
+      Future<void> saveAndCheck(double min, double max) async {
+        await tester.tap(
+          find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
+        );
+        for (var i = 0; i < 60; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 40));
+          final bounds = Config.load().settings.delayJitter;
+          if (bounds.first == min && bounds.last == max) break;
+        }
+        expect(Config.load().settings.delayJitter, [min, max]);
+        await show(lower);
+        expect(value(lower), min);
+        expect(value(upper), max);
+      }
+
+      await show(lower);
+      expect(value(lower), 1.25);
+      expect(value(upper), 7.5);
+      await edit(lower, '9');
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存并退出'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(Config.load().settings.delayJitter, [1.25, 7.5]);
+      if (find.text('取消').evaluate().isNotEmpty) {
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+      }
+      await edit(lower, '0.125');
+      await edit(upper, '7200.75');
+      await saveAndCheck(0.125, 7200.75);
+      await edit(lower, '0');
+      await edit(upper, '');
+      await saveAndCheck(0, 0);
+      await edit(lower, '');
+      await edit(upper, '');
+      await saveAndCheck(1, 4);
+
+      await edit(lower, '2.75');
+      await edit(upper, '');
+      final save = find.widgetWithText(TextButton, '保存');
+      final upperController = tester.widget<TextField>(upper).controller!;
+      // Enter the next edit while the previous disk write is pending.
+      tester.widget<TextButton>(save).onPressed!();
+      upperController.text = '6';
+      for (var i = 0; i < 60; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (Config.load().settings.delayJitter.first == 2.75) break;
+      }
+      expect(Config.load().settings.delayJitter, [2.75, 2.75]);
+      expect(upperController.text, '6');
+      expect(tester.widget<TextButton>(save).onPressed, isNotNull);
+      await saveAndCheck(2.75, 6);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('修改设置后退出会询问保存，取消与不保存均可用', (tester) async {
     await tester.pumpWidget(

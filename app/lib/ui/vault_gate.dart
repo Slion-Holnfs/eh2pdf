@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 /// Gates application startup behind vault unlock.
 ///
@@ -492,6 +493,9 @@ class _VaultGateState extends State<VaultGate> {
       key: const ValueKey<String>('vault_gate_material_app'),
       debugShowCheckedModeBanner: false,
       title: 'eh2pdf',
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const <Locale>[Locale('zh', 'CN')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: _buildGateTheme(Brightness.light),
       darkTheme: _buildGateTheme(Brightness.dark),
       themeMode: ThemeMode.system,

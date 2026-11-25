@@ -367,6 +367,7 @@ class _LoginSheetState extends State<LoginSheet> {
         openUrl,
         title: windowTitle,
         origins: origins,
+        wnacg: _isOfficialWnacg,
         onPageChanged: () => _handlePageChanged(sessionId),
         onWindowClosed: () => _handleWindowClosed(sessionId),
       );
@@ -521,7 +522,7 @@ class _LoginSheetState extends State<LoginSheet> {
   }) async {
     BrowserLoginSnapshot? snap;
     try {
-      snap = await browser.snapshot();
+      snap = await browser.snapshot(forceCheck: explicit);
     } catch (e) {
       if (!_isSessionActive(sessionId)) return false;
       if (explicit) {
@@ -548,7 +549,12 @@ class _LoginSheetState extends State<LoginSheet> {
           await _completeWith<EhCookie>(_capturedEhCookie!);
           return true;
         }
-        _showExplicitFeedback('暂未读取到页面登录信息，请确认已完成登录后重试。', isError: false);
+        _showExplicitFeedback(
+          _isOfficialWnacg
+              ? '页面尚在加载，请稍候再点击「完成登录」。'
+              : '暂未读取到登录信息，请完成登录后再点击「完成登录」。',
+          isError: false,
+        );
       }
       return false;
     }
@@ -601,7 +607,9 @@ class _LoginSheetState extends State<LoginSheet> {
       if (explicit) {
         _showExplicitFeedback(
           _isOfficialWnacg
-              ? '尚未检测到登录完成状态，请在原站手动完成验证码与登录后再点击「完成登录」进行验证，或改用外部浏览器。'
+              ? (snap.cookies.any(wnacgSessionCookie)
+                    ? '已读取到登录 Cookie，但尚未验证登录状态，请稍候再点击「完成登录」。'
+                    : '暂未读取到登录 Cookie，请在当前页完成登录后再点击「完成登录」。')
               : '尚未检测到登录完成状态，请在页面中完成登录后再试，或改用外部浏览器。',
           isError: false,
         );

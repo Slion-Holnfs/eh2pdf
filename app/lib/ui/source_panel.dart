@@ -2383,12 +2383,55 @@ class _LoginDialogState extends State<_LoginDialog> {
     return '操作失败';
   }
 
+  bool _canOpenSettingsForError(Object error) {
+    if (!_isOfficialPicacg || _isGuest) return false;
+    if (error is VeneraLoginConnectionException) return true;
+    if (error is PicacgLoginException) {
+      return error.reason == PicacgLoginFailure.invalidRequest ||
+          error.reason == PicacgLoginFailure.invalidResponse;
+    }
+    return false;
+  }
+
+  String _formatPicacgLoginError(PicacgLoginException error) {
+    final code = error.code?.trim();
+    final meta = <String>[
+      if (error.status > 0) 'HTTP ${error.status}',
+      if (code != null && code.isNotEmpty) '错误码 $code',
+    ];
+    final suffix = meta.isEmpty ? '' : '（${meta.join('，')}）';
+    final canOpenSettings = _isOfficialPicacg && !_isGuest;
+    switch (error.reason) {
+      case PicacgLoginFailure.credentials:
+        return '账号或密码无效$suffix，请核对后重试。';
+      case PicacgLoginFailure.clock:
+        return '设备时间与站点不同步$suffix，请校准系统时间后重试。';
+      case PicacgLoginFailure.invalidRequest:
+        return canOpenSettings
+            ? '登录请求无效$suffix，请核对输入或点击「图源设置」检查 API 地址后重试。'
+            : '登录请求无效$suffix，请核对输入后重试。';
+      case PicacgLoginFailure.denied:
+        return '站点拒绝了本次登录$suffix，尚不能确认是密码错误，请检查账号状态、网络或代理后再试。';
+      case PicacgLoginFailure.rateLimited:
+        return '登录请求过于频繁$suffix，请稍后再试。';
+      case PicacgLoginFailure.unavailable:
+        return '站点登录服务暂不可用$suffix，请稍后重试或检查网络与代理。';
+      case PicacgLoginFailure.invalidResponse:
+        return canOpenSettings
+            ? '登录接口响应不符合协议$suffix，请点击「图源设置」核对 API 地址，或检查账号卡片的「独立代理」后再重试。'
+            : '登录接口响应不符合协议$suffix，请稍后重试或检查网络与代理。';
+    }
+  }
+
   String _sanitizeError(
     Object error, {
     Iterable<String> extraSecrets = const [],
   }) {
     if (error is VeneraLoginConnectionException) {
       return _formatConnectionError(error);
+    }
+    if (error is PicacgLoginException) {
+      return _formatPicacgLoginError(error);
     }
     var text = _safeEhErrorText(error);
     for (final raw in extraSecrets) {
@@ -2529,7 +2572,18 @@ class _LoginDialogState extends State<_LoginDialog> {
 
   Future<void> _submit() async {
     if (_busy || _fields.isEmpty || _isGuest) return;
-    if (_ctrls.every((c) => c.text.trim().isEmpty)) {
+    if (_isOfficialPicacg) {
+      final accountEmpty = _ctrls.isEmpty || _ctrls[0].text.trim().isEmpty;
+      final passwordEmpty = _ctrls.length < 2 || _ctrls[1].text.isEmpty;
+      if (accountEmpty || passwordEmpty) {
+        setState(() {
+          _errorCanRetryLoad = false;
+          _errorCanOpenSettings = false;
+          _error = '请同时填写账号和密码';
+        });
+        return;
+      }
+    } else if (_ctrls.every((c) => c.text.trim().isEmpty)) {
       setState(() {
         _errorCanRetryLoad = false;
         _errorCanOpenSettings = false;
@@ -2559,10 +2613,7 @@ class _LoginDialogState extends State<_LoginDialog> {
       setState(() {
         _submitting = false;
         _errorCanRetryLoad = false;
-        _errorCanOpenSettings =
-            _isOfficialPicacg &&
-            !_isGuest &&
-            e is VeneraLoginConnectionException;
+        _errorCanOpenSettings = _canOpenSettingsForError(e);
         _error = _sanitizeError(e, extraSecrets: secretInputs);
       });
     }
@@ -2801,6 +2852,12 @@ class _LoginDialogState extends State<_LoginDialog> {
                 obscureText: _obscure[i],
                 autocorrect: false,
                 enableSuggestions: false,
+                textCapitalization: TextCapitalization.none,
+                autofillHints:
+                    _isOfficialPicacg &&
+                        !_isSecretField(_fields[i], allFields: _fields)
+                    ? const [AutofillHints.username]
+                    : null,
                 textInputAction: i == _fields.length - 1
                     ? TextInputAction.done
                     : TextInputAction.next,

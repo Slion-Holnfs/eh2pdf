@@ -222,6 +222,8 @@ void main() {
       await go(find.text('账号登录'));
       await waitFor(find.byType(TextField));
       await tester.enterText(find.byType(TextField).first, 'test-user');
+      await go(find.widgetWithText(FilledButton, '登录'));
+      await waitFor(find.text('请同时填写账号和密码'));
       await tester.enterText(find.byType(TextField).last, 'test-password');
       await go(find.widgetWithText(FilledButton, '登录'));
       await waitFor(find.textContaining('TLS'));
@@ -241,6 +243,38 @@ void main() {
         tester.widget<TextField>(find.byType(TextField).last).controller!.text,
         'test-password',
       );
+      final tls = Platform.environment['EH2PDF_VENERA_TEST_TLS_DIR'];
+      if (tls != null) {
+        final api = await tester.runAsync(() async {
+          final context = SecurityContext()
+            ..useCertificateChain(p.join(tls, 'ca.pem'))
+            ..usePrivateKey(p.join(tls, 'private.pem'));
+          final api = await HttpServer.bindSecure(
+            InternetAddress.loopbackIPv4,
+            0,
+            context,
+          );
+          api.listen((req) async {
+            await req.drain<void>();
+            req.response.statusCode = 400;
+            req.response.write(
+              '{"error":"1004","message":"invalid email or password","detail":"private-server-echo"}',
+            );
+            await req.response.close();
+          });
+          await VeneraLibrary.instance.saveSettings(src, {
+            'base_url': 'https://127.0.0.1:${api.port}',
+          });
+          return api;
+        });
+        addTearDown(() => api!.close(force: true));
+        await go(find.widgetWithText(FilledButton, '登录'));
+        await waitFor(find.textContaining('HTTP 400'));
+        expect(find.textContaining('1004'), findsOneWidget);
+        expect(find.textContaining('账号或密码'), findsOneWidget);
+        expect(find.textContaining('private-server-echo'), findsNothing);
+        expect(find.text('图源设置'), findsNothing);
+      }
       expect(tester.takeException(), isNull);
     },
     skip: sdk == null,

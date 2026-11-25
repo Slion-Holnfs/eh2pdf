@@ -87,7 +87,7 @@ void main() {
         origins: {url.origin},
         wnacg: true,
         onPageChanged: () {
-          if (changed != null && !changed!.isCompleted) changed!.complete();
+          if (changed != null && !changed.isCompleted) changed.complete();
         },
         onWindowClosed: () {},
       );

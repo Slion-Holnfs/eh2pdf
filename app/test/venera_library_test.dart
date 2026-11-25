@@ -1261,17 +1261,22 @@ class Fixture extends ComicSource {
     await seedSdk();
     final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final hold = Completer<void>(), first = Completer<int>();
-    final split = image.length ~/ 2;
+    final continueStream = Completer<void>(), second = Completer<int>();
+    final split = image.length ~/ 3;
     origin.listen((req) async {
       final res = req.response;
       res.bufferOutput = false;
       res.add(image.sublist(0, split));
       await res.flush();
+      await continueStream.future;
+      res.add(image.sublist(split, split * 2));
+      await res.flush();
       await hold.future;
-      res.add(image.sublist(split));
+      res.add(image.sublist(split * 2));
       await res.close();
     });
     addTearDown(() async {
+      if (!continueStream.isCompleted) continueStream.complete();
       if (!hold.isCompleted) hold.complete();
       await origin.close(force: true);
     });
@@ -1296,9 +1301,12 @@ class Fixture extends ComicSource {
       onBytes: (n) {
         totals.add(n);
         if (!first.isCompleted) first.complete(n);
+        if (n == split * 2 && !second.isCompleted) second.complete(n);
       },
     );
     expect(await first.future.timeout(const Duration(seconds: 5)), split);
+    continueStream.complete();
+    expect(await second.future.timeout(const Duration(seconds: 3)), split * 2);
     expect(progress, [0]);
     hold.complete();
     await downloading;

@@ -555,8 +555,7 @@ void main() {
     cache(
       url,
       'fixture',
-      script +
-          """
+      """$script
       JM.prototype.init=function(){this.account.login=()=>true;};
       Object.defineProperty(JM.prototype,'baseUrl',{get:()=>'$root'});
       JM.prototype.get=async function(url){
@@ -606,22 +605,36 @@ void main() {
     expect(received['/chapter'], hasLength(1));
   }, skip: sdk == null || officialScripts == null);
 
-  test('official HComic keeps num_pages before constructing its catalog records', () async {
-    final url = Uri.parse(defaultVeneraIndex).resolve('hcomic.js').toString();
-    final source = VeneraSource('hcomic', 'HComic', 'fixture', url);
-    final script = File(p.join(officialScripts!, 'hcomic.js')).readAsStringSync();
-    final className = RegExp(r'class (\w+) extends ComicSource').firstMatch(script)![1];
-    cache(url, source.version, script + '''
-      ${className}.prototype.getHtml = async function(url) {
+  test(
+    'official HComic keeps num_pages before constructing its catalog records',
+    () async {
+      final url = Uri.parse(defaultVeneraIndex).resolve('hcomic.js').toString();
+      final source = VeneraSource('hcomic', 'HComic', 'fixture', url);
+      final script = File(p.join(officialScripts!, 'hcomic.js'))
+          .readAsStringSync();
+      final className = RegExp(r'class (\w+) extends ComicSource')
+          .firstMatch(script)![1];
+      cache(url, source.version, '''$script
+      $className.prototype.getHtml = async function(url) {
         const row={id:12,title:{display:'Field guide'},comic_source:'fixture',media_id:8,num_pages:37};
         const data=url.includes('/comics/')?{comic:row}:{comics:[row]};
         return 'data: [null, '+JSON.stringify({data})+'], form: {}';
       };
     ''');
-    final row=(await library.searchPage(source,'leaf',1)).books.single;
-    expect(row.pageCount,37);
-    expect(await library.resolvePageCount(source,row.id,CancelToken(),includeChapters:false),37);
-  }, skip:sdk==null||officialScripts==null);
+      final row = (await library.searchPage(source, 'leaf', 1)).books.single;
+      expect(row.pageCount, 37);
+      expect(
+        await library.resolvePageCount(
+          source,
+          row.id,
+          CancelToken(),
+          includeChapters: false,
+        ),
+        37,
+      );
+    },
+    skip: sdk == null || officialScripts == null,
+  );
 
   test('page counts remain readable when sources supply browser compression headers', () async {
     final s = fixture('compression', """

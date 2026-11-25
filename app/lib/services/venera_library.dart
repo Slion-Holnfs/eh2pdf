@@ -1064,17 +1064,25 @@ Future<void> _sourceWorker(List request) async {
   });
   port.send(['control', control.sendPort]);
   var received = 0, sent = 0;
-  final sinceReport = Stopwatch()..start();
+  Timer? byteTimer;
   void reportBytes() {
     if (received == sent) return;
     port.send(['bytes', received]);
     sent = received;
-    sinceReport.reset();
   }
 
   void addBytes(int length) {
+    if (length <= 0) return;
     received += length;
-    if (sent == 0 || sinceReport.elapsedMilliseconds >= 350) reportBytes();
+    if (byteTimer?.isActive == true) return;
+    reportBytes();
+    byteTimer = Timer.periodic(const Duration(milliseconds: 350), (timer) {
+      if (received == sent) {
+        timer.cancel();
+      } else {
+        reportBytes();
+      }
+    });
   }
 
   final onChunk = request[11] == true ? addBytes : null;
@@ -1148,6 +1156,7 @@ Future<void> _sourceWorker(List request) async {
   } catch (e) {
     response = ['error', e.toString()];
   }
+  byteTimer?.cancel();
   reportBytes();
   control.close();
   Isolate.exit(port, response);

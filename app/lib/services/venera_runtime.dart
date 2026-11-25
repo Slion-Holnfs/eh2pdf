@@ -100,7 +100,13 @@ class _Runtime {
       vm.evaluate('installWnacgBrowser(__source); void 0;');
     }
     if (source._official('jm')) {
-      vm.evaluate('preserveJmCounts(__source); void 0;');
+      vm.evaluate(
+        'preserveListCounts(__source,"total_photos"); preserveJmCounts(__source); void 0;',
+      );
+    } else if (source._official('hcomic')) {
+      vm.evaluate(
+        'preserveListCounts(__source,"num_pages"); preserveHcomicCounts(__source); void 0;',
+      );
     }
     final catalog = Uri.parse(defaultVeneraIndex);
     final scriptUrl = veneraFetchUrl(source.scriptUrl);
@@ -276,6 +282,16 @@ function preserveBookFields(ctor) {
 Comic = preserveBookFields(Comic);
 ComicDetails = preserveBookFields(ComicDetails);
 
+function preserveListCounts(source, field) {
+  if (typeof source.parseComic !== 'function') return;
+  const parse = source.parseComic.bind(source);
+  source.parseComic = row => {
+    const book = parse(row), count = positiveCount(row?.[field]);
+    if (book && count != null) book.pageCount = count;
+    return book;
+  };
+}
+
 // JM's decrypted album response contains the total for all chapters. Its
 // ComicDetails constructor keeps the series but discards that total.
 function preserveJmCounts(source) {
@@ -304,14 +320,23 @@ function preserveJmCounts(source) {
     if (book && count != null) book.pageCount = count;
     return book;
   };
-  if (typeof source.parseComic === 'function') {
-    const parse = source.parseComic.bind(source);
-    source.parseComic = row => {
-      const book = parse(row), count = positiveCount(row?.total_photos);
-      if (book && count != null) book.pageCount = count;
-      return book;
-    };
-  }
+}
+
+// HComic includes num_pages in the same detail document used to build its chapter ID.
+function preserveHcomicCounts(source) {
+  if (typeof source.extractData !== 'function' || typeof source.comic?.loadInfo !== 'function') return;
+  const extract = source.extractData.bind(source), load = source.comic.loadInfo.bind(source.comic);
+  const counts = new Map();
+  source.extractData = (...args) => {
+    const data = extract(...args), row = data?.comic, count = positiveCount(row?.num_pages);
+    if (row?.id != null && count != null) counts.set(String(row.id),count);
+    return data;
+  };
+  source.comic.loadInfo = async id => {
+    const book = await load(id), count = counts.get(String(id).split('|')[0]);
+    if (book && count != null) book.pageCount = count;
+    return book;
+  };
 }
 
 function installGalleryFallback(source) {

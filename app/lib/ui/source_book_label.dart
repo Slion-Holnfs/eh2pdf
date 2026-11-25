@@ -1,17 +1,19 @@
-/// 图源搜索/收藏/详情使用的原生风格图文组件：
+/// 图源搜索/收藏/详情/转前预览共用的原生风格图文组件：
 /// - 有封面时通过 [VeneraLibrary.thumbnail] 异步拉取缩略图，不独立发送用户 Cookies；
 /// - 支持紧凑版（[expanded] = false）与详情版（[expanded] = true），展示封面、最多两行标题与
-///   副标题、作者、上传者、星级及可换行标签，并尊重个人标签颜色/背景/投票与深浅色对比度；
+///   副标题、评分、总页数（无已知页数时提供按需手动查询）、作者、上传者及汉化标签；
 /// - 基于 source.key/identityUrl/profileId/book.id 键控状态、取消上一请求，并带内存 LRU 与
-///   并发去重/快速滚屏延迟加载，避免滚屏触发多次重建下载。
+///   并发去重/快速滚屏延迟加载，避免滚屏触发多次重建下载或自动批量查页数。
 library;
 
+import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart' show CancelToken;
 
+import '../services/search_tags.dart';
 import '../services/venera_library.dart';
 
 class _InFlightThumb {
@@ -152,16 +154,18 @@ class _ThumbCache {
 
 class _TagDisplay {
   const _TagDisplay({
-    required this.label,
+    required this.raw,
     required this.color,
     required this.background,
     required this.vote,
+    this.sourceLabel,
   });
 
-  final String label;
+  final String raw;
   final Color? color;
   final Color? background;
   final String? vote;
+  final String? sourceLabel;
 
   bool get hasRealStyle => color != null || background != null || vote != null;
 }
@@ -186,6 +190,7 @@ class SourceBookLabel extends StatelessWidget {
     this.library,
     this.profileId,
     this.expanded = false,
+    this.onPageCountResolved,
   });
 
   final VeneraSource source;
@@ -193,6 +198,7 @@ class SourceBookLabel extends StatelessWidget {
   final VeneraLibrary? library;
   final String? profileId;
   final bool expanded;
+  final ValueChanged<int>? onPageCountResolved;
 
   static const int _compactMaxTags = 4;
   static const int _expandedInitialMaxTags = 8;
@@ -215,16 +221,23 @@ class SourceBookLabel extends StatelessWidget {
     _caches[library ?? VeneraLibrary.instance]?.clear();
   }
 
-  static String identityKeyOf(
+  static String _identityKeyForId(
     VeneraSource source,
-    VeneraBook book, {
+    String comicId, {
     String? profileId,
   }) {
     final srcKey = _str(source.key);
     final identityUrl = _str(source.identityUrl);
     final resolvedProfileId = _str(profileId ?? source.profileId);
-    final bookId = _str(book.id);
-    return '$srcKey\u0000$identityUrl\u0000$resolvedProfileId\u0000$bookId';
+    return '$srcKey\u0000$identityUrl\u0000$resolvedProfileId\u0000$comicId';
+  }
+
+  static String identityKeyOf(
+    VeneraSource source,
+    VeneraBook book, {
+    String? profileId,
+  }) {
+    return _identityKeyForId(source, _str(book.id), profileId: profileId);
   }
 
   static String _str(Object? value) => value == null ? '' : '$value';
@@ -233,11 +246,20 @@ class SourceBookLabel extends StatelessWidget {
     return value.trim().replaceAll(_whitespacePattern, ' ').toLowerCase();
   }
 
+  static int? _validPageCount(int? value) {
+    if (value == null || value <= 0) return null;
+    return value;
+  }
+
   static String? _resolveSubtitle(VeneraBook book, String title) {
-    final subtitle = book.subtitle?.trim();
-    if (subtitle == null || subtitle.isEmpty) return null;
-    if (_normalizeCompare(subtitle) == _normalizeCompare(title)) return null;
-    return subtitle;
+    final normalizedTitle = _normalizeCompare(title);
+    for (final candidate in <String?>[book.subtitle, book.japaneseTitle]) {
+      final text = candidate?.trim();
+      if (text == null || text.isEmpty) continue;
+      if (_normalizeCompare(text) == normalizedTitle) continue;
+      return text;
+    }
+    return null;
   }
 
   static List<String> _resolveAuthors(VeneraBook book) {
@@ -318,10 +340,12 @@ class SourceBookLabel extends StatelessWidget {
         if (key.isEmpty || normalizedStyleLookup.containsKey(key)) continue;
         final style = entry.value;
         final parsed = _TagDisplay(
-          label: entry.key.trim(),
+          raw: entry.key.trim(),
           color: _parseHexColor(style.color),
           background: _parseHexColor(style.background),
           vote: _normalizeVote(style.vote),
+          sourceLabel:
+              book.tagNames[entry.key] ?? book.tagNames[entry.key.trim()],
         );
         if (parsed.hasRealStyle) {
           normalizedStyleLookup[key] = parsed;
@@ -358,10 +382,11 @@ class SourceBookLabel extends StatelessWidget {
       }
 
       final display = _TagDisplay(
-        label: tag,
+        raw: tag,
         color: color,
         background: background,
         vote: vote,
+        sourceLabel: book.tagNames[raw] ?? book.tagNames[tag],
       );
       if (display.hasRealStyle) {
         styled.add(display);
@@ -509,6 +534,10 @@ class SourceBookLabel extends StatelessWidget {
     final cover = book.cover?.trim();
     final hasCover = cover != null && cover.isNotEmpty;
     final identityKey = identityKeyOf(source, book, profileId: profileId);
+    final effectiveLibrary = library ?? VeneraLibrary.instance;
+    final trimmedComicId = book.id.trim();
+    final knownPageCount = _validPageCount(book.pageCount);
+    final showPageCount = knownPageCount != null || trimmedComicId.isNotEmpty;
 
     final titleStyle =
         (expanded ? theme.textTheme.titleMedium : theme.textTheme.titleSmall)
@@ -524,6 +553,17 @@ class SourceBookLabel extends StatelessWidget {
 
     final metaItems = <Widget>[
       if (rating != null) _SourceBookRating(rating: rating, expanded: expanded),
+      if (showPageCount)
+        SourceBookPageCount(
+          key: ValueKey<String>('pageCount\u0000$identityKey'),
+          source: source,
+          comicId: trimmedComicId,
+          library: effectiveLibrary,
+          profileId: profileId,
+          knownPageCount: knownPageCount,
+          expanded: expanded,
+          onPageCountResolved: onPageCountResolved,
+        ),
       if (authors.isNotEmpty)
         Text(
           '作者：${authors.join('、')}',
@@ -591,7 +631,6 @@ class SourceBookLabel extends StatelessWidget {
     }
 
     final cacheKey = '$identityKey\u0000$cover';
-    final effectiveLibrary = library ?? VeneraLibrary.instance;
     final thumb = _SourceBookThumb(
       key: ValueKey<String>(identityKey),
       cacheKey: cacheKey,
@@ -722,6 +761,557 @@ class _SourceBookRating extends StatelessWidget {
   }
 }
 
+enum _PageCountStatus { idle, loading, unavailable, failed }
+
+class SourceBookPageCount extends StatefulWidget {
+  const SourceBookPageCount({
+    super.key,
+    required this.source,
+    required this.comicId,
+    this.library,
+    this.profileId,
+    this.knownPageCount,
+    this.expanded = false,
+    this.onPageCountResolved,
+  });
+
+  final VeneraSource source;
+  final String comicId;
+  final VeneraLibrary? library;
+  final String? profileId;
+  final int? knownPageCount;
+  final bool expanded;
+  final ValueChanged<int>? onPageCountResolved;
+
+  @override
+  State<SourceBookPageCount> createState() => _SourceBookPageCountState();
+}
+
+class _SourceBookPageCountState extends State<SourceBookPageCount> {
+  static const Duration _autoResolveDelay = Duration(milliseconds: 300);
+
+  int? _resolvedCount;
+  _PageCountStatus _status = _PageCountStatus.idle;
+  int _requestSeq = 0;
+  CancelToken? _cancelToken;
+  Timer? _autoTimer;
+  ScrollPosition? _scrollPosition;
+  ModalRoute<Object?>? _route;
+  bool _autoAttempted = false;
+  bool _autoInFlight = false;
+  bool _postFrameCheckScheduled = false;
+
+  VeneraLibrary get _library => widget.library ?? VeneraLibrary.instance;
+
+  String get _comicId => widget.comicId.trim();
+
+  String get _identityKey => SourceBookLabel._identityKeyForId(
+    widget.source,
+    _comicId,
+    profileId: widget.profileId,
+  );
+
+  int? get _effectiveCount =>
+      SourceBookLabel._validPageCount(widget.knownPageCount) ?? _resolvedCount;
+
+  bool get _canAutoResolve =>
+      _effectiveCount == null &&
+      _comicId.isNotEmpty &&
+      _status == _PageCountStatus.idle &&
+      !_autoAttempted &&
+      !_autoInFlight;
+
+  bool get _isCurrentRoute => _route?.isCurrent ?? true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (SourceBookLabel._validPageCount(widget.knownPageCount) == null) {
+      _syncFromCache();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_canAutoResolve) {
+      _syncAutoResolve();
+    } else {
+      _stopAutoResolveTracking();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SourceBookPageCount oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldIdentity = SourceBookLabel._identityKeyForId(
+      oldWidget.source,
+      oldWidget.comicId.trim(),
+      profileId: oldWidget.profileId,
+    );
+    final identityChanged =
+        oldIdentity != _identityKey ||
+        !identical(oldWidget.library ?? VeneraLibrary.instance, _library) ||
+        oldWidget.source.profileId != widget.source.profileId ||
+        oldWidget.source.version != widget.source.version;
+
+    if (identityChanged) {
+      _cancelInFlight();
+      _stopAutoResolveTracking();
+      _resolvedCount = null;
+      _status = _PageCountStatus.idle;
+      _autoAttempted = false;
+      if (SourceBookLabel._validPageCount(widget.knownPageCount) == null) {
+        _syncFromCache();
+      }
+      if (_canAutoResolve) {
+        _syncAutoResolve();
+      }
+      return;
+    }
+
+    final oldKnown = SourceBookLabel._validPageCount(oldWidget.knownPageCount);
+    final newKnown = SourceBookLabel._validPageCount(widget.knownPageCount);
+    if (newKnown != null) {
+      _cancelInFlight();
+      _stopAutoResolveTracking();
+      _status = _PageCountStatus.idle;
+    } else if (_resolvedCount == null && _status == _PageCountStatus.idle) {
+      _syncFromCache();
+      if (_resolvedCount != null) {
+        _cancelInFlight();
+        _stopAutoResolveTracking();
+      } else if (oldKnown != null && _canAutoResolve) {
+        _syncAutoResolve();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopAutoResolveTracking();
+    _cancelInFlight();
+    super.dispose();
+  }
+
+  void _syncFromCache() {
+    final comicId = _comicId;
+    if (comicId.isEmpty) return;
+    final cached = SourceBookLabel._validPageCount(
+      _library.cachedPageCount(widget.source, comicId),
+    );
+    if (cached != null) {
+      _resolvedCount = cached;
+      _status = _PageCountStatus.idle;
+    }
+  }
+
+  void _cancelAutoTimer() {
+    _autoTimer?.cancel();
+    _autoTimer = null;
+  }
+
+  void _attachScrollListener(ScrollPosition position) {
+    if (identical(_scrollPosition, position)) return;
+    _detachScrollListener();
+    _scrollPosition = position;
+    position.addListener(_onScrollChanged);
+    position.isScrollingNotifier.addListener(_onScrollChanged);
+  }
+
+  void _detachScrollListener() {
+    final position = _scrollPosition;
+    if (position == null) return;
+    position.removeListener(_onScrollChanged);
+    position.isScrollingNotifier.removeListener(_onScrollChanged);
+    _scrollPosition = null;
+  }
+
+  void _stopAutoResolveTracking() {
+    _cancelAutoTimer();
+    _detachScrollListener();
+    _route = null;
+  }
+
+  void _syncAutoResolve() {
+    if (!mounted || !_canAutoResolve) {
+      _stopAutoResolveTracking();
+      return;
+    }
+    _route = ModalRoute.of(context);
+    if (!_isCurrentRoute) {
+      _cancelAutoTimer();
+      _detachScrollListener();
+      return;
+    }
+    final position = Scrollable.maybeOf(context)?.position;
+    if (position != null) {
+      _attachScrollListener(position);
+    } else {
+      _detachScrollListener();
+    }
+    _schedulePostFrameCheck();
+  }
+
+  void _schedulePostFrameCheck() {
+    if (_postFrameCheckScheduled || !_canAutoResolve) return;
+    _postFrameCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _postFrameCheckScheduled = false;
+      if (!mounted) return;
+      _evaluateAutoResolve();
+    });
+  }
+
+  bool _isScrolling() {
+    final position = _scrollPosition ?? Scrollable.maybeOf(context)?.position;
+    if (position != null && position.isScrollingNotifier.value) {
+      return true;
+    }
+    return Scrollable.recommendDeferredLoadingForContext(context);
+  }
+
+  bool _isVisibleInViewport() {
+    if (!mounted) return false;
+    final renderObject = context.findRenderObject();
+    if (renderObject is! RenderBox ||
+        !renderObject.attached ||
+        !renderObject.hasSize ||
+        renderObject.size.isEmpty) {
+      return false;
+    }
+
+    final scrollable = Scrollable.maybeOf(context);
+    if (scrollable == null) {
+      return true;
+    }
+
+    final position = scrollable.position;
+    if (!position.hasViewportDimension || !position.hasPixels) {
+      return false;
+    }
+
+    final viewportObject = scrollable.context.findRenderObject();
+    if (viewportObject is! RenderBox ||
+        !viewportObject.attached ||
+        !viewportObject.hasSize ||
+        viewportObject.size.isEmpty) {
+      return false;
+    }
+
+    final topLeft = renderObject.localToGlobal(
+      Offset.zero,
+      ancestor: viewportObject,
+    );
+    final bottomRight = renderObject.localToGlobal(
+      renderObject.size.bottomRight(Offset.zero),
+      ancestor: viewportObject,
+    );
+    final itemRect = Rect.fromPoints(topLeft, bottomRight);
+    final viewportRect = Offset.zero & viewportObject.size;
+    final visibleRect = itemRect.intersect(viewportRect);
+    return visibleRect.width > 0 && visibleRect.height > 0;
+  }
+
+  void _onScrollChanged() {
+    if (!mounted || !_canAutoResolve) {
+      _stopAutoResolveTracking();
+      return;
+    }
+    _cancelAutoTimer();
+    if (!_isCurrentRoute || _isScrolling()) {
+      return;
+    }
+    _evaluateAutoResolve();
+    _schedulePostFrameCheck();
+  }
+
+  void _evaluateAutoResolve() {
+    if (!mounted || !_canAutoResolve) {
+      _stopAutoResolveTracking();
+      return;
+    }
+    if (!_isCurrentRoute || _isScrolling() || !_isVisibleInViewport()) {
+      _cancelAutoTimer();
+      return;
+    }
+    if (_autoTimer != null) return;
+    _autoTimer = Timer(_autoResolveDelay, _onAutoTimerFired);
+  }
+
+  void _onAutoTimerFired() {
+    _autoTimer = null;
+    if (!mounted || !_canAutoResolve) {
+      _stopAutoResolveTracking();
+      return;
+    }
+    if (!_isCurrentRoute || _isScrolling() || !_isVisibleInViewport()) {
+      return;
+    }
+    unawaited(_autoResolvePageCount());
+  }
+
+  void _cancelInFlight() {
+    _cancelAutoTimer();
+    _requestSeq += 1;
+    _autoInFlight = false;
+    final token = _cancelToken;
+    _cancelToken = null;
+    if (token != null && !token.isCancelled) {
+      token.cancel();
+    }
+  }
+
+  Future<void> _autoResolvePageCount() async {
+    if (!mounted || !_canAutoResolve) return;
+    final comicId = _comicId;
+    if (comicId.isEmpty) return;
+
+    final library = _library;
+    final source = widget.source;
+    final cached = SourceBookLabel._validPageCount(
+      library.cachedPageCount(source, comicId),
+    );
+    if (cached != null) {
+      _autoAttempted = true;
+      _stopAutoResolveTracking();
+      setState(() {
+        _resolvedCount = cached;
+        _status = _PageCountStatus.idle;
+      });
+      widget.onPageCountResolved?.call(cached);
+      return;
+    }
+
+    _autoAttempted = true;
+    _stopAutoResolveTracking();
+    _cancelInFlight();
+    final seq = _requestSeq;
+    final token = CancelToken();
+    _cancelToken = token;
+    _autoInFlight = true;
+
+    try {
+      final resolved = SourceBookLabel._validPageCount(
+        await library.resolvePageCount(
+          source,
+          comicId,
+          token,
+          includeChapters: false,
+        ),
+      );
+      if (!mounted || seq != _requestSeq || token.isCancelled) return;
+      if (identical(_cancelToken, token)) {
+        _cancelToken = null;
+      }
+      _autoInFlight = false;
+      if (resolved != null) {
+        setState(() {
+          _resolvedCount = resolved;
+          _status = _PageCountStatus.idle;
+        });
+        widget.onPageCountResolved?.call(resolved);
+      }
+    } catch (_) {
+      if (!mounted || seq != _requestSeq || token.isCancelled) return;
+      if (identical(_cancelToken, token)) {
+        _cancelToken = null;
+      }
+      _autoInFlight = false;
+    }
+  }
+
+  Future<void> _fetchPageCount() async {
+    if (_status == _PageCountStatus.loading) return;
+    final comicId = _comicId;
+    if (comicId.isEmpty) return;
+
+    _autoAttempted = true;
+    _stopAutoResolveTracking();
+
+    final library = _library;
+    final source = widget.source;
+    final cached = SourceBookLabel._validPageCount(
+      library.cachedPageCount(source, comicId),
+    );
+    if (cached != null) {
+      _cancelInFlight();
+      setState(() {
+        _resolvedCount = cached;
+        _status = _PageCountStatus.idle;
+      });
+      widget.onPageCountResolved?.call(cached);
+      return;
+    }
+
+    _cancelInFlight();
+    final seq = _requestSeq;
+    final token = CancelToken();
+    _cancelToken = token;
+    setState(() {
+      _status = _PageCountStatus.loading;
+    });
+
+    try {
+      final resolved = SourceBookLabel._validPageCount(
+        await library.resolvePageCount(source, comicId, token),
+      );
+      if (!mounted || seq != _requestSeq || token.isCancelled) return;
+      if (identical(_cancelToken, token)) {
+        _cancelToken = null;
+      }
+      setState(() {
+        if (resolved != null) {
+          _resolvedCount = resolved;
+          _status = _PageCountStatus.idle;
+        } else {
+          _status = _PageCountStatus.unavailable;
+        }
+      });
+      if (resolved != null) {
+        widget.onPageCountResolved?.call(resolved);
+      }
+    } catch (_) {
+      if (!mounted || seq != _requestSeq || token.isCancelled) return;
+      if (identical(_cancelToken, token)) {
+        _cancelToken = null;
+      }
+      setState(() {
+        _status = _PageCountStatus.failed;
+      });
+    }
+  }
+
+  Widget _buildActionChip({
+    required Widget icon,
+    required String label,
+    required String tooltip,
+    required String semanticLabel,
+    required VoidCallback? onPressed,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      excludeFromSemantics: true,
+      child: TextButton.icon(
+        onPressed: onPressed,
+        icon: icon,
+        label: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          semanticsLabel: semanticLabel,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final secondaryStyle = theme.textTheme.bodySmall?.copyWith(
+      color: cs.onSurfaceVariant,
+      height: 1.3,
+    );
+
+    final count = _effectiveCount;
+    if (count != null) {
+      return Text(
+        '共 $count 页',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: secondaryStyle,
+      );
+    }
+
+    if (_comicId.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return switch (_status) {
+      _PageCountStatus.idle => Align(
+        alignment: AlignmentDirectional.centerStart,
+        widthFactor: 1,
+        heightFactor: 1,
+        child: _buildActionChip(
+          icon: const Icon(Icons.auto_stories_outlined),
+          label: '获取页数',
+          tooltip: '获取作品总页数',
+          semanticLabel: '获取作品总页数',
+          onPressed: _fetchPageCount,
+        ),
+      ),
+      _PageCountStatus.loading => Align(
+        alignment: AlignmentDirectional.centerStart,
+        widthFactor: 1,
+        heightFactor: 1,
+        child: Semantics(
+          liveRegion: true,
+          child: _buildActionChip(
+            icon: const ExcludeSemantics(
+              child: SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+            label: '获取页数中…',
+            tooltip: '正在获取作品总页数',
+            semanticLabel: '正在获取作品总页数',
+            onPressed: null,
+          ),
+        ),
+      ),
+      _PageCountStatus.unavailable => Wrap(
+        spacing: 4,
+        runSpacing: 2,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              '未提供页数',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: secondaryStyle,
+            ),
+          ),
+          _buildActionChip(
+            icon: const Icon(Icons.refresh_rounded),
+            label: '重试',
+            tooltip: '重试获取作品总页数',
+            semanticLabel: '重试获取作品总页数',
+            onPressed: _fetchPageCount,
+          ),
+        ],
+      ),
+      _PageCountStatus.failed => Wrap(
+        spacing: 4,
+        runSpacing: 2,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              '获取页数失败',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: secondaryStyle?.copyWith(color: cs.error),
+            ),
+          ),
+          _buildActionChip(
+            icon: const Icon(Icons.refresh_rounded),
+            label: '重试',
+            tooltip: '重试获取作品总页数',
+            semanticLabel: '重试获取作品总页数',
+            onPressed: _fetchPageCount,
+          ),
+        ],
+      ),
+    };
+  }
+}
+
 class _SourceBookTagSection extends StatefulWidget {
   const _SourceBookTagSection({
     super.key,
@@ -740,6 +1330,12 @@ class _SourceBookTagSection extends StatefulWidget {
 
 class _SourceBookTagSectionState extends State<_SourceBookTagSection> {
   bool _showAll = false;
+
+  static String _resolveTagLabel(String raw, String? translated) {
+    final trimmed = translated?.trim();
+    if (trimmed == null || trimmed.isEmpty) return raw;
+    return trimmed;
+  }
 
   @override
   void didUpdateWidget(_SourceBookTagSection oldWidget) {
@@ -765,40 +1361,61 @@ class _SourceBookTagSectionState extends State<_SourceBookTagSection> {
     final canToggle =
         widget.expandedMode && total > SourceBookLabel._expandedInitialMaxTags;
 
-    final chips = <Widget>[
-      for (var i = 0; i < visibleCount; i++)
-        _SourceBookTagChip(tag: widget.tags[i], expanded: widget.expandedMode),
-      if (!widget.expandedMode && remaining > 0)
-        Semantics(
-          label: '还有 $remaining 个标签',
-          child: ExcludeSemantics(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: Colors.transparent,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: cs.outlineVariant, width: 0.8),
-              ),
-              child: Text(
-                '+$remaining',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: cs.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                  height: 1.2,
+    final wrap = ValueListenableBuilder(
+      valueListenable: SearchTags.displayNames,
+      builder: (context, names, _) {
+        final chips = <Widget>[];
+        for (var i = 0; i < visibleCount; i++) {
+          final tag = widget.tags[i];
+          final source = tag.sourceLabel?.trim();
+          final displayLabel = source != null && source.isNotEmpty
+              ? source
+              : _resolveTagLabel(tag.raw, names?.label(tag.raw));
+          chips.add(
+            _SourceBookTagChip(
+              tag: tag,
+              displayLabel: displayLabel,
+              expanded: widget.expandedMode,
+            ),
+          );
+        }
+        if (!widget.expandedMode && remaining > 0) {
+          chips.add(
+            Semantics(
+              label: '还有 $remaining 个标签',
+              child: ExcludeSemantics(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.transparent,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: cs.outlineVariant, width: 0.8),
+                  ),
+                  child: Text(
+                    '+$remaining',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                      height: 1.2,
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-    ];
-
-    final wrap = Wrap(
-      spacing: widget.expandedMode ? 6 : 4,
-      runSpacing: widget.expandedMode ? 6 : 4,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: chips,
+          );
+        }
+        return Wrap(
+          spacing: widget.expandedMode ? 6 : 4,
+          runSpacing: widget.expandedMode ? 6 : 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: chips,
+        );
+      },
     );
 
     if (!canToggle) {
@@ -812,39 +1429,53 @@ class _SourceBookTagSectionState extends State<_SourceBookTagSection> {
       children: [
         wrap,
         const SizedBox(height: 6),
-        Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () {
-              setState(() {
-                _showAll = !_showAll;
-              });
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _showAll ? Icons.expand_less : Icons.expand_more,
-                    size: 16,
-                    color: cs.primary,
-                  ),
-                  const SizedBox(width: 2),
-                  Flexible(
-                    child: Text(
-                      toggleLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: cs.primary,
-                        fontWeight: FontWeight.w600,
-                        height: 1.2,
-                      ),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTap: () {},
+          child: Material(
+            type: MaterialType.transparency,
+            child: Semantics(
+              button: true,
+              label: toggleLabel,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () {
+                  setState(() {
+                    _showAll = !_showAll;
+                  });
+                },
+                child: ExcludeSemantics(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _showAll ? Icons.expand_less : Icons.expand_more,
+                          size: 16,
+                          color: cs.primary,
+                        ),
+                        const SizedBox(width: 2),
+                        Flexible(
+                          child: Text(
+                            toggleLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: cs.primary,
+                              fontWeight: FontWeight.w600,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -855,9 +1486,14 @@ class _SourceBookTagSectionState extends State<_SourceBookTagSection> {
 }
 
 class _SourceBookTagChip extends StatelessWidget {
-  const _SourceBookTagChip({required this.tag, required this.expanded});
+  const _SourceBookTagChip({
+    required this.tag,
+    required this.displayLabel,
+    required this.expanded,
+  });
 
   final _TagDisplay tag;
+  final String displayLabel;
   final bool expanded;
 
   @override
@@ -874,46 +1510,53 @@ class _SourceBookTagChip extends StatelessWidget {
         : tag.vote == 'down'
         ? '，已反对'
         : '';
+    final semanticLabel = displayLabel == tag.raw
+        ? '${tag.raw}$voteHint'
+        : '$displayLabel（${tag.raw}）$voteHint';
 
-    return Semantics(
-      label: '${tag.label}$voteHint',
-      child: ExcludeSemantics(
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: expanded ? 8 : 6,
-            vertical: expanded ? 3 : 2,
-          ),
-          decoration: BoxDecoration(
-            color: colors.background,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: colors.border, width: 0.8),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (voteIcon != null) ...[
-                Icon(
-                  voteIcon,
-                  size: expanded ? 12 : 11,
-                  color: colors.foreground,
-                ),
-                const SizedBox(width: 3),
-              ],
-              Flexible(
-                child: Text(
-                  tag.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
+    return Tooltip(
+      message: tag.raw,
+      excludeFromSemantics: true,
+      child: Semantics(
+        label: semanticLabel,
+        child: ExcludeSemantics(
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: expanded ? 8 : 6,
+              vertical: expanded ? 3 : 2,
+            ),
+            decoration: BoxDecoration(
+              color: colors.background,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: colors.border, width: 0.8),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (voteIcon != null) ...[
+                  Icon(
+                    voteIcon,
+                    size: expanded ? 12 : 11,
                     color: colors.foreground,
-                    fontWeight: tag.hasRealStyle
-                        ? FontWeight.w600
-                        : FontWeight.w500,
-                    height: 1.2,
+                  ),
+                  const SizedBox(width: 3),
+                ],
+                Flexible(
+                  child: Text(
+                    displayLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: colors.foreground,
+                      fontWeight: tag.hasRealStyle
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      height: 1.2,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

@@ -342,7 +342,7 @@ void main() {
     expect(row.tagNames['Nature'], '自然');
     final detail = await library.detailsById(s, 'atlas');
     expect(detail.title, '山野');
-    expect(detail.tagNames['Tags:Nature'], 'Tags:自然');
+    expect(detail.tagNames['Tags:Nature'], '自然');
   }, skip: sdk == null);
 
   test(

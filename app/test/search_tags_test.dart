@@ -43,6 +43,7 @@ void main() {
         'artist:双词',
       );
       expect(SearchTags.displayNames.value!.label('Two Words'), '双词');
+      expect(SearchTags.displayNames.value!.label('Tags:Two_Words'), '双词');
       update('second');
       expect((await SearchTags.load()).version, 'second');
     },

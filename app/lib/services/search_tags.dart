@@ -44,6 +44,9 @@ class TagDisplayNames {
     final namespace = raw.substring(0, split).trim();
     final name = raw.substring(split + 1).trim();
     final rawNamespace = _key(namespace);
+    if (const {'tag', 'tags', '标签', '標籤'}.contains(rawNamespace)) {
+      return _bare[_key(name)] ?? raw;
+    }
     final ns = _namespaces.containsKey(rawNamespace)
         ? rawNamespace
         : _namespaceKeys[rawNamespace] ?? rawNamespace;

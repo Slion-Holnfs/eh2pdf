@@ -359,7 +359,8 @@ function bookMetadata(book, page = {}, detail = false) {
     const leafName = localized || clean(book.tagNames?.[leaf]) || translated(leaf);
     if (exact && exact !== label) tagNames[label] = exact;
     else if (leafName && leafName !== leaf) {
-      tagNames[label] = prefix ? (translated(prefix)||prefix)+':'+leafName : leafName;
+      const ns = translated(prefix) || (/^(tags?|标签|標籤)$/i.test(prefix) ? '' : prefix);
+      tagNames[label] = ns ? ns+':'+leafName : leafName;
     }
     const style = v?.style ?? v;
     if (style && typeof style === 'object' && ['color','background','vote'].some(k => typeof style[k]==='string')) {

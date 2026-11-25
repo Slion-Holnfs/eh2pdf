@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
+import 'package:eh2pdf_app/ui/app_theme.dart';
 import 'package:eh2pdf_app/ui/login_sheet.dart';
+import 'package:eh2pdf_app/ui/source_book_label.dart';
 import 'package:flutter/services.dart';
 import 'package:eh2pdf_app/ui/source_panel.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -94,8 +96,8 @@ class Source extends ComicSource {
   settings={quality:{type:'select',title:'图片质量',default:'normal',options:['normal','high']}};
   _who(){const a=this.loadData('account');return Array.isArray(a)?a[0]:(a??'guest');}
   account={login:async()=>true};
-  comic={loadInfo:async id=>({title:id})};
-  search={enableTagsSuggestions:true,onTagSuggestionSelected:(ns,tag)=>ns+'='+tag.replace(/ /g,'_'),load:async kw=>({comics:[{id:'s1',title:'Search:'+kw+':'+this._who()}],maxPage:1})};
+  comic={loadInfo:async id=>({title:id,maxPage:id==='f1'?9:(id.startsWith('row')?30+Number(id.slice(3)):null)}),loadEp:async()=>({images:['leaf-1','leaf-2','leaf-3']})};
+  search={enableTagsSuggestions:true,onTagSuggestionSelected:(ns,tag)=>ns+'='+tag.replace(/ /g,'_'),load:async kw=>({comics:kw==='viewport'?Array.from({length:20},(_,i)=>({id:'row'+i,title:'Atlas '+i})):[{id:'s1',title:'Search:'+kw+':'+this._who()}],maxPage:1})};
   favorites={loadComics:async()=>({comics:[{id:'f1',title:'Fav:'+this._who()}],maxPage:1})};
 }""");
 
@@ -140,12 +142,17 @@ class Source extends ComicSource {
     );
     Finder barText(String t) =>
         find.descendant(of: find.byType(AppBar), matching: find.text(t));
+    Finder countFor(String id) => find.byWidgetPredicate(
+      (widget) => widget is SourceBookPageCount && widget.comicId == id,
+    );
 
     Future<void> checkFavorites(String want, String notWant) async {
       await go(enabledBtn(find.text('收藏夹')));
       expect(barText('收藏夹 · ${s.name}'), findsOneWidget);
       expect(find.text('图片质量'), findsNothing);
       await waitFor(find.text(want));
+      await tester.ensureVisible(countFor('f1'));
+      await waitFor(find.textContaining('9 页'));
       expect(find.text(notWant), findsNothing);
       await go(find.byType(BackButton));
       expect(find.byType(AppBar), findsNothing);
@@ -153,12 +160,20 @@ class Source extends ComicSource {
 
     await tester.pumpWidget(
       MaterialApp(
+        theme: AppTheme.light(),
         home: Scaffold(
           body: SingleChildScrollView(child: SourcePanel(source: s)),
         ),
       ),
     );
     await waitFor(enabledBtn(find.text('搜索')));
+    final sourceCheck = enabledBtn(find.text('测试图源'));
+    expect(sourceCheck, findsOneWidget);
+    expect(tester.getSize(sourceCheck).height, greaterThanOrEqualTo(48));
+    expect(
+      tester.getSize(sourceCheck).height,
+      tester.getSize(enabledBtn(find.text('搜索'))).height,
+    );
     expect(searchField, findsNothing);
     expect(find.text('输入关键词后开始检索。'), findsNothing);
     expect(find.byType(AppBar), findsNothing);
@@ -187,6 +202,18 @@ class Source extends ComicSource {
     await tester.pump();
     await tester.tap(enabledBtn(find.text('搜索')));
     await waitFor(find.text('Search:neko:alice'));
+    await go(enabledBtn(find.text('获取页数')));
+    await waitFor(find.textContaining('3 页'));
+    await tester.ensureVisible(searchField);
+    await tester.enterText(searchField, 'viewport');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await waitFor(find.text('Atlas 0'));
+    await tester.ensureVisible(countFor('row0'));
+    await waitFor(find.text('共 30 页'));
+    expect(lib.cachedPageCount(s.withProfile(accA), 'row19'), isNull);
+    await tester.ensureVisible(countFor('row19'));
+    await waitFor(find.text('共 49 页'));
+    expect(lib.cachedPageCount(s.withProfile(accB), 'row19'), isNull);
     await go(find.byType(BackButton));
     expect(find.byType(AppBar), findsNothing);
     expect(searchField, findsNothing);
@@ -198,6 +225,15 @@ class Source extends ComicSource {
     expect(barText('账号管理'), findsOneWidget);
     expect(find.text('账号A'), findsWidgets);
     expect(find.text('账号B'), findsWidgets);
+    final checkedCard = find.byKey(ValueKey(accB));
+    expect(
+      find.descendant(of: checkedCard, matching: find.text('测试账号')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: checkedCard, matching: find.text('账号检查')),
+      findsNothing,
+    );
     await go(enabledBtn(find.byIcon(Icons.login)));
     await waitFor(find.byType(TextField));
     await tester.pump(const Duration(milliseconds: 400));

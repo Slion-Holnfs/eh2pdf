@@ -4,6 +4,7 @@ library;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
+import '../services/search_tags.dart';
 import '../services/venera_library.dart';
 import '../state.dart';
 import 'cover_image.dart';
@@ -28,6 +29,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
   String? _lastRequestTitle;
   Object? _activeCacheKey;
   Future<VeneraBook>? _activeBookFuture;
+  int? _resolvedSourcePageCount;
 
   @override
   void initState() {
@@ -51,6 +53,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
       _lastRequestTitle = null;
       _activeCacheKey = null;
       _activeBookFuture = null;
+      _resolvedSourcePageCount = null;
       return;
     }
 
@@ -59,6 +62,9 @@ class _PreviewSheetState extends State<PreviewSheet> {
       source,
     );
     final cacheKey = _sourceCacheKey(widget.task, request, thumbnailProfileId);
+    if (_activeCacheKey != cacheKey) {
+      _resolvedSourcePageCount = null;
+    }
 
     _boundSource = source;
     _thumbnailProfileId = thumbnailProfileId;
@@ -139,6 +145,14 @@ class _PreviewSheetState extends State<PreviewSheet> {
       final future = _fetchPreviewBook(request);
       _previewBookCache[key] = future;
       _activeBookFuture = future;
+    });
+  }
+
+  void _handleSourcePageCountResolved(Object? cacheKey, int count) {
+    if (!mounted || cacheKey == null || cacheKey != _activeCacheKey) return;
+    if (_resolvedSourcePageCount == count) return;
+    setState(() {
+      _resolvedSourcePageCount = count;
     });
   }
 
@@ -224,9 +238,6 @@ class _PreviewSheetState extends State<PreviewSheet> {
 
   Widget _buildActionBar(BuildContext context) {
     final cancelButton = OutlinedButton(
-      style: OutlinedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      ),
       onPressed: () {
         AppState.instance.cancel(widget.task.id);
         Navigator.of(context).pop();
@@ -234,9 +245,6 @@ class _PreviewSheetState extends State<PreviewSheet> {
       child: const Text('取消', textAlign: TextAlign.center),
     );
     final confirmButton = FilledButton(
-      style: FilledButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      ),
       onPressed: () {
         AppState.instance.confirm(widget.task.id);
         Navigator.of(context).pop();
@@ -244,14 +252,18 @@ class _PreviewSheetState extends State<PreviewSheet> {
       child: const Text('开始转换', textAlign: TextAlign.center),
     );
 
-    final stackButtons = MediaQuery.textScalerOf(context).scale(14) >= 30;
+    final scaledFontSize = MediaQuery.textScalerOf(context).scale(14);
+    final stackButtons = scaledFontSize >= 28;
+    final minRowWidth = scaledFontSize * 8 + 108;
     return SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            if (stackButtons || constraints.maxWidth < 240) {
+            if (stackButtons ||
+                constraints.maxWidth < 240 ||
+                constraints.maxWidth < minRowWidth) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
@@ -275,19 +287,49 @@ class _PreviewSheetState extends State<PreviewSheet> {
     );
   }
 
-  /// 标签 chip:应用 My Tags 高亮(颜色/背景/投票标记,
-  /// 数据来自画廊页内联样式,与 JHenTai GalleryTag 语义一致)。
-  Widget _tagChip(Map t) {
+  String _resolveTagDisplay(
+    String? raw,
+    String? serverDisplay,
+    String? translated,
+  ) {
+    final trimmedTranslated = translated?.trim();
+    if (trimmedTranslated != null &&
+        trimmedTranslated.isNotEmpty &&
+        trimmedTranslated != raw) {
+      return trimmedTranslated;
+    }
+    return serverDisplay ?? trimmedTranslated ?? raw ?? '';
+  }
+
+  /// 标签 chip：应用 My Tags 高亮（颜色/背景/投票标记，
+  /// 数据来自画廊页内联样式，与 JHenTai GalleryTag 语义一致）。
+  Widget _tagChip(Map t, {String? translatedLabel}) {
     final bg = _hex(_nonEmpty(t['background']));
     final fg = _hex(_nonEmpty(t['color']));
     final vote = _nonEmpty(t['vote']);
     final prefix = vote == 'up' ? '▲' : (vote == 'down' ? '▼' : '');
-    final display =
-        _nonEmpty(t['display']) ??
-        _nonEmpty(t['raw']) ??
-        _nonEmpty(t['name']) ??
-        '';
-    return _block('$prefix$display', background: bg, foreground: fg);
+    final raw = _nonEmpty(t['raw']) ?? _nonEmpty(t['name']);
+    final display = _resolveTagDisplay(
+      raw,
+      _nonEmpty(t['display']),
+      translatedLabel,
+    );
+    final voteHint = vote == 'up'
+        ? '，已赞同'
+        : vote == 'down'
+        ? '，已反对'
+        : '';
+    final semanticLabel = raw == null || display == raw
+        ? '$display$voteHint'
+        : '$display（$raw）$voteHint';
+    final chip = Semantics(
+      label: semanticLabel,
+      child: ExcludeSemantics(
+        child: _block('$prefix$display', background: bg, foreground: fg),
+      ),
+    );
+    if (raw == null) return chip;
+    return Tooltip(message: raw, excludeFromSemantics: true, child: chip);
   }
 
   Widget _block(String text, {Color? background, Color? foreground}) {
@@ -345,12 +387,15 @@ class _PreviewSheetState extends State<PreviewSheet> {
     final profileId =
         _thumbnailProfileId ??
         VeneraLibrary.instance.thumbnailSessionKey(source);
+    final cacheKey = _activeCacheKey;
 
     Widget buildLabel(VeneraBook book) => SourceBookLabel(
       source: source,
       book: book,
       profileId: profileId,
       expanded: true,
+      onPageCountResolved: (count) =>
+          _handleSourcePageCountResolved(cacheKey, count),
     );
 
     if (_syncBook != null) {
@@ -358,6 +403,9 @@ class _PreviewSheetState extends State<PreviewSheet> {
         context: context,
         controller: controller,
         request: request,
+        source: source,
+        profileId: profileId,
+        cacheKey: cacheKey,
         preview: preview,
         book: _syncBook,
         bookLabel: buildLabel(_syncBook!),
@@ -379,6 +427,9 @@ class _PreviewSheetState extends State<PreviewSheet> {
           context: context,
           controller: controller,
           request: request,
+          source: source,
+          profileId: profileId,
+          cacheKey: cacheKey,
           preview: preview,
           book: book,
           bookLabel: book == null ? null : buildLabel(book),
@@ -393,6 +444,9 @@ class _PreviewSheetState extends State<PreviewSheet> {
     required BuildContext context,
     required ScrollController controller,
     required SourceRequest request,
+    required VeneraSource source,
+    required String? profileId,
+    required Object? cacheKey,
     required Map<dynamic, dynamic> preview,
     required VeneraBook? book,
     required Widget? bookLabel,
@@ -410,6 +464,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
 
     final bookTitle = _nonEmpty(book?.title);
     final bookSubtitle = _nonEmpty(book?.subtitle);
+    final bookJapaneseTitle = _nonEmpty(book?.japaneseTitle);
 
     final heading =
         bookTitle ??
@@ -424,14 +479,35 @@ class _PreviewSheetState extends State<PreviewSheet> {
 
     final showStandaloneHeading = bookLabel == null || bookTitle == null;
     final displayedTitle = bookTitle ?? heading;
-    final showTitleRow =
-        title != null && title != displayedTitle && title != bookSubtitle;
+
+    final sourcePageCount =
+        _positiveInt(book?.pageCount) ??
+        _resolvedSourcePageCount ??
+        (comicId == null
+            ? null
+            : _positiveInt(
+                VeneraLibrary.instance.cachedPageCount(source, comicId),
+              ));
+    final taskPageCount =
+        _positiveInt(preview['filecount']) ??
+        _positiveInt(widget.task.meta?.filecount);
 
     final items = <(String, String)>[
       if (sourceName != null) ('图源', sourceName),
-      if (showTitleRow) ('标题', title),
+      if ((chapterId != null || archiveId != null) &&
+          title != null &&
+          title != displayedTitle &&
+          title != bookSubtitle &&
+          title != bookJapaneseTitle)
+        ('任务标题', title),
       if (comicId != null) ('作品 ID', comicId),
       if (chapterId != null) ('章节 ID', chapterId),
+      if (chapterId != null && taskPageCount != null)
+        ('章节页数', '共 $taskPageCount 页'),
+      if (chapterId == null &&
+          taskPageCount != null &&
+          (sourcePageCount == null || taskPageCount != sourcePageCount))
+        ('任务页数', '共 $taskPageCount 页'),
       if (archiveId != null) ('归档 ID', archiveId),
       if (qualityValue != null) ('画质', qualityValue),
     ];
@@ -450,6 +526,20 @@ class _PreviewSheetState extends State<PreviewSheet> {
               fontWeight: FontWeight.w600,
               height: 1.35,
             ),
+          ),
+        ],
+        if (bookLabel == null && !isLoading && comicId != null) ...[
+          const SizedBox(height: 6),
+          SourceBookPageCount(
+            key: ValueKey<String>(
+              'previewPageCount\u0000${source.key}\u0000${source.identityUrl}\u0000${profileId ?? ''}\u0000$comicId',
+            ),
+            source: source,
+            comicId: comicId,
+            profileId: profileId,
+            expanded: true,
+            onPageCountResolved: (count) =>
+                _handleSourcePageCountResolved(cacheKey, count),
           ),
         ],
         if (isLoading) ...[
@@ -478,10 +568,6 @@ class _PreviewSheetState extends State<PreviewSheet> {
             message: '未能加载作品详情，仍可直接开始转换',
             action: TextButton(
               onPressed: () => _retryPreviewBook(request),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
               child: const Text('重试'),
             ),
           ),
@@ -588,14 +674,17 @@ class _PreviewSheetState extends State<PreviewSheet> {
     final rawTags = preview['tags'] is List
         ? (preview['tags'] as List).whereType<Map>()
         : const Iterable<Map>.empty();
-    final tags = <Map>[
-      for (final t in rawTags)
-        if ((_nonEmpty(t['display']) ??
-                _nonEmpty(t['raw']) ??
-                _nonEmpty(t['name'])) !=
-            null)
-          t,
-    ];
+    final tags = <Map>[];
+    final seenTagKeys = <String>{};
+    for (final t in rawTags) {
+      final rawKey =
+          _nonEmpty(t['raw']) ??
+          _nonEmpty(t['name']) ??
+          _nonEmpty(t['display']);
+      if (rawKey == null) continue;
+      if (!seenTagKeys.add(rawKey.toLowerCase())) continue;
+      tags.add(t);
+    }
     const maxTags = 80;
     final coverUrl = _nonEmpty(preview['cover_url']);
     final cover = ehCoverParams(
@@ -604,19 +693,30 @@ class _PreviewSheetState extends State<PreviewSheet> {
       site: widget.task.parsed?.site ?? EhSite.ehentai,
     );
 
-    final mainTitle =
-        _nonEmpty(preview['title']) ??
-        _nonEmpty(widget.task.meta?.title) ??
-        _nonEmpty(widget.task.url) ??
-        '画廊预览';
-    final titleJpn = _nonEmpty(preview['title_jpn']);
-    final showTitleJpn = titleJpn != null && titleJpn != mainTitle;
+    final preferJapaneseTitle = _preferJapaneseTitle();
+    final primaryTitle =
+        _nonEmpty(preview['title']) ?? _nonEmpty(widget.task.meta?.title);
+    final japaneseTitle =
+        _nonEmpty(preview['title_jpn']) ??
+        _nonEmpty(widget.task.meta?.titleJpn);
+    final fallbackTitle = _nonEmpty(widget.task.url) ?? '画廊预览';
+    final mainTitle = preferJapaneseTitle
+        ? (japaneseTitle ?? primaryTitle ?? fallbackTitle)
+        : (primaryTitle ?? japaneseTitle ?? fallbackTitle);
+    final rawSecondary = preferJapaneseTitle ? primaryTitle : japaneseTitle;
+    final subtitle =
+        (rawSecondary != null &&
+            _normalizeCompare(rawSecondary) != _normalizeCompare(mainTitle))
+        ? rawSecondary
+        : null;
     final authors = _stringList(preview['authors']);
     final previewUrl = _nonEmpty(preview['url']) ?? _nonEmpty(widget.task.url);
 
     final category = _nonEmpty(preview['category']);
     final uploader = _nonEmpty(preview['uploader']);
-    final filecount = _nonEmpty(preview['filecount']);
+    final filecount =
+        _positiveInt(preview['filecount']) ??
+        _positiveInt(widget.task.meta?.filecount);
     final sizeHuman = _nonEmpty(preview['size_human']);
     final sizeText = sizeHuman == null
         ? null
@@ -670,11 +770,11 @@ class _PreviewSheetState extends State<PreviewSheet> {
             height: 1.35,
           ),
         ),
-        if (showTitleJpn)
+        if (subtitle != null)
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text(
-              titleJpn,
+              subtitle,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -724,14 +824,33 @@ class _PreviewSheetState extends State<PreviewSheet> {
         ),
         if (tags.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              for (final t in tags.take(maxTags)) _tagChip(t),
-              if (tags.length > maxTags) _block('+${tags.length - maxTags}'),
-            ],
+          ValueListenableBuilder(
+            valueListenable: SearchTags.displayNames,
+            builder: (context, names, _) {
+              final chips = <Widget>[];
+              for (final t in tags.take(maxTags)) {
+                final raw = _nonEmpty(t['raw']) ?? _nonEmpty(t['name']);
+                final String? translated = raw == null
+                    ? null
+                    : names?.label(raw);
+                chips.add(_tagChip(t, translatedLabel: translated));
+              }
+              if (tags.length > maxTags) {
+                final extra = tags.length - maxTags;
+                chips.add(
+                  Semantics(
+                    label: '还有 $extra 个标签',
+                    child: ExcludeSemantics(child: _block('+$extra')),
+                  ),
+                );
+              }
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: chips,
+              );
+            },
           ),
         ],
       ],
@@ -773,6 +892,34 @@ class _PreviewSheetState extends State<PreviewSheet> {
         },
       ),
     );
+  }
+
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+
+  String _normalizeCompare(String value) =>
+      value.trim().replaceAll(_whitespacePattern, ' ').toLowerCase();
+
+  bool _preferJapaneseTitle() {
+    try {
+      return Config.load().settings.preferJapaneseTitle;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  int? _positiveInt(Object? raw) {
+    final int? value;
+    if (raw is int) {
+      value = raw;
+    } else if (raw is num) {
+      value = raw.toInt();
+    } else if (raw is String) {
+      value = int.tryParse(raw.trim());
+    } else {
+      value = null;
+    }
+    if (value == null || value <= 0) return null;
+    return value;
   }
 
   String? _nonEmpty(Object? value) {

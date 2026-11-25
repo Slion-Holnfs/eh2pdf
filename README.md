@@ -77,7 +77,7 @@ EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持�
 
 ## 下载模式
 
-以下下载与回退模式仅适用于官方配置中的 **`ehentai`** 图源及 CLI 的 E-Hentai / ExHentai 流程（不适用于其他 Venera 图源），其核心语义是稳定接口，修改时必须同步更新测试和 [DESIGN.md](DESIGN.md)。App 界面只提供显式的 **直下** 与 **归档（AAH 或官方）**，不再展示自动模式与归档自动来源；CLI 与已入队的历史任务仍完整保留历史自动行为：
+以下下载与回退模式仅适用于官方配置中的 **`ehentai`** 图源及 CLI 的 E-Hentai / ExHentai 流程（不适用于其他 Venera 图源）。App 界面只提供显式的 **直下** 与 **归档（AAH 或官方）**，不再展示自动模式与归档自动来源。CLI 与已入队的历史任务仍完整保留历史自动行为。
 
 | 模式 | 适用范围 | 实际顺序 | 说明 |
 |---|---|---|---|
@@ -191,13 +191,13 @@ Android 的配置和运行数据位于应用私有支持目录，默认缓存和
 
 ```text
 eh2pdf/
-├── app/                         Flutter 客户端与平台集成
+├── app/                        Flutter 客户端与平台集成
 ├── packages/eh2pdf_core/       不依赖 Flutter 的解析、下载、任务、PDF/CBZ 核心
 ├── packages/eh2pdf_cli/        复用 core 的命令行入口
 ├── scripts/build_appimage.sh   Linux AppImage 构建脚本
-├── DESIGN.md                   架构、UI 规范、状态机和功能设计
-├── PLAN.md                     当前基线、后续计划和发布门禁
-└── AUDIT_JHENTAI.md            历史参考实现审计，不代表当前源码状态
+├── scripts/generate_icons.py   应用图标生成脚本
+├── AGENTS.md                   AI 代理与开发协作说明
+└── README.md                   项目概览与使用说明
 ```
 
 运行时主链路：
@@ -209,7 +209,11 @@ Flutter UI → CoordinatorHost → Coordinator isolate
                               └─ PDF/CBZ 封装 isolate 池 → 输出文件
 ```
 
-核心库是业务规则的唯一实现；App 和 CLI 不应各自复制下载、回退或 PDF 逻辑。详细模块职责、事件协议和修改入口见 [DESIGN.md](DESIGN.md)。
+核心库是业务规则的唯一实现，App 与 CLI 不应各自复制下载、回退或 PDF 逻辑。具体行为以源码与对应测试为准。
+
+- 任务状态机见 [packages/eh2pdf_core/lib/tasks/coordinator.dart](packages/eh2pdf_core/lib/tasks/coordinator.dart)
+- 下载模式与回退见 [packages/eh2pdf_core/lib/download/manager.dart](packages/eh2pdf_core/lib/download/manager.dart)
+- UI 与 worker 边界见 [app/lib/state.dart](app/lib/state.dart) 和 [app/lib/workers/coordinator_host.dart](app/lib/workers/coordinator_host.dart)
 
 ## 开发与验证
 
@@ -233,17 +237,6 @@ flutter test
 - 平台集成：至少在目标平台完成 release 构建；Android 还应验证前台服务、截屏和后台恢复。
 
 提交前执行 `git diff --check`，不要提交构建产物、账号数据、密钥、日志、缓存或签名材料。
-
-## 给 LLM / 新贡献者的阅读顺序
-
-1. 先读 [DESIGN.md](DESIGN.md) 的“不变量”和“按需求定位文件”。
-2. 再读 [PLAN.md](PLAN.md)，确认功能是已完成、正在做还是仅候选。
-3. 从 `packages/eh2pdf_core/lib/tasks/coordinator.dart` 理解任务状态机。
-4. 从 `packages/eh2pdf_core/lib/download/manager.dart` 理解下载模式和回退。
-5. 从 `app/lib/state.dart`、`app/lib/workers/coordinator_host.dart` 理解 UI 与 worker 的边界。
-6. 修改前查找同目录测试；源码和测试优先于历史文档。
-
-文档可信度顺序为：可执行源码与测试 → [DESIGN.md](DESIGN.md) → 本 README → [PLAN.md](PLAN.md) → [AUDIT_JHENTAI.md](AUDIT_JHENTAI.md)。若文档与行为不一致，应在同一次变更中修正文档和测试。
 
 ## 参考与许可
 

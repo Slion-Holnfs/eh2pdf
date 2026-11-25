@@ -214,10 +214,15 @@ class LoginBrowser {
         if (location.origin !== ${jsonEncode(initial.origin)} || document.readyState === "loading") return null;
         let storage = {};
         try { storage = Object.fromEntries(Object.entries(localStorage)); } catch (_) {}
-        const hasLoginForm = !!document.querySelector('input[name="login_pass"]');
+        const hasLoginForm = Array.from(document.querySelectorAll('input[name="login_pass"]'))
+          .some(field => field.getClientRects().length > 0);
+        const logoutAction = value => (value || '').split(/['"]/).some((arg, i) =>
+          i % 2 === 1 && arg.split(/[?#]/)[0] === '/users-logout.html');
         const hasAccountLogout = !hasLoginForm &&
-          Array.from(document.querySelectorAll('a[href*="users-logout"]')).some(a =>
-            a.origin === location.origin && a.pathname === '/users-logout.html');
+          Array.from(document.querySelectorAll('a[href*="users-logout"], [onclick*="users-logout"]')).some(a =>
+            (a.origin === location.origin && a.pathname === '/users-logout.html') ||
+            logoutAction(a.getAttribute('onclick')) ||
+            (a.protocol === 'javascript:' && logoutAction(a.getAttribute('href'))));
         return JSON.stringify({url:location.href,title:document.title,storage,
           userAgent:navigator.userAgent,hasAccountLogout,hasLoginForm});
       })()

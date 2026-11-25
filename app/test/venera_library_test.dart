@@ -231,7 +231,11 @@ class Fixture extends ComicSource {
                   : '<main></main>',
             );
           } else {
-            res.write('<a href="/users-logout.html">登出</a>');
+            res.write(
+              state == 'menu'
+                  ? '''<a href="javascript:void(0)" onclick="Mui.box.show('/users-logout.html')">登出</a>'''
+                  : '<a href="/users-logout.html">登出</a>',
+            );
           }
         }
         await res.close();
@@ -356,6 +360,19 @@ class Fixture extends ComicSource {
       );
       expect(await library.testAccount(source), VeneraProbeStatus.available);
       expect(passwordPosts, 0);
+      state = 'menu';
+      expect(await library.testAccount(source), VeneraProbeStatus.available);
+      final samePage = await library.beginBrowserLogin(source);
+      expect(
+        await samePage.accept(
+          page(
+            url: '$origin/users-login.html',
+            session: 'valid=token',
+            form: true,
+          ),
+        ),
+        isTrue,
+      );
     },
     skip: sdk == null,
   );

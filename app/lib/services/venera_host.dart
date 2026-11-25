@@ -351,8 +351,7 @@ class _Host {
     final browserPage = request['page'] as Map?;
     if (browserPage != null) {
       final pageUrl = _networkUri(browserPage['url']);
-      if (pageUrl.origin != site.origin ||
-          browserPage['hasLoginForm'] == true) {
+      if (pageUrl.origin != site.origin) {
         return false;
       }
       final agent = browserPage['userAgent'];
@@ -397,16 +396,20 @@ class _Host {
     if (sessionCookies.isEmpty) return false;
     // A signed-in page in the isolated browser provides direct evidence when
     // the site challenges a separate HTTP client. Clearance alone proves nothing.
+    final hasSessionCookie = sessionCookies.any(
+      (c) =>
+          (c['value'] as String).isNotEmpty &&
+          !RegExp(
+            r'^(?:cf_|__cf|_ga|_gid|_gat)',
+            caseSensitive: false,
+          ).hasMatch(c['name']),
+    );
+    final loginForm = browserPage?['hasLoginForm'] == true;
+    if (loginForm && !hasSessionCookie) return false;
     final browserConfirmed =
+        !loginForm &&
         browserPage?['hasAccountLogout'] == true &&
-        sessionCookies.any(
-          (c) =>
-              (c['value'] as String).isNotEmpty &&
-              !RegExp(
-                r'^(?:cf_|__cf|_ga|_gid|_gat)',
-                caseSensitive: false,
-              ).hasMatch(c['name']),
-        );
+        hasSessionCookie;
     for (final uri in [target, site.resolve('/users-addfav-id-210814.html')]) {
       final result = await network(
         {'url': uri.toString(), 'http_method': 'GET'},
@@ -417,6 +420,7 @@ class _Host {
       if (status == 401) return false;
       if (status == 404) continue;
       if (status != 200) {
+        if (loginForm && status == 403) return false;
         if (browserConfirmed &&
             (status == 403 || status == 429 || status == 503)) {
           return true;
@@ -433,8 +437,20 @@ class _Host {
           (page.body?.text.contains('您沒有權限，需要登錄') ?? false)) {
         return false;
       }
-      for (final link in page.querySelectorAll('a[href*="users-logout"]')) {
-        final href = Uri.tryParse(link.attributes['href']!);
+      for (final link in page.querySelectorAll(
+        'a[href*="users-logout"], [onclick*="users-logout"]',
+      )) {
+        final href = Uri.tryParse(link.attributes['href'] ?? '');
+        final action =
+            link.attributes['onclick'] ??
+            (href?.isScheme('javascript') == true
+                ? link.attributes['href']
+                : null);
+        if (action != null &&
+            RegExp(r'''["']/users-logout\.html(?:[?#][^"']*)?["']''')
+                .hasMatch(action)) {
+          return true;
+        }
         if (href == null) continue;
         final url = landing.resolveUri(href);
         if ((url.isScheme('https') || url.isScheme('http')) &&
@@ -455,6 +471,45 @@ class _Host {
     }
     if (browserConfirmed) return true;
     throw StateError('站点未能确认当前账号的登录状态');
+  }
+
+  Future<HttpClientRequest> _openPicacgLogin(String method, Uri uri) async {
+    Future<HttpClientRequest> connect() async {
+      try {
+        return await http.openUrl(method, uri);
+      } on HandshakeException catch (e) {
+        // Direct TLS handles each DNS address in its connection factory.
+        // Through a proxy, retry only the tunnel handshake, before the POST.
+        final proxied = proxy == null
+            ? HttpClient.findProxyFromEnvironment(uri) != 'DIRECT'
+            : proxy!.isNotEmpty && proxy != 'direct';
+        if (!proxied || !isEarlyTlsDisconnect(e)) rethrow;
+        checkSession();
+        return http.openUrl(method, uri);
+      }
+    }
+
+    try {
+      // HttpClient.connectionTimeout does not include the CONNECT exchange.
+      return await connect().timeout(
+        http.connectionTimeout!,
+        onTimeout: () {
+          http.close(force: true);
+          throw TimeoutException('TLS connection timed out');
+        },
+      );
+    } catch (e) {
+      if (e is TlsException || e is SocketException || e is TimeoutException) {
+        final reason = e.toString().toUpperCase();
+        loginConnectionError = VeneraLoginConnectionException(
+          uri.host,
+          certificateFailure:
+              e is TlsException &&
+              (reason.contains('CERTIFICATE') || reason.contains('UNKNOWN_CA')),
+        );
+      }
+      rethrow;
+    }
   }
 
   Future<Map> network(
@@ -479,36 +534,9 @@ class _Host {
     }
     for (var hop = 0; hop <= 6; hop++) {
       checkSession();
-      late HttpClientRequest req;
-      try {
-        try {
-          req = await http.openUrl(method, uri);
-        } on HandshakeException catch (e) {
-          // Direct TLS handles each DNS address in its connection factory.
-          // Through a proxy, retry only the tunnel handshake, before the POST.
-          final proxied = proxy == null
-              ? HttpClient.findProxyFromEnvironment(uri) != 'DIRECT'
-              : proxy!.isNotEmpty && proxy != 'direct';
-          if (!picaLogin || !proxied || !isEarlyTlsDisconnect(e)) rethrow;
-          checkSession();
-          req = await http.openUrl(method, uri);
-        }
-      } catch (e) {
-        if (picaLogin &&
-            (e is TlsException ||
-                e is SocketException ||
-                e is TimeoutException)) {
-          final reason = e.toString().toUpperCase();
-          loginConnectionError = VeneraLoginConnectionException(
-            uri.host,
-            certificateFailure:
-                e is TlsException &&
-                (reason.contains('CERTIFICATE') ||
-                    reason.contains('UNKNOWN_CA')),
-          );
-        }
-        rethrow;
-      }
+      final req = picaLogin
+          ? await _openPicacgLogin(method, uri)
+          : await http.openUrl(method, uri);
       req.followRedirects = false;
       if (source?.isOfficialWnacg == true &&
           _wnacgBrowserAgent?['origin'] == uri.origin) {

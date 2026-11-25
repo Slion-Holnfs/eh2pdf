@@ -217,11 +217,13 @@ function installWnacgBrowser(source) {
   if (!account || typeof account.loginWithWebview?.checkStatus === 'function') return;
   const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(source), 'baseUrl')?.get;
   if (!base) return;
-  const loginOrigin = () => base.call(source).replace(/\/+$/, '').replace(/^https:\/\/wnacg\.com$/i, 'https://www.wnacg.com');
+  const configuredUrl = () => base.call(source).trim().replace(/\/+$/, '');
+  const apex = /^https:\/\/wnacg\.com(?::443)?$/i;
+  const loginOrigin = () => configuredUrl().replace(apex, 'https://www.wnacg.com');
   Object.defineProperty(source, 'baseUrl', {get() {
-    const configured = base.call(this);
+    const configured = configuredUrl();
     // A host-only www cookie belongs on www. Keep older form sessions on their original host.
-    return configured === 'https://wnacg.com' && this.loadData('_browserOrigin') === 'https://www.wnacg.com'
+    return apex.test(configured) && this.loadData('_browserOrigin') === 'https://www.wnacg.com'
       ? 'https://www.wnacg.com' : configured;
   }});
   delete account.login;

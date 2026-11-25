@@ -23,7 +23,7 @@ class BrowserLoginSnapshot {
     'title': title,
     'cookies': cookies,
     'localStorage': localStorage,
-    if (userAgent != null) 'userAgent': userAgent!,
+    'userAgent': ?userAgent,
     if (hasAccountLogout) 'hasAccountLogout': true,
     if (hasLoginForm) 'hasLoginForm': true,
   };

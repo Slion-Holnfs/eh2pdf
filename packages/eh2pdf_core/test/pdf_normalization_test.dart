@@ -8,6 +8,8 @@ import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'fixtures/grayscale_archive.dart';
+
 Uint8List _png(int width, int height) {
   final image = img.Image(width: width, height: height);
   img.fill(image, color: img.ColorRgb8(30, 120, 210));
@@ -23,18 +25,6 @@ List<(double, double)> _pageSizes(Uint8List pdf) => RegExp(
               double.parse(match.group(2)!),
             ))
         .toList();
-
-File _bugArchive() {
-  var current = Directory.current;
-  while (true) {
-    final candidate = File(p.join(current.path, 'bug.zip'));
-    if (candidate.existsSync()) return candidate;
-    final parent = current.parent;
-    if (parent.path == current.path) break;
-    current = parent;
-  }
-  throw StateError('未找到 bug.zip 回归样本');
-}
 
 void main() {
   test('画廊基准采用首次出现的尺寸众数', () {
@@ -107,8 +97,8 @@ void main() {
     expect(originalPages[3], (75.0, 225.0));
   });
 
-  test('bug.zip 灰度 PNG 转换为标准 RGB PDF 图片', () async {
-    final zip = ZipDecoder().decodeBytes(await _bugArchive().readAsBytes());
+  test('灰度 PNG 转换为标准 RGB PDF 图片', () async {
+    final zip = ZipDecoder().decodeBytes(await readGrayscaleArchive());
     final imageBytes = Uint8List.fromList(zip.files.first.content);
     final dir = await Directory.systemTemp.createTemp('pdf_gray_png_');
     addTearDown(() => dir.delete(recursive: true));

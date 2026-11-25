@@ -6,17 +6,7 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-File _bugArchive() {
-  var current = Directory.current;
-  while (true) {
-    final candidate = File(p.join(current.path, 'bug.zip'));
-    if (candidate.existsSync()) return candidate;
-    final parent = current.parent;
-    if (parent.path == current.path) break;
-    current = parent;
-  }
-  throw StateError('未找到 bug.zip 回归样本');
-}
+import 'fixtures/grayscale_archive.dart';
 
 class _RangeArchiveAdapter implements HttpClientAdapter {
   _RangeArchiveAdapter(this.bytes, {this.ignoreRange = false});
@@ -83,7 +73,7 @@ class _RangeArchiveAdapter implements HttpClientAdapter {
 
 void main() {
   test('8 线程恢复优先补齐较新的连续分片，不被旧分段倒退进度', () async {
-    final bytes = await _bugArchive().readAsBytes();
+    final bytes = await readGrayscaleArchive();
     final dir = await Directory.systemTemp.createTemp('archive_mixed_resume_');
     addTearDown(() => dir.delete(recursive: true));
     final part = File('${dir.path}/archive.part');
@@ -139,7 +129,7 @@ void main() {
   });
 
   test('服务器忽略 Range 时取消完整响应，不空耗下载流量', () async {
-    final adapter = _RangeArchiveAdapter(await _bugArchive().readAsBytes(),
+    final adapter = _RangeArchiveAdapter(await readGrayscaleArchive(),
         ignoreRange: true);
     final dio = Dio()..httpClientAdapter = adapter;
     final dir = await Directory.systemTemp.createTemp('ignored_range_');
@@ -162,8 +152,7 @@ void main() {
     expect(adapter.delivered, lessThan(8));
   });
   test('8 线程暂停后从分段文件恢复并校验完整 ZIP', () async {
-    final sample = _bugArchive();
-    final bytes = await sample.readAsBytes();
+    final bytes = await readGrayscaleArchive();
     final adapter = _RangeArchiveAdapter(bytes);
     final dio = Dio()..httpClientAdapter = adapter;
     final dir = await Directory.systemTemp.createTemp('parallel_archive_');

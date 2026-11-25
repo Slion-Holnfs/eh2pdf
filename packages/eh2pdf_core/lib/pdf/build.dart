@@ -120,7 +120,7 @@ Future<TransferableTypedData> _convertToJpeg(
       interpolation: img.Interpolation.average,
     );
   }
-  // 灰度/索引 PNG（bug.zip 样本）直接交给部分 PDF 查看器时会显示红页。
+  // 灰度/索引 PNG 直接交给部分 PDF 查看器时会显示红页。
   // 固定转为无调色板的 8-bit RGB，且不改变方向或宽高比。
   if (normalized.format != img.Format.uint8 ||
       normalized.numChannels != 3 ||

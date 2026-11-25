@@ -127,6 +127,17 @@ void main() {
       expect(r.timeoutSeconds, 600);
       expect(r.normalizedDelayJitter, [2, 4]);
     });
+
+    test(
+        'page delays retain decimal precision and handle very large saved bounds',
+        () {
+      const settings = AppSettings(delayJitter: [double.maxFinite, 0.125]);
+      expect(settings.pageDelayMilliseconds,
+          (min: 125, max: Duration.millisecondsPerHour));
+      expect(settings.normalizedDelayJitter.last, double.maxFinite);
+      expect(const AppSettings(delayJitter: [0]).pageDelayMilliseconds,
+          (min: 0, max: 0));
+    });
   });
 
   group('GalleryMeta.withDisplayTitle', () {

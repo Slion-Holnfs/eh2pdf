@@ -497,6 +497,17 @@ class AppSettings {
   /// 将延迟配置规范化为 [最小秒数, 最大秒数]。
   List<double> get normalizedDelayJitter => normalizeDelayJitter(delayJitter);
 
+  ({int min, int max}) get pageDelayMilliseconds {
+    final bounds = normalizedDelayJitter;
+    // The downloader waits at most one hour. Bound seconds before multiplying
+    // so a large finite value from an existing configuration cannot overflow.
+    int milliseconds(double seconds) =>
+        (seconds.clamp(0, Duration.secondsPerHour) *
+                Duration.millisecondsPerSecond)
+            .round();
+    return (min: milliseconds(bounds.first), max: milliseconds(bounds.last));
+  }
+
   static List<double> normalizeDelayJitter(Iterable<double> values) {
     final valid = values
         .where((v) => v.isFinite && v >= 0)

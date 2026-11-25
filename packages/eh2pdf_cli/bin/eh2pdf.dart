@@ -187,14 +187,13 @@ class ConvertCommand extends Command<void> {
     );
     final concurrency =
         int.tryParse(argResults!['concurrency'] as String)?.clamp(1, 8) ?? 4;
+    final delay = config.settings.pageDelayMilliseconds;
     final direct = DirectDownloader(
       client: client,
       concurrency: concurrency,
       retries: config.settings.retryAttempts,
-      pageDelayMinMs:
-          (config.settings.normalizedDelayJitter.first * 1000).round(),
-      pageDelayMaxMs:
-          (config.settings.normalizedDelayJitter.last * 1000).round(),
+      pageDelayMinMs: delay.min,
+      pageDelayMaxMs: delay.max,
     );
     final pool =
         config.aahKeys.isEmpty ? null : AahKeyPool(keys: config.aahKeys);

@@ -199,8 +199,10 @@ class DirectDownloader {
           onProgress?.call(counted.length, total);
         }
         if (outcome == PageOutcome.completed && queue.isNotEmpty && !fatal) {
-          final minMs = (pageDelayMinMs ?? pageDelayMs ~/ 2).clamp(0, 3600000);
-          final maxMs = (pageDelayMaxMs ?? pageDelayMs).clamp(minMs, 3600000);
+          final minMs = (pageDelayMinMs ?? pageDelayMs ~/ 2)
+              .clamp(0, Duration.millisecondsPerHour);
+          final maxMs = (pageDelayMaxMs ?? pageDelayMs)
+              .clamp(minMs, Duration.millisecondsPerHour);
           final span = max(1, maxMs - minMs + 1);
           await Future<void>.delayed(
               Duration(milliseconds: minMs + _rand.nextInt(span)));

@@ -1119,14 +1119,13 @@ class Coordinator {
         domainFronting: config.settings.domainFronting,
       );
       ownedClient = client;
+      final delay = config.settings.pageDelayMilliseconds;
       final direct = DirectDownloader(
         client: client,
         concurrency: config.settings.directConcurrency.clamp(1, 16),
         retries: config.settings.retryAttempts,
-        pageDelayMinMs:
-            (config.settings.normalizedDelayJitter.first * 1000).round(),
-        pageDelayMaxMs:
-            (config.settings.normalizedDelayJitter.last * 1000).round(),
+        pageDelayMinMs: delay.min,
+        pageDelayMaxMs: delay.max,
         cancelToken: token,
       );
       final manager = DownloadManager(

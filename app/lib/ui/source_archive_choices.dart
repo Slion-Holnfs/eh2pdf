@@ -35,33 +35,17 @@ class SourceArchiveChoices extends StatefulWidget {
   final VeneraBook? metadata;
   final Object? scopeToken;
 
-  static Object _sourceIdentity(VeneraSource source) => source;
-
   static Object buildScopeKey({
     required VeneraSource source,
     required String comicId,
     Object? scopeToken,
-  }) => (_sourceIdentity(source), comicId, scopeToken);
+  }) => (source, comicId, scopeToken);
 
   @override
   State<SourceArchiveChoices> createState() => _SourceArchiveChoicesState();
 }
 
 class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
-  static final ButtonStyle _compactOutlinedStyle = OutlinedButton.styleFrom(
-    visualDensity: VisualDensity.compact,
-    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    minimumSize: Size.zero,
-  );
-
-  static final ButtonStyle _compactTextStyle = TextButton.styleFrom(
-    visualDensity: VisualDensity.compact,
-    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-    minimumSize: Size.zero,
-  );
-
   int _scopeSeq = 0;
   bool _loadInFlight = false;
   bool _loaded = false;
@@ -247,6 +231,7 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
         final cs = theme.colorScheme;
         return AlertDialog(
           title: const Text('确认使用归档下载'),
+          actionsOverflowButtonSpacing: 8,
           content: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
             child: SingleChildScrollView(
@@ -362,7 +347,7 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
       children: [
         Wrap(
           spacing: 8,
-          runSpacing: 6,
+          runSpacing: 4,
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
@@ -375,26 +360,19 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
                   color: cs.onSurfaceVariant,
                 ),
                 const SizedBox(width: 6),
-                Text(
-                  '归档下载',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                Text('归档下载', style: theme.textTheme.titleSmall),
               ],
             ),
             if (_loaded)
               TextButton(
                 onPressed: _busy ? null : _loadArchives,
-                style: _compactTextStyle,
                 child: const Text('重新加载'),
               )
-            else
+            else if (!_loadInFlight && _loadError == null)
               OutlinedButton.icon(
                 onPressed: _busy ? null : _loadArchives,
-                style: _compactOutlinedStyle,
-                icon: const Icon(Icons.download_for_offline_outlined, size: 16),
-                label: Text(_loadInFlight ? '加载中...' : '加载归档列表'),
+                icon: const Icon(Icons.download_for_offline_outlined),
+                label: const Text('加载归档列表'),
               ),
           ],
         ),
@@ -408,24 +386,29 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
             ),
           )
         else if (_loadInFlight)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '正在向图源获取归档选项...',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: cs.onSurfaceVariant,
+          Semantics(
+            liveRegion: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      '正在向图源获取归档选项...',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           )
         else if (_loadError != null)
@@ -485,29 +468,32 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
         ],
         if (_submittedTitle != null) ...[
           const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: cs.primaryContainer.withAlpha(90),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.check_circle_outline,
-                  size: 16,
-                  color: cs.onPrimaryContainer,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '已提交归档任务：$_submittedTitle',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: cs.onPrimaryContainer,
+          Semantics(
+            liveRegion: true,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: cs.primaryContainer.withAlpha(90),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.check_circle_outline,
+                    size: 16,
+                    color: cs.onPrimaryContainer,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '已提交归档任务：$_submittedTitle',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onPrimaryContainer,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ],
@@ -525,55 +511,63 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
       color: Colors.transparent,
       child: InkWell(
         onTap: _busy ? null : () => _onSelectArchive(index, archive),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w500,
-                        height: 1.35,
-                      ),
-                    ),
-                    if (desc.isNotEmpty) ...[
-                      const SizedBox(height: 2),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        desc,
-                        maxLines: 3,
+                        title,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: cs.onSurfaceVariant,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w500,
                           height: 1.35,
                         ),
                       ),
+                      if (desc.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          desc,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              if (isSubmittingThis)
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              else
-                Icon(
-                  Icons.chevron_right,
-                  size: 18,
-                  color: _busy
-                      ? cs.onSurfaceVariant.withAlpha(110)
-                      : cs.onSurfaceVariant,
-                ),
-            ],
+                const SizedBox(width: 8),
+                if (isSubmittingThis)
+                  Semantics(
+                    label: '正在提交归档任务',
+                    child: const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                else
+                  ExcludeSemantics(
+                    child: Icon(
+                      Icons.chevron_right,
+                      size: 18,
+                      color: _busy
+                          ? cs.onSurfaceVariant.withAlpha(110)
+                          : cs.onSurfaceVariant,
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -586,31 +580,36 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
     VoidCallback? onRetry,
   }) {
     final cs = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: cs.errorContainer.withAlpha(140),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              message,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cs.onErrorContainer,
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: cs.errorContainer.withAlpha(140),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                message,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onErrorContainer,
+                ),
               ),
             ),
-          ),
-          if (onRetry != null) ...[
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: onRetry,
-              style: _compactTextStyle,
-              child: const Text('重试'),
-            ),
+            if (onRetry != null) ...[
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: onRetry,
+                style: TextButton.styleFrom(
+                  foregroundColor: cs.onErrorContainer,
+                ),
+                child: const Text('重试'),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }

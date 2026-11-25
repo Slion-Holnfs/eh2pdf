@@ -205,7 +205,8 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
         _repoStates
           ..clear()
           ..addEntries(states.map((s) => MapEntry(s.key, s)));
-        if (_repoFilter != null && !_repoStates.containsKey(_repoFilter)) {
+        if (_repos.length <= 1 ||
+            (_repoFilter != null && !_repoStates.containsKey(_repoFilter))) {
           _repoFilter = null;
         }
         _pruneTileKeys();
@@ -266,20 +267,12 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
   }
 
   void _refreshAll() {
-    if (_reposError != null) {
-      unawaited(_initRepositories());
-      return;
-    }
     for (final repo in List<_RepoState>.of(_repos)) {
       unawaited(_loadRepo(repo.key));
     }
   }
 
   void _retryFailed() {
-    if (_reposError != null) {
-      unawaited(_initRepositories());
-      return;
-    }
     for (final repo in List<_RepoState>.of(_repos)) {
       if (repo.error != null) unawaited(_loadRepo(repo.key));
     }
@@ -367,6 +360,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
         token: ++_requestSeq,
       );
       setState(() {
+        _reposError = null;
         _verifying = false;
         _verifyError = null;
         _failedRawUrl = null;
@@ -400,6 +394,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
       token: ++_requestSeq,
     );
     setState(() {
+      _reposError = null;
       _repos.add(state);
       _repoStates[key] = state;
       _verifyError = null;
@@ -424,7 +419,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
     _memoryCache.remove(key);
     setState(() {
       _repos.removeWhere((r) => r.key == key);
-      if (_repoFilter == key) _repoFilter = null;
+      if (_repoFilter == key || _repos.length <= 1) _repoFilter = null;
       _pruneTileKeys();
       _syncSelection();
     });
@@ -455,14 +450,6 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
   }
 
   GlobalKey _tileKeyFor(String id) => _tileKeys.putIfAbsent(id, GlobalKey.new);
-
-  void _openRepoManager({required bool isWide}) {
-    if (isWide) {
-      _urlFocusNode.requestFocus();
-      return;
-    }
-    setState(() => _managingRepos = true);
-  }
 
   void _handleSourceTap(WorkspaceChoice choice, List<_SourceListRow> rows) {
     final now = DateTime.now();
@@ -655,10 +642,10 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
     return KeyEventResult.ignored;
   }
 
-  List<_SourceEntry> _unifiedEntries() {
+  List<_SourceEntry> _entriesFromRepos(Iterable<_RepoState> repos) {
     final entries = <_SourceEntry>[];
     final seen = <String>{};
-    for (final repo in _repos) {
+    for (final repo in repos) {
       for (final s in repo.sources) {
         final choice = WorkspaceChoice.source(s);
         if (seen.add(choice._id)) {
@@ -676,22 +663,13 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
     return entries;
   }
 
+  List<_SourceEntry> _unifiedEntries() => _entriesFromRepos(_repos);
+
   List<_SourceEntry> _activeEntries(List<_SourceEntry> unified) {
     final filter = _repoFilter;
     if (filter == null) return unified;
     final repo = _repoStates[filter];
-    if (repo == null) return const [];
-    final seen = <String>{};
-    return [
-      for (final s in repo.sources)
-        if (seen.add(WorkspaceChoice.source(s)._id))
-          _SourceEntry(
-            choice: WorkspaceChoice.source(s),
-            repoKey: repo.key,
-            repoLabel: repo.label,
-            fromCache: repo.fromCache,
-          ),
-    ];
+    return repo == null ? const [] : _entriesFromRepos([repo]);
   }
 
   List<String> _queryTerms() => _query
@@ -790,7 +768,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
             focusNode: _pickerFocusNode,
             autofocus: true,
             onKeyEvent: _handleKeyEvent,
-            child: _buildLayout(context, isWide),
+            child: _buildLayout(context, isWide, constraints.maxWidth),
           ),
         );
       },
@@ -813,22 +791,73 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
     );
   }
 
-  Widget _buildLayout(BuildContext context, bool isWide) {
+  Widget _buildLayout(BuildContext context, bool isWide, double maxWidth) {
     final cs = Theme.of(context).colorScheme;
     final unified = _unifiedEntries();
+    final active = _activeEntries(unified);
+    final visible = _filterEntries(active);
     final loadingCount = _repos.where((r) => r.loading).length;
     final failedRepos = _repos.where((r) => r.error != null).toList();
     final showRepoOnly = !isWide && _managingRepos;
+    final filteredRepo = _repoFilter == null ? null : _repoStates[_repoFilter];
+    final trimmedQuery = _query.trim();
+    final allReposFailed =
+        _repos.isNotEmpty && failedRepos.length == _repos.length;
+    final allReposLoading = _repos.isNotEmpty && loadingCount == _repos.length;
+
+    final emptyShowsFullError =
+        !showRepoOnly &&
+        ((_reposError != null && _repos.isEmpty) ||
+            (visible.isEmpty &&
+                trimmedQuery.isEmpty &&
+                ((filteredRepo != null &&
+                        filteredRepo.error != null &&
+                        filteredRepo.sources.isEmpty) ||
+                    (filteredRepo == null &&
+                        loadingCount == 0 &&
+                        allReposFailed))));
+    final showBanner =
+        !showRepoOnly &&
+        !emptyShowsFullError &&
+        _reposError == null &&
+        failedRepos.isNotEmpty;
+    final showBannerRetry =
+        showBanner && (allReposFailed || !isWide || failedRepos.length > 1);
+    final emptyStateCoversRefreshAll =
+        !showRepoOnly &&
+        visible.isEmpty &&
+        !_loadingRepos &&
+        _reposError == null &&
+        _repos.isNotEmpty &&
+        trimmedQuery.isEmpty &&
+        filteredRepo == null &&
+        loadingCount == 0;
+    final sourcePaneCoversRefreshAll =
+        emptyStateCoversRefreshAll || (showBannerRetry && allReposFailed);
+    final showHeaderRefresh =
+        !_loadingRepos &&
+        _reposError == null &&
+        _repos.isNotEmpty &&
+        !sourcePaneCoversRefreshAll &&
+        !(allReposLoading && !showRepoOnly && unified.isEmpty);
+    final headerRefreshTooltip = _repos.length > 1
+        ? (allReposFailed ? '重试全部仓库' : '刷新全部仓库')
+        : (allReposFailed ? '重试仓库' : '刷新仓库');
+    final showManageRepos = !isWide && !showRepoOnly && _repos.isNotEmpty;
 
     return Column(
       children: [
         _buildHeader(
           context,
-          isWide: isWide,
+          maxWidth: maxWidth,
           showRepoOnly: showRepoOnly,
           totalCount: unified.length,
           loadingCount: loadingCount,
           errorCount: failedRepos.length,
+          showRefresh: showHeaderRefresh,
+          refreshEnabled: !allReposLoading,
+          refreshTooltip: headerRefreshTooltip,
+          showManageRepos: showManageRepos,
         ),
         Expanded(
           child: isWide
@@ -842,8 +871,14 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
                           context,
                           isWide: true,
                           unified: unified,
+                          active: active,
+                          visible: visible,
+                          filteredRepo: filteredRepo,
                           loadingCount: loadingCount,
                           failedRepos: failedRepos,
+                          allReposFailed: allReposFailed,
+                          showBanner: showBanner,
+                          showBannerRetry: showBannerRetry,
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -867,31 +902,44 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
                   context,
                   isWide: false,
                   unified: unified,
+                  active: active,
+                  visible: visible,
+                  filteredRepo: filteredRepo,
                   loadingCount: loadingCount,
                   failedRepos: failedRepos,
+                  allReposFailed: allReposFailed,
+                  showBanner: showBanner,
+                  showBannerRetry: showBannerRetry,
                 ),
         ),
-        if (isWide || !showRepoOnly) _buildFooter(context),
+        if ((isWide || !showRepoOnly) && unified.isNotEmpty)
+          _buildFooter(context),
       ],
     );
   }
 
   Widget _buildHeader(
     BuildContext context, {
-    required bool isWide,
+    required double maxWidth,
     required bool showRepoOnly,
     required int totalCount,
     required int loadingCount,
     required int errorCount,
+    required bool showRefresh,
+    required bool refreshEnabled,
+    required String refreshTooltip,
+    required bool showManageRepos,
   }) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final useCompactRepoTrigger = maxWidth < 360 * textScale;
     final subtitle = _loadingRepos
         ? '正在读取仓库配置…'
+        : _reposError != null
+        ? '读取仓库配置失败'
         : showRepoOnly
         ? '已配置 ${_repos.length} 个图源仓库'
-        : _reposError != null && _repos.isEmpty
-        ? '读取仓库配置失败'
         : _repos.isEmpty
         ? '暂未配置图源仓库'
         : loadingCount > 0
@@ -901,18 +949,15 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
         : '共 $totalCount 个图源';
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 12, 10, 8),
+      padding: EdgeInsets.fromLTRB(showRepoOnly ? 4 : 16, 8, 4, 4),
       child: Row(
         children: [
           if (showRepoOnly)
             IconButton(
               icon: const Icon(Icons.arrow_back_rounded),
               tooltip: '返回图源列表',
-              visualDensity: VisualDensity.compact,
               onPressed: () => setState(() => _managingRepos = false),
-            )
-          else
-            const SizedBox(width: 4),
+            ),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -939,34 +984,57 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
               ],
             ),
           ),
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded, size: 20),
-            tooltip: '刷新全部仓库',
-            visualDensity: VisualDensity.compact,
-            onPressed: _loadingRepos || (_repos.isEmpty && _reposError == null)
-                ? null
-                : _refreshAll,
-          ),
-          if (!isWide && !showRepoOnly)
-            TextButton.icon(
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                foregroundColor: errorCount > 0 ? cs.error : cs.primary,
-              ),
-              onPressed: () => setState(() => _managingRepos = true),
-              icon: Icon(
-                errorCount > 0
-                    ? Icons.error_outline_rounded
-                    : Icons.dns_outlined,
-                size: 18,
-              ),
-              label: Text(_repos.isEmpty ? '管理仓库' : '仓库 (${_repos.length})'),
+          if (showRefresh)
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded),
+              tooltip: refreshTooltip,
+              onPressed: refreshEnabled ? _refreshAll : null,
             ),
+          if (showManageRepos)
+            useCompactRepoTrigger
+                ? IconButton(
+                    icon: ExcludeSemantics(
+                      child: Badge.count(
+                        count: _repos.length,
+                        backgroundColor: errorCount > 0
+                            ? cs.error
+                            : cs.secondaryContainer,
+                        textColor: errorCount > 0
+                            ? cs.onError
+                            : cs.onSecondaryContainer,
+                        child: Icon(
+                          errorCount > 0
+                              ? Icons.error_outline_rounded
+                              : Icons.dns_outlined,
+                          color: errorCount > 0 ? cs.error : null,
+                        ),
+                      ),
+                    ),
+                    tooltip: errorCount > 0
+                        ? '管理仓库（${_repos.length} 个，$errorCount 个异常）'
+                        : '管理仓库（${_repos.length} 个）',
+                    onPressed: () => setState(() => _managingRepos = true),
+                  )
+                : Tooltip(
+                    message: errorCount > 0
+                        ? '管理图源仓库（$errorCount 个异常）'
+                        : '管理图源仓库',
+                    child: TextButton.icon(
+                      style: errorCount > 0
+                          ? TextButton.styleFrom(foregroundColor: cs.error)
+                          : null,
+                      onPressed: () => setState(() => _managingRepos = true),
+                      icon: Icon(
+                        errorCount > 0
+                            ? Icons.error_outline_rounded
+                            : Icons.dns_outlined,
+                      ),
+                      label: Text('仓库 (${_repos.length})'),
+                    ),
+                  ),
           IconButton(
-            icon: const Icon(Icons.close_rounded, size: 20),
+            icon: const Icon(Icons.close_rounded),
             tooltip: '关闭',
-            visualDensity: VisualDensity.compact,
             onPressed: () => Navigator.of(context).pop(),
           ),
         ],
@@ -978,27 +1046,17 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
     BuildContext context, {
     required bool isWide,
     required List<_SourceEntry> unified,
+    required List<_SourceEntry> active,
+    required List<_SourceEntry> visible,
+    required _RepoState? filteredRepo,
     required int loadingCount,
     required List<_RepoState> failedRepos,
+    required bool allReposFailed,
+    required bool showBanner,
+    required bool showBannerRetry,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final active = _activeEntries(unified);
-    final visible = _filterEntries(active);
     final rows = _buildSourceRows(active, visible);
-    final filteredRepo = _repoFilter == null ? null : _repoStates[_repoFilter];
-    final emptyShowsFullError =
-        visible.isEmpty &&
-        _query.trim().isEmpty &&
-        ((_reposError != null && _repos.isEmpty) ||
-            (filteredRepo != null &&
-                filteredRepo.error != null &&
-                filteredRepo.sources.isEmpty) ||
-            (filteredRepo == null &&
-                loadingCount == 0 &&
-                _repos.isNotEmpty &&
-                failedRepos.length == _repos.length));
-    final showBanner =
-        !emptyShowsFullError && (_reposError != null || failedRepos.isNotEmpty);
     final horizontalPad = isWide ? 6.0 : 14.0;
 
     return Column(
@@ -1016,11 +1074,11 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
               isDense: true,
               filled: true,
               fillColor: cs.surfaceContainerHigh,
-              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              prefixIcon: const Icon(Icons.search_rounded),
               suffixIcon: _query.isEmpty
                   ? null
                   : IconButton(
-                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      icon: const Icon(Icons.clear_rounded),
                       tooltip: '清除搜索',
                       onPressed: () {
                         _searchController.clear();
@@ -1038,10 +1096,16 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
             ),
           ),
         ),
-        if (_repos.isNotEmpty)
+        if (_repos.length > 1)
           _buildRepoStrip(context, unified.length, horizontalPad),
         if (showBanner)
-          _buildErrorBanner(context, isWide, failedRepos, horizontalPad),
+          _buildErrorBanner(
+            context,
+            failedRepos: failedRepos,
+            showRetry: showBannerRetry,
+            retryAll: allReposFailed,
+            horizontalPad: horizontalPad,
+          ),
         Expanded(
           child: visible.isEmpty
               ? _buildEmptySourceState(
@@ -1050,6 +1114,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
                   filteredRepo: filteredRepo,
                   loadingCount: loadingCount,
                   failedRepos: failedRepos,
+                  allReposFailed: allReposFailed,
                 )
               : ListView.builder(
                   controller: _sourceScrollController,
@@ -1096,7 +1161,6 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
     int totalCount,
     double horizontalPad,
   ) {
-    final cs = Theme.of(context).colorScheme;
     return Align(
       alignment: Alignment.centerLeft,
       child: SingleChildScrollView(
@@ -1117,7 +1181,6 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
                 loading: repo.loading,
                 isError: repo.error != null,
                 isCache: repo.fromCache,
-                errorColor: cs.error,
                 onTap: () => setState(() {
                   _repoFilter = _repoFilter == repo.key ? null : repo.key;
                 }),
@@ -1145,22 +1208,25 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
   }
 
   Widget _buildErrorBanner(
-    BuildContext context,
-    bool isWide,
-    List<_RepoState> failedRepos,
-    double horizontalPad,
-  ) {
-    final cs = Theme.of(context).colorScheme;
-    final text = _reposError != null
-        ? '读取仓库列表失败：$_reposError'
-        : failedRepos.length == 1
+    BuildContext context, {
+    required List<_RepoState> failedRepos,
+    required bool showRetry,
+    required bool retryAll,
+    required double horizontalPad,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final text = failedRepos.length == 1
         ? '${failedRepos.first.label} 加载失败：${failedRepos.first.error}'
         : '${failedRepos.length} 个仓库加载失败';
+    final retryLabel = retryAll ? (_repos.length > 1 ? '重试全部' : '重试') : '重试失败';
+    final retryTooltip = retryAll ? '重试加载全部仓库' : '仅重试加载失败的仓库';
+
     return Semantics(
       liveRegion: true,
       child: Container(
-        margin: EdgeInsets.fromLTRB(horizontalPad, 2, horizontalPad, 4),
-        padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+        margin: EdgeInsets.fromLTRB(horizontalPad, 2, horizontalPad, 6),
+        padding: EdgeInsets.fromLTRB(12, 8, showRetry ? 8 : 12, 8),
         decoration: BoxDecoration(
           color: cs.errorContainer.withAlpha(180),
           borderRadius: BorderRadius.circular(12),
@@ -1170,7 +1236,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
             ExcludeSemantics(
               child: Icon(
                 Icons.warning_amber_rounded,
-                size: 16,
+                size: 18,
                 color: cs.error,
               ),
             ),
@@ -1178,29 +1244,23 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
             Expanded(
               child: Text(
                 text,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: cs.onErrorContainer),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onErrorContainer,
+                ),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            TextButton(
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-              ),
-              onPressed: _retryFailed,
-              child: const Text('重试'),
-            ),
-            if (!isWide && failedRepos.isNotEmpty)
-              TextButton(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+            if (showRetry) ...[
+              const SizedBox(width: 4),
+              Tooltip(
+                message: retryTooltip,
+                child: TextButton(
+                  onPressed: _retryFailed,
+                  child: Text(retryLabel),
                 ),
-                onPressed: () => setState(() => _managingRepos = true),
-                child: const Text('管理'),
               ),
+            ],
           ],
         ),
       ),
@@ -1213,6 +1273,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
     required _RepoState? filteredRepo,
     required int loadingCount,
     required List<_RepoState> failedRepos,
+    required bool allReposFailed,
   }) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
@@ -1257,14 +1318,15 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
             children: [
               FilledButton.tonalIcon(
                 onPressed: () => unawaited(_initRepositories()),
-                icon: const Icon(Icons.refresh_rounded, size: 18),
+                icon: const Icon(Icons.refresh_rounded),
                 label: const Text('重试'),
               ),
-              OutlinedButton.icon(
-                onPressed: () => _openRepoManager(isWide: isWide),
-                icon: const Icon(Icons.dns_outlined, size: 18),
-                label: Text(isWide ? '添加仓库' : '管理仓库'),
-              ),
+              if (!isWide)
+                OutlinedButton.icon(
+                  onPressed: () => setState(() => _managingRepos = true),
+                  icon: const Icon(Icons.dns_outlined),
+                  label: const Text('管理仓库'),
+                ),
             ],
           ),
         ],
@@ -1290,15 +1352,14 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
               color: cs.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 14),
-          FilledButton.tonalIcon(
-            onPressed: () => _openRepoManager(isWide: isWide),
-            icon: Icon(
-              isWide ? Icons.add_link_rounded : Icons.dns_outlined,
-              size: 18,
+          if (!isWide) ...[
+            const SizedBox(height: 14),
+            FilledButton.tonalIcon(
+              onPressed: () => setState(() => _managingRepos = true),
+              icon: const Icon(Icons.dns_outlined),
+              label: const Text('管理图源仓库'),
             ),
-            label: Text(isWide ? '添加图源仓库' : '管理图源仓库'),
-          ),
+          ],
         ],
       );
     } else if (filteredRepo != null && trimmedQuery.isEmpty) {
@@ -1323,7 +1384,11 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
               child: Icon(Icons.cloud_off_rounded, size: 32, color: cs.error),
             ),
             const SizedBox(height: 8),
-            Text('仓库加载失败', style: theme.textTheme.titleSmall),
+            Text(
+              '${filteredRepo.label} 加载失败',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleSmall,
+            ),
             const SizedBox(height: 4),
             Text(
               filteredRepo.error!,
@@ -1332,24 +1397,23 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
                 color: cs.onSurfaceVariant,
               ),
             ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              children: [
-                FilledButton.tonalIcon(
-                  onPressed: () => unawaited(_loadRepo(filteredRepo.key)),
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('重试'),
+            if (isWide) ...[
+              const SizedBox(height: 6),
+              Text(
+                '可在右侧重试该仓库，或在上方切换其他仓库',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
                 ),
-                OutlinedButton.icon(
-                  onPressed: () => _openRepoManager(isWide: isWide),
-                  icon: const Icon(Icons.dns_outlined, size: 18),
-                  label: Text(isWide ? '添加仓库' : '管理仓库'),
-                ),
-              ],
-            ),
+              ),
+            ] else ...[
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
+                onPressed: () => unawaited(_loadRepo(filteredRepo.key)),
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('重试该仓库'),
+              ),
+            ],
           ],
         );
       } else {
@@ -1364,25 +1428,24 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
               ),
             ),
             const SizedBox(height: 8),
-            const Text('该仓库暂无可用图源'),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: () => unawaited(_loadRepo(filteredRepo.key)),
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('刷新'),
+            Text('该仓库暂无可用图源', style: theme.textTheme.titleSmall),
+            if (isWide) ...[
+              const SizedBox(height: 4),
+              Text(
+                '可在右侧刷新或管理该仓库，或在上方切换其他仓库',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
                 ),
-                FilledButton.tonalIcon(
-                  onPressed: () => _openRepoManager(isWide: isWide),
-                  icon: const Icon(Icons.dns_outlined, size: 18),
-                  label: Text(isWide ? '添加仓库' : '管理仓库'),
-                ),
-              ],
-            ),
+              ),
+            ] else ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () => unawaited(_loadRepo(filteredRepo.key)),
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('刷新该仓库'),
+              ),
+            ],
           ],
         );
       }
@@ -1407,7 +1470,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
             ),
           ],
         );
-      } else if (failedRepos.length == _repos.length) {
+      } else if (allReposFailed) {
         final detail = failedRepos.length == 1
             ? failedRepos.first.error!
             : '全部 ${_repos.length} 个仓库均加载失败';
@@ -1428,22 +1491,10 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
               ),
             ),
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              children: [
-                FilledButton.tonalIcon(
-                  onPressed: _retryFailed,
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('重试'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _openRepoManager(isWide: isWide),
-                  icon: const Icon(Icons.dns_outlined, size: 18),
-                  label: Text(isWide ? '添加仓库' : '管理仓库'),
-                ),
-              ],
+            FilledButton.tonalIcon(
+              onPressed: _retryFailed,
+              icon: const Icon(Icons.refresh_rounded),
+              label: Text(_repos.length > 1 ? '重试全部' : '重试'),
             ),
           ],
         );
@@ -1462,29 +1513,19 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
             Text('暂无可用图源', style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
             Text(
-              '当前已配置的仓库中没有可用图源，可刷新或添加其他仓库',
+              isWide
+                  ? '当前已配置的仓库中没有可用图源，可刷新或在右侧添加其他仓库'
+                  : '当前已配置的仓库中没有可用图源，可刷新或在顶部管理仓库',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: cs.onSurfaceVariant,
               ),
             ),
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: _refreshAll,
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('刷新'),
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: () => _openRepoManager(isWide: isWide),
-                  icon: const Icon(Icons.dns_outlined, size: 18),
-                  label: Text(isWide ? '添加图源仓库' : '管理图源仓库'),
-                ),
-              ],
+            OutlinedButton.icon(
+              onPressed: _refreshAll,
+              icon: const Icon(Icons.refresh_rounded),
+              label: Text(_repos.length > 1 ? '刷新全部' : '刷新'),
             ),
           ],
         );
@@ -1593,7 +1634,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
             suffixIcon: raw.isEmpty
                 ? null
                 : IconButton(
-                    icon: const Icon(Icons.clear_rounded, size: 18),
+                    icon: const Icon(Icons.clear_rounded),
                     tooltip: '清空',
                     onPressed: () {
                       _urlController.clear();
@@ -1643,31 +1684,34 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
           Semantics(
             liveRegion: true,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+              padding: EdgeInsets.fromLTRB(
+                12,
+                8,
+                12,
+                _failedRawUrl != null ? 4 : 8,
+              ),
               decoration: BoxDecoration(
                 color: cs.errorContainer.withAlpha(180),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Text(
-                      '验证失败：$_verifyError',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: cs.onErrorContainer,
-                      ),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
+                  Text(
+                    '验证失败：$_verifyError',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onErrorContainer,
                     ),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
                   ),
                   if (_failedRawUrl != null)
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: TextButton(
+                        onPressed: _forceAddFailedRepo,
+                        child: const Text('仍要添加'),
                       ),
-                      onPressed: _forceAddFailedRepo,
-                      child: const Text('仍要添加'),
                     ),
                 ],
               ),
@@ -1697,12 +1741,18 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           SizedBox(
-                            width: 14,
-                            height: 14,
+                            width: 16,
+                            height: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           ),
                           SizedBox(width: 8),
-                          Text('验证中…'),
+                          Flexible(
+                            child: Text(
+                              '验证中…',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
                         ],
                       )
                     : const Text('验证并添加'),
@@ -1710,7 +1760,10 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
             ),
             if (_verifying) ...[
               const SizedBox(width: 8),
-              OutlinedButton(onPressed: _cancelVerify, child: const Text('取消')),
+              OutlinedButton(
+                onPressed: _cancelVerify,
+                child: const Text('取消验证'),
+              ),
             ],
           ],
         ),
@@ -1757,6 +1810,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
         Expanded(
           child: _buildRepoList(
             context,
+            embedded: embedded,
             cardColor: embedded ? cs.surface : cs.surfaceContainerLow,
             horizontalPad: 14,
           ),
@@ -1767,6 +1821,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
 
   Widget _buildRepoList(
     BuildContext context, {
+    required bool embedded,
     required Color cardColor,
     required double horizontalPad,
   }) {
@@ -1796,12 +1851,32 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
                 ),
               ),
               const SizedBox(height: 8),
-              Text('读取仓库失败：$_reposError', textAlign: TextAlign.center),
-              const SizedBox(height: 10),
-              OutlinedButton(
-                onPressed: () => unawaited(_initRepositories()),
-                child: const Text('重试'),
+              Text('读取仓库配置失败', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 4),
+              Text(
+                _reposError!,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
               ),
+              if (embedded) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '可在左侧重试读取，或在上方直接添加仓库',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ] else ...[
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () => unawaited(_initRepositories()),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('重试'),
+                ),
+              ],
             ],
           ),
         ),
@@ -1848,7 +1923,9 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
           key: ValueKey<String>('repo:${repo.key}'),
           repo: repo,
           cardColor: cardColor,
-          onRetry: () => unawaited(_loadRepo(repo.key)),
+          onRetry: _repos.length > 1
+              ? () => unawaited(_loadRepo(repo.key))
+              : null,
           onDelete: () => _deleteRepo(repo.key),
         );
       },
@@ -1882,12 +1959,7 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
                 ),
               ),
             ),
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('取消'),
-            ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 12),
             FilledButton(
               onPressed: selected == null
                   ? null
@@ -2098,13 +2170,13 @@ class _RepoCard extends StatelessWidget {
     super.key,
     required this.repo,
     required this.cardColor,
-    required this.onRetry,
+    this.onRetry,
     required this.onDelete,
   });
 
   final _RepoState repo;
   final Color cardColor;
-  final VoidCallback onRetry;
+  final VoidCallback? onRetry;
   final VoidCallback onDelete;
 
   @override
@@ -2116,7 +2188,7 @@ class _RepoCard extends StatelessWidget {
     return Semantics(
       container: true,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 8, 6, 10),
+        padding: const EdgeInsets.fromLTRB(12, 4, 4, 10),
         decoration: BoxDecoration(
           color: cardColor,
           borderRadius: BorderRadius.circular(14),
@@ -2159,38 +2231,39 @@ class _RepoCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  tooltip: repo.error != null ? '重试' : '刷新',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: repo.loading ? null : onRetry,
-                ),
-                IconButton(
-                  icon: Icon(
-                    Icons.delete_outline_rounded,
-                    size: 18,
-                    color: cs.error,
+                if (onRetry != null)
+                  IconButton(
+                    icon: const Icon(Icons.refresh_rounded),
+                    tooltip: repo.error != null ? '重试仓库' : '刷新仓库',
+                    onPressed: repo.loading ? null : onRetry,
                   ),
+                IconButton(
+                  icon: Icon(Icons.delete_outline_rounded, color: cs.error),
                   tooltip: '删除仓库',
-                  visualDensity: VisualDensity.compact,
                   onPressed: onDelete,
                 ),
               ],
             ),
-            Text(
-              repo.rawUrl,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cs.onSurfaceVariant,
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Text(
+                repo.rawUrl,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
             ),
             const SizedBox(height: 4),
-            Text(
-              statusText,
-              style: theme.textTheme.bodySmall?.copyWith(color: statusColor),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Text(
+                statusText,
+                style: theme.textTheme.bodySmall?.copyWith(color: statusColor),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ],
         ),
@@ -2233,7 +2306,6 @@ class _FilterPill extends StatelessWidget {
     this.loading = false,
     this.isError = false,
     this.isCache = false,
-    this.errorColor,
   });
 
   final String label;
@@ -2242,7 +2314,6 @@ class _FilterPill extends StatelessWidget {
   final bool loading;
   final bool isError;
   final bool isCache;
-  final Color? errorColor;
 
   @override
   Widget build(BuildContext context) {
@@ -2250,7 +2321,7 @@ class _FilterPill extends StatelessWidget {
     final fg = selected
         ? cs.onPrimaryContainer
         : isError
-        ? (errorColor ?? cs.error)
+        ? cs.error
         : cs.onSurfaceVariant;
     final bg = selected
         ? cs.primaryContainer
@@ -2267,51 +2338,56 @@ class _FilterPill extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (loading) ...[
-                  ExcludeSemantics(
-                    child: SizedBox(
-                      width: 11,
-                      height: 11,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.8,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 36),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (loading) ...[
+                    ExcludeSemantics(
+                      child: SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: fg,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ] else if (isError) ...[
+                    ExcludeSemantics(
+                      child: Icon(
+                        Icons.error_outline_rounded,
+                        size: 14,
                         color: fg,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                ] else if (isError) ...[
-                  ExcludeSemantics(
-                    child: Icon(
-                      Icons.error_outline_rounded,
-                      size: 13,
-                      color: fg,
+                    const SizedBox(width: 4),
+                  ] else if (isCache) ...[
+                    ExcludeSemantics(
+                      child: Icon(Icons.cached_rounded, size: 14, color: fg),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 190),
+                    child: Text(
+                      label,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: fg,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  const SizedBox(width: 4),
-                ] else if (isCache) ...[
-                  ExcludeSemantics(
-                    child: Icon(Icons.cached_rounded, size: 13, color: fg),
-                  ),
-                  const SizedBox(width: 4),
                 ],
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 190),
-                  child: Text(
-                    label,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: fg,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -2337,7 +2413,7 @@ class _Tag extends StatelessWidget {
       child: Text(
         text,
         style: Theme.of(context).textTheme.labelSmall
-            ?.copyWith(color: cs.onSurfaceVariant, fontSize: 11),
+            ?.copyWith(color: cs.onSurfaceVariant),
       ),
     );
   }

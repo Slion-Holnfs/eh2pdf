@@ -8,6 +8,10 @@ class AppTheme {
   const AppTheme._();
 
   static const defaultSeedColor = Color(0xFF566843);
+  static const double _actionHeight = 40;
+  static const double _actionMinWidth = 48;
+  static const double _actionRadius = 10;
+  static const double _actionIconSize = 18;
 
   static const _cjkFallbacks = <String>[
     'Noto Sans CJK SC',
@@ -70,6 +74,7 @@ class AppTheme {
       brightness: brightness,
       useMaterial3: true,
       visualDensity: VisualDensity.standard,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
     );
 
     TextStyle? withFallback(TextStyle? style, {bool tabular = false}) =>
@@ -115,6 +120,18 @@ class AppTheme {
     );
 
     final outline = scheme.outlineVariant;
+    final actionShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(_actionRadius),
+    );
+    const actionVisualDensity = VisualDensity.standard;
+    const actionTapTargetSize = MaterialTapTargetSize.padded;
+    final outlinedSide = WidgetStateProperty.resolveWith<BorderSide?>(
+      (states) => BorderSide(
+        color: states.contains(WidgetState.disabled)
+            ? outline.withAlpha(115)
+            : outline,
+      ),
+    );
     return base.copyWith(
       scaffoldBackgroundColor: scheme.surface,
       textTheme: textTheme,
@@ -164,43 +181,62 @@ class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(0, 42),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
+          minimumSize: const Size(_actionMinWidth, _actionHeight),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          shape: actionShape,
           textStyle: textTheme.labelLarge,
+          iconSize: _actionIconSize,
+          visualDensity: actionVisualDensity,
+          tapTargetSize: actionTapTargetSize,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(0, 40),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
-          side: BorderSide(color: outline),
+          minimumSize: const Size(_actionMinWidth, _actionHeight),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          shape: actionShape,
           textStyle: textTheme.labelLarge,
-        ),
+          iconSize: _actionIconSize,
+          visualDensity: actionVisualDensity,
+          tapTargetSize: actionTapTargetSize,
+        ).copyWith(side: outlinedSide),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          minimumSize: const Size(0, 36),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          minimumSize: const Size(_actionMinWidth, _actionHeight),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          shape: actionShape,
           textStyle: textTheme.labelLarge,
+          iconSize: _actionIconSize,
+          visualDensity: actionVisualDensity,
+          tapTargetSize: actionTapTargetSize,
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          minimumSize: const Size(_actionHeight, _actionHeight),
+          padding: const EdgeInsets.all(10),
+          shape: actionShape,
+          iconSize: _actionIconSize,
+          visualDensity: actionVisualDensity,
+          tapTargetSize: actionTapTargetSize,
         ),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
-        style: SegmentedButton.styleFrom(
-          visualDensity: const VisualDensity(horizontal: -1, vertical: -1),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
-          side: BorderSide(color: outline),
-          textStyle: textTheme.labelLarge,
-        ),
+        style:
+            SegmentedButton.styleFrom(
+              visualDensity: actionVisualDensity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              shape: actionShape,
+              textStyle: textTheme.labelLarge,
+            ).copyWith(
+              minimumSize: const WidgetStatePropertyAll(
+                Size(_actionMinWidth, _actionHeight),
+              ),
+              side: outlinedSide,
+              iconSize: const WidgetStatePropertyAll(_actionIconSize),
+              tapTargetSize: actionTapTargetSize,
+            ),
       ),
       chipTheme: base.chipTheme.copyWith(
         side: BorderSide(color: outline),

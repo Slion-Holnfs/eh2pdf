@@ -703,6 +703,12 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
   }
 
   void _openBatchEntryDetails(_BatchEntry item) {
+    if (_detailsInput == item.input &&
+        _detailsByLink == item.byLink &&
+        (_details != null || _detailsLoading)) {
+      _scrollToDetails();
+      return;
+    }
     final d = item.details?.withFallback(item.fallbackBook);
     if (d != null) {
       _mutate(() {
@@ -945,8 +951,6 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                         keyboardType: TextInputType.multiline,
                         textInputAction: TextInputAction.newline,
                         decoration: InputDecoration(
-                          isDense: true,
-                          border: const OutlineInputBorder(),
                           hintText: isLink
                               ? '粘贴作品链接，支持多行每行一条'
                               : '输入作品 ID，支持多行每行一条',
@@ -978,7 +982,6 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                       ),
                       TextButton(
                         onPressed: runningHere ? null : ctrl.clear,
-                        style: _compactBtnStyle,
                         child: const Text('清空输入'),
                       ),
                     ],
@@ -1017,18 +1020,19 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
             ),
             TextButton(
               onPressed: _searchHistoryClearing ? null : _clearSearchHistory,
-              style: _compactBtnStyle,
+              style: TextButton.styleFrom(foregroundColor: cs.error),
               child: Text(_searchHistoryClearing ? '清除中...' : '清除记录'),
             ),
           ],
         ),
         const SizedBox(height: 4),
         Wrap(
-          spacing: 6,
-          runSpacing: 6,
+          spacing: 8,
+          runSpacing: 2,
           children: [
             for (final term in _searchHistory)
               ActionChip(
+                tooltip: '搜索：$term',
                 label: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 220),
                   child: Text(
@@ -1037,8 +1041,6 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 onPressed: _searchLoading ? null : () => _reuseSearchTerm(term),
               ),
           ],
@@ -1058,6 +1060,10 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
         .where((b) => _selectedBooks.containsKey(b.id))
         .length;
     final allPageSelected = books.isNotEmpty && pageSelected == books.length;
+    final showInvertPage = pageSelected > 0 && !allPageSelected;
+    final showClearAll =
+        totalSelected > 0 &&
+        !(allPageSelected && totalSelected == pageSelected);
     final running = _isBatchRunning;
     final canSubmit =
         totalSelected > 0 &&
@@ -1073,7 +1079,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
         : '已选 $totalSelected 本（本页 $pageSelected）';
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: cs.surfaceContainerLow,
         borderRadius: BorderRadius.circular(10),
@@ -1081,13 +1087,13 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       ),
       child: Wrap(
         spacing: 8,
-        runSpacing: 6,
+        runSpacing: 4,
         alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Wrap(
             spacing: 4,
-            runSpacing: 4,
+            runSpacing: 2,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
@@ -1097,24 +1103,21 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                   fontWeight: totalSelected > 0 ? FontWeight.w500 : null,
                 ),
               ),
-              if (books.isNotEmpty) ...[
+              if (books.isNotEmpty)
                 TextButton(
                   onPressed: running
                       ? null
                       : () => _toggleSelectPageBooks(books),
-                  style: _compactBtnStyle,
                   child: Text(allPageSelected ? '取消本页' : '全选本页'),
                 ),
+              if (showInvertPage)
                 TextButton(
                   onPressed: running ? null : () => _invertPageBooks(books),
-                  style: _compactBtnStyle,
                   child: const Text('反选本页'),
                 ),
-              ],
-              if (totalSelected > 0)
+              if (showClearAll)
                 TextButton(
                   onPressed: running ? null : _clearSelectedBooks,
-                  style: _compactBtnStyle,
                   child: const Text('清空'),
                 ),
             ],
@@ -1122,9 +1125,8 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
           if (totalSelected > 0)
             FilledButton.tonalIcon(
               onPressed: canSubmit ? () => _startBookBatch(origin) : null,
-              icon: const Icon(Icons.playlist_add, size: 16),
+              icon: const Icon(Icons.playlist_add),
               label: Text('批量加入 ($totalSelected)'),
-              style: _compactBtnStyle,
             ),
         ],
       ),
@@ -1135,6 +1137,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
     final cs = theme.colorScheme;
     final opened = _detailsInput == book.id;
     final checked = _selectedBooks.containsKey(book.id);
+    final bookLabel = book.title.trim().isEmpty ? book.id : book.title.trim();
     final bgColor = opened
         ? cs.primaryContainer.withAlpha(90)
         : checked
@@ -1144,16 +1147,12 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       color: bgColor,
       child: Row(
         children: [
-          Padding(
-            padding: const EdgeInsets.only(left: 4),
-            child: Checkbox(
-              value: checked,
-              visualDensity: VisualDensity.compact,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              onChanged: _isBatchRunning
-                  ? null
-                  : (_) => _toggleBookSelection(book),
-            ),
+          Checkbox(
+            value: checked,
+            semanticLabel: checked ? '取消勾选 $bookLabel' : '勾选 $bookLabel',
+            onChanged: _isBatchRunning
+                ? null
+                : (_) => _toggleBookSelection(book),
           ),
           Expanded(
             child: InkWell(
@@ -1166,29 +1165,32 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                 );
                 _scrollToDetails();
               },
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(4, 9, 10, 9),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: SourceBookLabel(
-                        source: _activeSource,
-                        book: book,
-                        profileId: VeneraLibrary.instance.thumbnailSessionKey(
-                          _activeSource,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 10, 12, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SourceBookLabel(
+                          source: _activeSource,
+                          book: book,
+                          profileId: VeneraLibrary.instance.thumbnailSessionKey(
+                            _activeSource,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      message: '查看详情',
-                      child: Icon(
-                        Icons.chevron_right,
-                        size: 18,
-                        color: cs.onSurfaceVariant,
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: '查看详情',
+                        child: Icon(
+                          Icons.chevron_right,
+                          size: 18,
+                          color: cs.onSurfaceVariant,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1207,6 +1209,18 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       for (var i = 0; i < run.items.length; i++)
         if (run.items[i].canRetry) i,
     ];
+    final chapterTargetCount = run.items
+        .where(
+          (e) =>
+              e.status == _BatchItemStatus.needsChapters && e.hasMultiChapters,
+        )
+        .length;
+    final showSequentialChapters = chapterTargetCount > 1;
+    final showBatchRetry = retryIndices.length > 1;
+    final showFillFailed = isDirect && run.failedCount > 0;
+    final hasBatchActions =
+        !run.running &&
+        (showSequentialChapters || showBatchRetry || showFillFailed);
     final metaParts = <String>[
       if (run.accountLabel.isNotEmpty) '账号：${run.accountLabel}',
       if (run.qualityLabel != null) '画质：${run.qualityLabel}',
@@ -1267,23 +1281,25 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                             ? '正在停止批量任务...'
                             : '批量处理中 (${run.completedCount}/${run.items.length})')
                       : (run.stopped ? '批量处理已停止' : '批量提交结果'),
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: theme.textTheme.titleSmall,
                 ),
               ),
               if (run.running)
                 OutlinedButton(
                   onPressed: run.stopRequested ? null : () => _stopBatch(run),
-                  style: _compactBtnStyle,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: cs.error,
+                    side: run.stopRequested
+                        ? null
+                        : BorderSide(color: cs.error.withAlpha(140)),
+                  ),
                   child: const Text('停止'),
                 )
               else
                 IconButton(
                   tooltip: '关闭',
-                  visualDensity: VisualDensity.compact,
                   onPressed: () => _mutate(_clearBatchState),
-                  icon: const Icon(Icons.close, size: 18),
+                  icon: const Icon(Icons.close),
                 ),
             ],
           ),
@@ -1332,36 +1348,32 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                 ),
             ],
           ),
-          if (!run.running &&
-              (run.needsChaptersCount > 0 || retryIndices.isNotEmpty)) ...[
+          if (hasBatchActions) ...[
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
-              runSpacing: 6,
+              runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (run.needsChaptersCount > 0)
+                if (showSequentialChapters)
                   FilledButton.tonalIcon(
                     onPressed: () => _selectChaptersSequentially(run),
-                    icon: const Icon(Icons.checklist, size: 16),
-                    label: Text('逐本选章节 (${run.needsChaptersCount})'),
-                    style: _compactBtnStyle,
+                    icon: const Icon(Icons.checklist),
+                    label: Text('逐本选章节 ($chapterTargetCount)'),
                   ),
-                if (retryIndices.isNotEmpty)
+                if (showBatchRetry)
                   OutlinedButton.icon(
                     onPressed: () => _executeBatchIndices(run, retryIndices),
-                    icon: const Icon(Icons.refresh, size: 16),
+                    icon: const Icon(Icons.refresh),
                     label: Text(
                       run.failedCount == 0 && run.stoppedCount > 0
                           ? '继续未完成 (${retryIndices.length})'
                           : '重试未完成 (${retryIndices.length})',
                     ),
-                    style: _compactBtnStyle,
                   ),
-                if (isDirect && run.failedCount > 0)
+                if (showFillFailed)
                   TextButton(
                     onPressed: () => _fillFailedLinesToInput(run),
-                    style: _compactBtnStyle,
                     child: const Text('失败行填回输入框'),
                   ),
               ],
@@ -1376,12 +1388,15 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: cs.outlineVariant),
               ),
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: run.items.length,
-                separatorBuilder: (_, _) => const Divider(height: 1),
-                itemBuilder: (_, idx) =>
-                    _buildBatchItemTile(theme, run, run.items[idx], idx),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: run.items.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (_, idx) =>
+                      _buildBatchItemTile(theme, run, run.items[idx], idx),
+                ),
               ),
             ),
           ),
@@ -1530,23 +1545,21 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
               ),
             ],
           ),
-          if (!run.running && item.status != _BatchItemStatus.skipped) ...[
+          if (!run.running) ...[
             if (item.status == _BatchItemStatus.needsChapters &&
                 item.hasMultiChapters) ...[
               const SizedBox(height: 6),
               Wrap(
-                spacing: 6,
+                spacing: 8,
                 runSpacing: 4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   FilledButton.tonal(
                     onPressed: () => _selectChaptersForEntry(run, item),
-                    style: _compactBtnStyle,
                     child: const Text('选章节'),
                   ),
                   OutlinedButton(
                     onPressed: () => _openBatchEntryDetails(item),
-                    style: _compactBtnStyle,
                     child: Text(isCurrentDetails ? '当前详情' : '进详情'),
                   ),
                 ],
@@ -1555,18 +1568,16 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                 item.hasRemainingChapters) ...[
               const SizedBox(height: 6),
               Wrap(
-                spacing: 6,
+                spacing: 8,
                 runSpacing: 4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  TextButton(
+                  OutlinedButton(
                     onPressed: () => _selectChaptersForEntry(run, item),
-                    style: _compactBtnStyle,
                     child: const Text('补选章节'),
                   ),
                   TextButton(
                     onPressed: () => _openBatchEntryDetails(item),
-                    style: _compactBtnStyle,
                     child: Text(isCurrentDetails ? '当前详情' : '进详情'),
                   ),
                 ],
@@ -1574,20 +1585,21 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
             ] else if (item.canRetry) ...[
               const SizedBox(height: 6),
               Wrap(
-                spacing: 6,
+                spacing: 8,
                 runSpacing: 4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  TextButton(
+                  OutlinedButton(
                     onPressed: () => _executeBatchIndices(run, [index]),
-                    style: _compactBtnStyle,
                     child: Text(
-                      item.status == _BatchItemStatus.stopped ? '继续' : '重试',
+                      item.status == _BatchItemStatus.stopped ||
+                              item.status == _BatchItemStatus.pending
+                          ? '继续'
+                          : '重试',
                     ),
                   ),
                   TextButton(
                     onPressed: () => _openBatchEntryDetails(item),
-                    style: _compactBtnStyle,
                     child: Text(isCurrentDetails ? '当前详情' : '进详情'),
                   ),
                 ],
@@ -1627,13 +1639,15 @@ class _BatchChapterPickerDialog extends StatefulWidget {
 class _BatchChapterPickerDialogState extends State<_BatchChapterPickerDialog> {
   Set<int> _selected = <int>{};
 
-  ButtonStyle get _btnStyle => ButtonStyle(
-    visualDensity: VisualDensity.compact,
-    padding: const WidgetStatePropertyAll(
-      EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    ),
-    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-  );
+  void _toggleChapter(int idx) {
+    setState(() {
+      if (_selected.contains(idx)) {
+        _selected.remove(idx);
+      } else {
+        _selected.add(idx);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1642,6 +1656,9 @@ class _BatchChapterPickerDialogState extends State<_BatchChapterPickerDialog> {
     final chapters = widget.details.chapters;
     final submitted = widget.alreadySubmitted;
     final remainingCount = chapters.length - submitted.length;
+    final allRemainingSelected =
+        remainingCount > 0 && _selected.length == remainingCount;
+    final hasPartialSelection = _selected.isNotEmpty && !allRemainingSelected;
     final headerMeta = <String>[
       if (widget.queuePosition != null) widget.queuePosition!,
       if (widget.lineNumber != null) '第 ${widget.lineNumber} 行',
@@ -1679,20 +1696,17 @@ class _BatchChapterPickerDialogState extends State<_BatchChapterPickerDialog> {
                           widget.title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
+                          style: theme.textTheme.titleMedium,
                         ),
                       ],
                     ),
                   ),
                   IconButton(
                     tooltip: '关闭',
-                    visualDensity: VisualDensity.compact,
                     onPressed: () => Navigator.of(context).pop(
                       const _ChapterDialogResult(_ChapterDialogAction.cancel),
                     ),
-                    icon: const Icon(Icons.close, size: 18),
+                    icon: const Icon(Icons.close),
                   ),
                 ],
               ),
@@ -1705,8 +1719,8 @@ class _BatchChapterPickerDialogState extends State<_BatchChapterPickerDialog> {
               ),
               const SizedBox(height: 8),
               Wrap(
-                spacing: 6,
-                runSpacing: 4,
+                spacing: 4,
+                runSpacing: 2,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
@@ -1717,39 +1731,37 @@ class _BatchChapterPickerDialogState extends State<_BatchChapterPickerDialog> {
                       color: cs.onSurfaceVariant,
                     ),
                   ),
-                  TextButton(
-                    onPressed: remainingCount <= 0
-                        ? null
-                        : () => setState(() {
-                            _selected = {
-                              for (var i = 0; i < chapters.length; i++)
-                                if (!submitted.contains(i)) i,
-                            };
-                          }),
-                    style: _btnStyle,
-                    child: const Text('全选'),
-                  ),
-                  TextButton(
-                    onPressed: remainingCount <= 0
-                        ? null
-                        : () => setState(() {
-                            _selected = {
-                              for (var i = 0; i < chapters.length; i++)
-                                if (!submitted.contains(i) &&
-                                    !_selected.contains(i))
-                                  i,
-                            };
-                          }),
-                    style: _btnStyle,
-                    child: const Text('反选'),
-                  ),
-                  TextButton(
-                    onPressed: _selected.isEmpty
-                        ? null
-                        : () => setState(() => _selected = <int>{}),
-                    style: _btnStyle,
-                    child: const Text('清空'),
-                  ),
+                  if (remainingCount > 0)
+                    TextButton(
+                      onPressed: () => setState(() {
+                        if (allRemainingSelected) {
+                          _selected = <int>{};
+                        } else {
+                          _selected = {
+                            for (var i = 0; i < chapters.length; i++)
+                              if (!submitted.contains(i)) i,
+                          };
+                        }
+                      }),
+                      child: Text(allRemainingSelected ? '取消全选' : '全选'),
+                    ),
+                  if (hasPartialSelection) ...[
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _selected = {
+                          for (var i = 0; i < chapters.length; i++)
+                            if (!submitted.contains(i) &&
+                                !_selected.contains(i))
+                              i,
+                        };
+                      }),
+                      child: const Text('反选'),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _selected = <int>{}),
+                      child: const Text('清空'),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 6),
@@ -1760,91 +1772,92 @@ class _BatchChapterPickerDialogState extends State<_BatchChapterPickerDialog> {
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: cs.outlineVariant),
                   ),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: chapters.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (_, idx) {
-                      final ch = chapters[idx];
-                      final done = submitted.contains(idx);
-                      final checked = done || _selected.contains(idx);
-                      final title = ch.title.trim().isEmpty
-                          ? ch.id
-                          : ch.title.trim();
-                      return InkWell(
-                        onTap: done
-                            ? null
-                            : () => setState(() {
-                                if (_selected.contains(idx)) {
-                                  _selected.remove(idx);
-                                } else {
-                                  _selected.add(idx);
-                                }
-                              }),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 6,
-                          ),
-                          child: Row(
-                            children: [
-                              Checkbox(
-                                value: checked,
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                onChanged: done
-                                    ? null
-                                    : (v) => setState(() {
-                                        if (v == true) {
-                                          _selected.add(idx);
-                                        } else {
-                                          _selected.remove(idx);
-                                        }
-                                      }),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: chapters.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (_, idx) {
+                        final ch = chapters[idx];
+                        final done = submitted.contains(idx);
+                        final checked = done || _selected.contains(idx);
+                        final title = ch.title.trim().isEmpty
+                            ? ch.id
+                            : ch.title.trim();
+                        return InkWell(
+                          onTap: done ? null : () => _toggleChapter(idx),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 48),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 2,
                               ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  title,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: done ? cs.onSurfaceVariant : null,
+                              child: Row(
+                                children: [
+                                  Checkbox(
+                                    value: checked,
+                                    semanticLabel: done
+                                        ? '$title，已入队'
+                                        : checked
+                                        ? '取消勾选 $title'
+                                        : '勾选 $title',
+                                    onChanged: done
+                                        ? null
+                                        : (_) => _toggleChapter(idx),
                                   ),
-                                ),
-                              ),
-                              if (done) ...[
-                                const SizedBox(width: 6),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: cs.primaryContainer,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    '已入队',
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: cs.onPrimaryContainer,
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(
+                                            color: done
+                                                ? cs.onSurfaceVariant
+                                                : null,
+                                          ),
                                     ),
                                   ),
-                                ),
-                              ],
-                            ],
+                                  if (done) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: cs.primaryContainer,
+                                        borderRadius: BorderRadius.circular(
+                                          999,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '已入队',
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                              color: cs.onPrimaryContainer,
+                                            ),
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(width: 8),
+                                ],
+                              ),
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
                 ),
               ),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
-                runSpacing: 8,
+                runSpacing: 4,
                 alignment: WrapAlignment.end,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [

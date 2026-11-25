@@ -115,6 +115,7 @@ void main() {
         find.byKey(const ValueKey('pickLocalFolderButton')),
         findsOneWidget,
       );
+      expect(find.text('本地文件夹'), findsOneWidget);
       expect(find.byKey(const ValueKey('recentSourcesRow')), findsNothing);
       expect(
         find.byKey(const ValueKey('restoreLastSourceButton')),
@@ -149,7 +150,8 @@ void main() {
         find.byKey(const ValueKey('pickWorkspaceSourceButton')),
       );
       await VeneraLibrary.instance.rememberSource(official);
-      Navigator.of(tester.element(find.text('取消').last)).pop();
+      expect(find.text('取消'), findsNothing);
+      await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('recentSourcesRow')), findsOneWidget);

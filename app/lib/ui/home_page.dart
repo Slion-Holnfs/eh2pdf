@@ -364,54 +364,57 @@ class _HomePageState extends State<HomePage> {
     tooltip: '队列管理',
     icon: const Icon(Icons.more_horiz_rounded),
     onSelected: _queueAction,
-    itemBuilder: (_) => const [
-      PopupMenuItem(
-        value: 'pause_all',
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.pause_circle_outline),
-          title: Text('全部暂停'),
+    itemBuilder: (ctx) {
+      final dangerColor = Theme.of(ctx).colorScheme.error;
+      return <PopupMenuEntry<String>>[
+        const PopupMenuItem(
+          value: 'pause_all',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.pause_circle_outline),
+            title: Text('全部暂停'),
+          ),
         ),
-      ),
-      PopupMenuItem(
-        value: 'resume_all',
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.play_circle_outline),
-          title: Text('全部继续'),
+        const PopupMenuItem(
+          value: 'resume_all',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.play_circle_outline),
+            title: Text('全部继续'),
+          ),
         ),
-      ),
-      PopupMenuItem(
-        value: 'retry_failed',
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.refresh_rounded),
-          title: Text('重试全部失败任务'),
+        const PopupMenuItem(
+          value: 'retry_failed',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.refresh_rounded),
+            title: Text('重试全部失败任务'),
+          ),
         ),
-      ),
-      PopupMenuDivider(),
-      PopupMenuItem(
-        value: 'clear_finished',
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.cleaning_services_outlined),
-          title: Text('清空已结束任务'),
+        const PopupMenuDivider(),
+        const PopupMenuItem(
+          value: 'clear_finished',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.cleaning_services_outlined),
+            title: Text('清空已结束任务'),
+          ),
         ),
-      ),
-      PopupMenuItem(
-        value: 'clear_all',
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.delete_sweep_outlined),
-          title: Text('清空全部队列'),
+        PopupMenuItem(
+          value: 'clear_all',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.delete_sweep_outlined, color: dangerColor),
+            title: Text('清空全部队列', style: TextStyle(color: dangerColor)),
+          ),
         ),
-      ),
-    ],
+      ];
+    },
   );
 
   List<ConvertTask> _filterTasks(List<ConvertTask> all) {
@@ -444,8 +447,14 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final state = AppState.instance;
     final tasks = state.tasks;
+    final visibleTasks = _filterTasks(tasks);
+    final visibleIds = visibleTasks.map((t) => t.id).toSet();
+    final selectedVisibleCount = visibleIds.where(_selected.contains).length;
+    final hasHiddenSelected = _selected.length > selectedVisibleCount;
     final selectedTasks = tasks.where((t) => _selected.contains(t.id));
     final canPause = selectedTasks.any(
       (t) =>
@@ -457,6 +466,9 @@ class _HomePageState extends State<HomePage> {
     );
     final canResume = selectedTasks.any((t) => t.state == TaskState.paused);
     final canCancel = selectionHasCancellableTasks(selectedTasks);
+    final selectionSummary = hasHiddenSelected
+        ? '已选 ${_selected.length} 项（本页 $selectedVisibleCount）'
+        : '已选 ${_selected.length} 项';
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -511,29 +523,14 @@ class _HomePageState extends State<HomePage> {
                           label: Text('工作台'),
                         ),
                         NavigationRailDestination(
-                          icon: Icon(Icons.travel_explore_outlined),
-                          selectedIcon: Icon(Icons.travel_explore_rounded),
-                          label: Text('图源'),
-                        ),
-                        NavigationRailDestination(
-                          icon: Icon(Icons.folder_open_outlined),
-                          selectedIcon: Icon(Icons.folder_open_rounded),
-                          label: Text('本地'),
-                        ),
-                        NavigationRailDestination(
                           icon: Icon(Icons.tune_outlined),
                           selectedIcon: Icon(Icons.tune_rounded),
                           label: Text('设置'),
                         ),
                       ],
                       onDestinationSelected: (i) {
-                        switch (i) {
-                          case 1:
-                            _pickSource();
-                          case 2:
-                            _pickLocalFolder();
-                          case 3:
-                            _openPage(const SettingsPage());
+                        if (i == 1) {
+                          _openPage(const SettingsPage());
                         }
                       },
                     ),
@@ -556,60 +553,84 @@ class _HomePageState extends State<HomePage> {
                 ),
           bottomNavigationBar: _selected.isEmpty
               ? null
-              : SafeArea(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
+              : Material(
+                  color: colors.surfaceContainerHigh,
+                  child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
                       border: Border(
-                        top: BorderSide(
-                          color: Theme.of(context).colorScheme.outlineVariant,
-                        ),
+                        top: BorderSide(color: colors.outlineVariant),
                       ),
                     ),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          Text(
-                            '已选 ${_selected.length} 项',
-                            style: Theme.of(context).textTheme.labelLarge,
-                          ),
-                          const SizedBox(width: 6),
-                          TextButton(
-                            onPressed: () => setState(_selected.clear),
-                            child: const Text('清除选择'),
-                          ),
-                          const SizedBox(width: 4),
-                          IconButton(
-                            tooltip: '批量暂停',
-                            icon: const Icon(Icons.pause_circle_outline),
-                            onPressed: canPause
-                                ? () => _batchAction('pause')
-                                : null,
-                          ),
-                          IconButton(
-                            tooltip: '批量继续',
-                            icon: const Icon(Icons.play_circle_outline),
-                            onPressed: canResume
-                                ? () => _batchAction('resume')
-                                : null,
-                          ),
-                          if (canCancel)
-                            IconButton(
-                              tooltip: '批量取消任务',
-                              icon: const Icon(Icons.close),
-                              onPressed: () => _batchAction('cancel'),
+                    child: SafeArea(
+                      top: false,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  selectionSummary,
+                                  style: theme.textTheme.labelLarge,
+                                ),
+                                TextButton(
+                                  onPressed: () => setState(_selected.clear),
+                                  child: Text(
+                                    hasHiddenSelected ? '清空全部已选' : '清除选择',
+                                  ),
+                                ),
+                              ],
                             ),
-                          IconButton(
-                            tooltip: '删除所选',
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: () => _batchAction('delete'),
-                          ),
-                        ],
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                IconButton(
+                                  tooltip: '批量暂停',
+                                  icon: const Icon(Icons.pause_circle_outline),
+                                  onPressed: canPause
+                                      ? () => _batchAction('pause')
+                                      : null,
+                                ),
+                                IconButton(
+                                  tooltip: '批量继续',
+                                  icon: const Icon(Icons.play_circle_outline),
+                                  onPressed: canResume
+                                      ? () => _batchAction('resume')
+                                      : null,
+                                ),
+                                if (canCancel)
+                                  IconButton(
+                                    tooltip: '批量取消任务',
+                                    style: IconButton.styleFrom(
+                                      foregroundColor: colors.error,
+                                    ),
+                                    icon: const Icon(Icons.close),
+                                    onPressed: () => _batchAction('cancel'),
+                                  ),
+                                IconButton(
+                                  tooltip: '删除所选',
+                                  style: IconButton.styleFrom(
+                                    foregroundColor: colors.error,
+                                  ),
+                                  icon: const Icon(Icons.delete_outline),
+                                  onPressed: () => _batchAction('delete'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -651,43 +672,58 @@ class _HomePageState extends State<HomePage> {
     }
 
     final visibleTasks = _filterTasks(tasks);
+    final visibleIds = visibleTasks.map((t) => t.id).toSet();
+    final selectedVisibleCount = visibleIds.where(_selected.contains).length;
     final allVisibleSelected =
-        visibleTasks.isNotEmpty &&
-        visibleTasks.every((t) => _selected.contains(t.id));
+        visibleIds.isNotEmpty && selectedVisibleCount == visibleIds.length;
+    final hasHiddenSelected = _selected.length > selectedVisibleCount;
+    final selectionMode = _selected.isNotEmpty;
+    final showHeaderSelectToggle =
+        visibleTasks.isNotEmpty && (!allVisibleSelected || hasHiddenSelected);
+    final headerSelectLabel = allVisibleSelected
+        ? '取消本页选中'
+        : (_filter == _QueueFilter.all ? '全选' : '全选本页');
 
     final header = Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 10,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text('任务队列', style: theme.textTheme.titleMedium),
-                    Text(
-                      '进行 $active · 完成 $done'
-                      '${paused > 0 ? ' · 暂停 $paused' : ''}'
-                      '${failed > 0 ? ' · 异常 $failed' : ''}',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        color: colors.onSurfaceVariant,
-                        height: 1.4,
-                      ),
+              Wrap(
+                spacing: 10,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('任务队列', style: theme.textTheme.titleMedium),
+                  Text(
+                    '进行 $active · 完成 $done'
+                    '${paused > 0 ? ' · 暂停 $paused' : ''}'
+                    '${failed > 0 ? ' · 异常 $failed' : ''}',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: colors.onSurfaceVariant,
+                      height: 1.4,
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              if (visibleTasks.isNotEmpty)
-                TextButton(
-                  onPressed: () => _selectAll(visibleTasks),
-                  child: Text(allVisibleSelected ? '取消全选' : '全选'),
-                ),
-              _queueMenu(),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (showHeaderSelectToggle)
+                    TextButton(
+                      onPressed: () => _selectAll(visibleTasks),
+                      child: Text(headerSelectLabel),
+                    ),
+                  _queueMenu(),
+                ],
+              ),
             ],
           ),
           if (tasks.length > 1 &&
@@ -800,6 +836,7 @@ class _HomePageState extends State<HomePage> {
                   key: ValueKey(task.id),
                   task: task,
                   selected: _selected.contains(task.id),
+                  selectionMode: selectionMode,
                   onSelectChanged: (v) => _toggleSelect(task.id, v),
                 );
               },
@@ -1006,7 +1043,6 @@ class _HomePageState extends State<HomePage> {
                 IconButton(
                   key: const ValueKey('clearWorkspaceSourceButton'),
                   tooltip: '返回图源入口',
-                  visualDensity: VisualDensity.compact,
                   icon: const Icon(Icons.close_rounded, size: 20),
                   onPressed: _clearActiveSource,
                 ),
@@ -1146,16 +1182,9 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildSourceWorkspace(VeneraSource source) {
-    return Card(
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: KeyedSubtree(
-          key: ValueKey('${source.key}:${source.identityUrl}'),
-          child: SourcePanel(source: source),
-        ),
-      ),
+    return KeyedSubtree(
+      key: ValueKey('${source.key}:${source.identityUrl}'),
+      child: SourcePanel(source: source),
     );
   }
 }
@@ -1165,11 +1194,13 @@ class _TaskCard extends StatelessWidget {
     super.key,
     required this.task,
     required this.selected,
+    this.selectionMode = false,
     required this.onSelectChanged,
   });
 
   final ConvertTask task;
   final bool selected;
+  final bool selectionMode;
   final ValueChanged<bool?> onSelectChanged;
 
   String get _stateLabel => switch (task.state) {
@@ -1272,7 +1303,6 @@ class _TaskCard extends StatelessWidget {
               children: [
                 Checkbox(
                   value: selected,
-                  visualDensity: VisualDensity.compact,
                   onChanged: onSelectChanged,
                   semanticLabel: title,
                 ),
@@ -1409,140 +1439,140 @@ class _TaskCard extends StatelessWidget {
   }
 
   Widget _buildActions(BuildContext context) {
-    final pause = IconButton(
-      tooltip: '暂停',
-      visualDensity: VisualDensity.compact,
-      icon: const Icon(Icons.pause_circle_outline, size: 20),
-      onPressed: () => AppState.instance.pause(task.id),
+    final dangerStyle = IconButton.styleFrom(
+      foregroundColor: Theme.of(context).colorScheme.error,
     );
-    final resume = IconButton(
-      tooltip: '继续',
-      visualDensity: VisualDensity.compact,
-      icon: const Icon(Icons.play_circle_outline, size: 20),
-      onPressed: () => AppState.instance.resume(task.id),
-    );
-    final cancel = IconButton(
-      tooltip: '取消',
-      visualDensity: VisualDensity.compact,
-      icon: const Icon(Icons.close, size: 20),
-      onPressed: () async {
-        final ok = await showEhConfirm(
-          context,
-          title: '取消任务？',
-          content: task.state == TaskState.running
-              ? '任务正在执行，取消将立即中止（已下载分片保留，可断点续传）。'
-              : '取消该任务？',
-          okText: '取消任务',
-          danger: true,
-        );
-        if (ok) AppState.instance.cancel(task.id);
-      },
-    );
-    final delete = IconButton(
-      tooltip: '删除',
-      visualDensity: VisualDensity.compact,
-      icon: const Icon(Icons.delete_outline, size: 20),
-      onPressed: () async {
-        final r = await showEhDeleteConfirm(
-          context,
-          title: '删除任务',
-          content: task.state == TaskState.running
-              ? '任务正在执行，删除将立即中止任务。'
-              : '从队列中删除该任务？',
-        );
-        if (r != null) {
-          AppState.instance.removeTask(task.id, deleteFiles: r.deleteFiles);
-        }
-      },
-    );
-    final share = IconButton(
-      tooltip: '分享',
-      visualDensity: VisualDensity.compact,
-      icon: const Icon(Icons.share_outlined, size: 20),
-      onPressed: () async {
-        final files = <XFile>[XFile(task.outputPath!)];
-        if (task.cbzPath != null) files.add(XFile(task.cbzPath!));
-        try {
-          await SharePlus.instance.share(
-            ShareParams(
-              files: files,
-              subject: task.meta?.title,
-              sharePositionOrigin: null,
+    final actions = <Widget>[
+      if (task.state == TaskState.awaitingConfirm &&
+          task.stage == 'review_pages')
+        FilledButton.tonalIcon(
+          onPressed: () => Navigator.push<void>(
+            context,
+            MaterialPageRoute<void>(builder: (_) => PageOrderPage(task: task)),
+          ),
+          icon: const Icon(Icons.reorder_rounded, size: 16),
+          label: const Text('校对顺序'),
+        )
+      else if (task.state == TaskState.awaitingConfirm &&
+          task.stage == 'pdf_password')
+        _PdfPasswordActionButton(task: task)
+      else if (task.state == TaskState.awaitingConfirm)
+        TextButton(
+          onPressed: () => showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            builder: (_) => PreviewSheet(task: task),
+          ),
+          child: const Text('预览'),
+        ),
+      if (!selectionMode &&
+          (task.state == TaskState.running || task.state == TaskState.queued) &&
+          task.stage != 'building' &&
+          task.stage != 'packing' &&
+          task.stage != 'waiting_build')
+        IconButton(
+          tooltip: '暂停',
+          icon: const Icon(Icons.pause_circle_outline, size: 20),
+          onPressed: () => AppState.instance.pause(task.id),
+        ),
+      if (!selectionMode && task.state == TaskState.paused)
+        IconButton(
+          tooltip: '继续',
+          icon: const Icon(Icons.play_circle_outline, size: 20),
+          onPressed: () => AppState.instance.resume(task.id),
+        ),
+      if (task.state == TaskState.failed || task.state == TaskState.cancelled)
+        FilledButton.tonalIcon(
+          onPressed: () => AppState.instance.retryTask(task.id),
+          icon: const Icon(Icons.refresh_rounded, size: 16),
+          label: Text(task.retryCount == 0 ? '重试' : '重试(${task.retryCount})'),
+        ),
+      if (task.state == TaskState.done && task.outputPath != null)
+        if (Platform.isAndroid)
+          IconButton(
+            tooltip: '分享',
+            icon: const Icon(Icons.share_outlined, size: 20),
+            onPressed: () async {
+              final files = <XFile>[XFile(task.outputPath!)];
+              if (task.cbzPath != null) files.add(XFile(task.cbzPath!));
+              try {
+                await SharePlus.instance.share(
+                  ShareParams(
+                    files: files,
+                    subject: task.meta?.title,
+                    sharePositionOrigin: null,
+                  ),
+                );
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(SnackBar(content: Text('分享文件失败：$e')));
+                }
+              }
+            },
+          )
+        else ...[
+          FilledButton.tonalIcon(
+            onPressed: () => _open(context, task.outputPath!),
+            icon: const Icon(Icons.folder_open_rounded, size: 16),
+            label: Text(task.cbzPath == null ? '打开' : '打开 PDF'),
+          ),
+          if (task.cbzPath != null)
+            TextButton(
+              onPressed: () => _open(context, task.cbzPath!),
+              child: const Text('打开 CBZ'),
             ),
-          );
-        } catch (e) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(SnackBar(content: Text('分享文件失败：$e')));
-          }
-        }
-      },
-    );
-    final retry = FilledButton.tonalIcon(
-      onPressed: () => AppState.instance.retryTask(task.id),
-      icon: const Icon(Icons.refresh_rounded, size: 16),
-      label: Text(task.retryCount == 0 ? '重试' : '重试(${task.retryCount})'),
-    );
+        ],
+      if (!selectionMode &&
+          (task.state == TaskState.queued ||
+              task.state == TaskState.running ||
+              task.state == TaskState.awaitingConfirm ||
+              task.state == TaskState.paused))
+        IconButton(
+          tooltip: '取消',
+          style: dangerStyle,
+          icon: const Icon(Icons.close, size: 20),
+          onPressed: () async {
+            final ok = await showEhConfirm(
+              context,
+              title: '取消任务？',
+              content: task.state == TaskState.running
+                  ? '任务正在执行，取消将立即中止（已下载分片保留，可断点续传）。'
+                  : '取消该任务？',
+              okText: '取消任务',
+              danger: true,
+            );
+            if (ok) AppState.instance.cancel(task.id);
+          },
+        ),
+      if (!selectionMode)
+        IconButton(
+          tooltip: '删除',
+          style: dangerStyle,
+          icon: const Icon(Icons.delete_outline, size: 20),
+          onPressed: () async {
+            final r = await showEhDeleteConfirm(
+              context,
+              title: '删除任务',
+              content: task.state == TaskState.running
+                  ? '任务正在执行，删除将立即中止任务。'
+                  : '从队列中删除该任务？',
+            );
+            if (r != null) {
+              AppState.instance.removeTask(task.id, deleteFiles: r.deleteFiles);
+            }
+          },
+        ),
+    ];
+    if (actions.isEmpty) {
+      return const SizedBox.shrink();
+    }
     return Wrap(
       alignment: WrapAlignment.end,
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 2,
-      children: [
-        if (task.state == TaskState.awaitingConfirm &&
-            task.stage == 'review_pages')
-          FilledButton.tonalIcon(
-            onPressed: () => Navigator.push<void>(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => PageOrderPage(task: task),
-              ),
-            ),
-            icon: const Icon(Icons.reorder_rounded, size: 16),
-            label: const Text('校对顺序'),
-          )
-        else if (task.state == TaskState.awaitingConfirm &&
-            task.stage == 'pdf_password')
-          _PdfPasswordActionButton(task: task)
-        else if (task.state == TaskState.awaitingConfirm)
-          TextButton(
-            onPressed: () => showModalBottomSheet<void>(
-              context: context,
-              isScrollControlled: true,
-              builder: (_) => PreviewSheet(task: task),
-            ),
-            child: const Text('预览'),
-          ),
-        if ((task.state == TaskState.running ||
-                task.state == TaskState.queued) &&
-            task.stage != 'building' &&
-            task.stage != 'packing' &&
-            task.stage != 'waiting_build')
-          pause,
-        if (task.state == TaskState.paused) resume,
-        if (task.state == TaskState.failed || task.state == TaskState.cancelled)
-          retry,
-        if (task.state == TaskState.done && task.outputPath != null)
-          if (Platform.isAndroid)
-            share
-          else ...[
-            FilledButton.tonalIcon(
-              onPressed: () => _open(context, task.outputPath!),
-              icon: const Icon(Icons.folder_open_rounded, size: 16),
-              label: Text(task.cbzPath == null ? '打开' : '打开 PDF'),
-            ),
-            if (task.cbzPath != null)
-              TextButton(
-                onPressed: () => _open(context, task.cbzPath!),
-                child: const Text('打开 CBZ'),
-              ),
-          ],
-        if (task.state == TaskState.queued ||
-            task.state == TaskState.running ||
-            task.state == TaskState.awaitingConfirm ||
-            task.state == TaskState.paused)
-          cancel,
-        delete,
-      ],
+      runSpacing: 4,
+      children: actions,
     );
   }
 }

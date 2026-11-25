@@ -52,6 +52,10 @@ void main() {
     expect(pagePrimary(), pageBefore);
     expect(previewPrimary(), isNot(previewBefore));
     expect(Config.load().settings.themeSeedColor, 0xFF566843);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1200));
+    await tester.pumpAndSettle();
+    expect(find.text('保存'), findsOneWidget);
+    expect(find.text('保存主题'), findsNothing);
   });
 
   testWidgets('HCT 预设的主色层铺满圆形，不再丢失上半部', (tester) async {

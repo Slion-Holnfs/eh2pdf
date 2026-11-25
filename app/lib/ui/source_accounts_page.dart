@@ -46,9 +46,6 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
 
   final Map<String, _EhSiteCheckView> _siteChecks = {};
   final Map<String, _EhBalanceView> _balances = {};
-  final Map<String, String> _balanceErrors = {};
-  final Set<String> _balanceLoadingProfiles = {};
-  final Map<String, int> _balanceTokens = {};
 
   final Map<String, _EhIgneousRefreshView> _igneousResults = {};
   final Map<String, String> _igneousErrors = {};
@@ -120,9 +117,6 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
         <String>{
           ..._siteChecks.keys,
           ..._balances.keys,
-          ..._balanceErrors.keys,
-          ..._balanceLoadingProfiles,
-          ..._balanceTokens.keys,
           ..._igneousResults.keys,
           ..._igneousErrors.keys,
           ..._igneousLoadingProfiles,
@@ -210,36 +204,45 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
     required String confirmLabel,
     bool destructive = false,
   }) async {
-    final cs = Theme.of(context).colorScheme;
     final result = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(title),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Text(
-            message,
-            style: Theme.of(dialogContext).textTheme.bodyMedium
-                ?.copyWith(height: 1.45),
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        final cs = theme.colorScheme;
+        return Theme(
+          data: theme.copyWith(
+            materialTapTargetSize: MaterialTapTargetSize.padded,
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
+          child: AlertDialog(
+            title: Text(title),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 380),
+              child: SingleChildScrollView(
+                child: Text(
+                  message,
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                style: destructive
+                    ? FilledButton.styleFrom(
+                        backgroundColor: cs.error,
+                        foregroundColor: cs.onError,
+                      )
+                    : null,
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: Text(confirmLabel),
+              ),
+            ],
           ),
-          FilledButton(
-            style: destructive
-                ? FilledButton.styleFrom(
-                    backgroundColor: cs.error,
-                    foregroundColor: cs.onError,
-                  )
-                : null,
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(confirmLabel),
-          ),
-        ],
-      ),
+        );
+      },
     );
     return result == true;
   }
@@ -475,22 +478,24 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
     }
   }
 
-  Future<void> _openLoginPage(
-    VeneraAccount account, {
-    required bool web,
-  }) async {
-    if (_busy || !account.enabled) return;
+  Future<void> _openLoginPage(VeneraAccount account) async {
+    if (_busy || !account.enabled || !_supportsAnyLogin) return;
     final target = widget.source.withProfile(account.id);
     if (target.profileId == VeneraLibrary.guestProfileId) return;
     final name = _displayName(account);
+    final webOnly = !_canFormLogin && _canWebLogin;
 
     setState(() => _navigating = true);
     try {
       final loggedIn = await Navigator.of(context).push<bool>(
         MaterialPageRoute<bool>(
-          builder: (_) => web
+          builder: (_) => webOnly
               ? _WebLoginDialog(source: target, accountLabel: name)
-              : _LoginDialog(source: target, accountLabel: name),
+              : _LoginDialog(
+                  source: target,
+                  accountLabel: name,
+                  allowWebLogin: _canWebLogin,
+                ),
         ),
       );
       if (!mounted) return;
@@ -542,12 +547,18 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
     }
   }
 
+  String _currentDisplayName(String profileId, String fallback) {
+    for (final account in _accounts) {
+      if (account.id == profileId) {
+        return _displayName(account);
+      }
+    }
+    return fallback;
+  }
+
   void _clearProfileEhCache(String profileId) {
     _siteChecks.remove(profileId);
     _balances.remove(profileId);
-    _balanceErrors.remove(profileId);
-    _balanceLoadingProfiles.remove(profileId);
-    _balanceTokens.remove(profileId);
     _igneousResults.remove(profileId);
     _igneousErrors.remove(profileId);
     _igneousLoadingProfiles.remove(profileId);
@@ -557,55 +568,10 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
   void _clearAllEhState() {
     _siteChecks.clear();
     _balances.clear();
-    _balanceErrors.clear();
-    _balanceLoadingProfiles.clear();
-    _balanceTokens.clear();
     _igneousResults.clear();
     _igneousErrors.clear();
     _igneousLoadingProfiles.clear();
     _igneousTokens.clear();
-  }
-
-  Future<void> _fetchBalance(VeneraAccount account) async {
-    if (!_isEhGallery || _busy || !account.enabled) return;
-    final profileId = account.id;
-    final target = widget.source.withProfile(profileId);
-    if (target.profileId == VeneraLibrary.guestProfileId) return;
-    if (_balanceLoadingProfiles.contains(profileId)) return;
-
-    final token = ++_ehRequestSeq;
-    setState(() {
-      _balanceTokens[profileId] = token;
-      _balanceLoadingProfiles.add(profileId);
-      _balanceErrors.remove(profileId);
-    });
-    try {
-      final result = await VeneraLibrary.instance.galleryBalance(target);
-      if (!mounted || _balanceTokens[profileId] != token) return;
-      setState(() {
-        _balances[profileId] = _EhBalanceView(
-          gp: result.gp == null ? null : '${result.gp}',
-          credits: result.credits == null ? null : '${result.credits}',
-          hath: result.hath == null ? null : '${result.hath}',
-          complete: result.complete,
-          notes: List<String>.unmodifiable(result.notes),
-          checkedAt: DateTime.now(),
-        );
-        _balanceErrors.remove(profileId);
-      });
-    } catch (e) {
-      if (!mounted || _balanceTokens[profileId] != token) return;
-      final msg = _safeEhErrorText(e);
-      setState(() {
-        _balances.remove(profileId);
-        _balanceErrors[profileId] = msg;
-      });
-      _showSnack('「${_displayName(account)}」余额查询失败：$msg', isError: true);
-    } finally {
-      if (mounted && _balanceTokens[profileId] == token) {
-        setState(() => _balanceLoadingProfiles.remove(profileId));
-      }
-    }
   }
 
   Future<void> _openEhInspectPage(VeneraAccount account) async {
@@ -625,20 +591,19 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
             accountLabel: accountLabel,
             initialSiteCheck: _siteChecks[profileId],
             initialBalance: _balances[profileId],
-            runSiteCheckOnInit: true,
-            runBalanceCheckOnInit: false,
             onSiteCheckUpdated: (siteCheck) {
               if (!mounted || widget.source != sourceSnapshot) return;
+              if (!_accounts.any((a) => a.id == profileId && a.enabled)) {
+                return;
+              }
               setState(() => _siteChecks[profileId] = siteCheck);
             },
             onBalanceUpdated: (balance) {
               if (!mounted || widget.source != sourceSnapshot) return;
-              setState(() {
-                _balanceTokens.remove(profileId);
-                _balanceLoadingProfiles.remove(profileId);
-                _balances[profileId] = balance;
-                _balanceErrors.remove(profileId);
-              });
+              if (!_accounts.any((a) => a.id == profileId && a.enabled)) {
+                return;
+              }
+              setState(() => _balances[profileId] = balance);
             },
           ),
         ),
@@ -659,6 +624,8 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
     if (target.profileId == VeneraLibrary.guestProfileId) return;
     if (_igneousLoadingProfiles.contains(profileId)) return;
 
+    final sourceSnapshot = widget.source;
+    final fallbackName = _displayName(account);
     final token = ++_ehRequestSeq;
     setState(() {
       _igneousTokens[profileId] = token;
@@ -668,8 +635,12 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
     });
     try {
       final issued = await VeneraLibrary.instance.refreshIgneous(target);
-      if (!mounted || _igneousTokens[profileId] != token) return;
-      final name = _displayName(account);
+      if (!mounted ||
+          widget.source != sourceSnapshot ||
+          _igneousTokens[profileId] != token) {
+        return;
+      }
+      final name = _currentDisplayName(profileId, fallbackName);
       setState(() {
         _igneousResults[profileId] = _EhIgneousRefreshView(
           issued: issued,
@@ -682,15 +653,22 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
         issued ? '「$name」刷新 igneous：已获取站点签发值' : '「$name」刷新 igneous：站点未签发',
       );
     } catch (e) {
-      if (!mounted || _igneousTokens[profileId] != token) return;
+      if (!mounted ||
+          widget.source != sourceSnapshot ||
+          _igneousTokens[profileId] != token) {
+        return;
+      }
       final msg = _safeEhErrorText(e);
+      final name = _currentDisplayName(profileId, fallbackName);
       setState(() {
         _igneousResults.remove(profileId);
         _igneousErrors[profileId] = msg;
       });
-      _showSnack('「${_displayName(account)}」刷新 igneous 失败：$msg', isError: true);
+      _showSnack('「$name」刷新 igneous 失败：$msg', isError: true);
     } finally {
-      if (mounted && _igneousTokens[profileId] == token) {
+      if (mounted &&
+          widget.source == sourceSnapshot &&
+          _igneousTokens[profileId] == token) {
         setState(() => _igneousLoadingProfiles.remove(profileId));
       }
     }
@@ -742,22 +720,17 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       signedIn: _signedInMap[id] ?? false,
       proxySummary: _proxySummaryMap[id],
       loadingCaps: _loadingCaps && _capabilities == null,
-      canFormLogin: _canFormLogin,
-      canWebLogin: _canWebLogin,
+      canLogin: _supportsAnyLogin,
+      webOnlyLogin: !_canFormLogin && _canWebLogin,
       busy: _busy,
       siteCheck: _siteChecks[id],
-      balance: _balances[id],
-      balanceError: _balanceErrors[id],
-      loadingBalance: _balanceLoadingProfiles.contains(id),
       igneousRefresh: _igneousResults[id],
       igneousError: _igneousErrors[id],
       refreshingIgneous: _igneousLoadingProfiles.contains(id),
       onSelect: () => _selectAccount(account),
       onToggleEnabled: (enabled) => _toggleAccountEnabled(account, enabled),
-      onFormLogin: () => _openLoginPage(account, web: false),
-      onWebLogin: () => _openLoginPage(account, web: true),
-      onSiteCheck: () => _openEhInspectPage(account),
-      onFetchBalance: () => _fetchBalance(account),
+      onLogin: () => _openLoginPage(account),
+      onInspect: () => _openEhInspectPage(account),
       onRefreshIgneous: () => _refreshIgneous(account),
       onLogout: () => _confirmLogout(account),
       onProxy: () => _openProxyDialog(account),
@@ -866,18 +839,12 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
             const SizedBox(height: 6),
             Text(
               hasDisabled
-                  ? '当前没有已启用的账号，访客不提供登录。可新建账号或在下方重新启用。'
-                  : '暂无可用账号，访客不提供登录。新建账号后会自动切换。',
+                  ? '当前没有已启用的账号，访客模式不提供登录。可在下方启用账号，或通过右上角新建账号。'
+                  : '暂无可用账号，访客模式不提供登录。新建账号后将自动切换。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: cs.onSecondaryContainer,
                 height: 1.45,
               ),
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: _busy ? null : _openCreateDialog,
-              icon: const Icon(Icons.add, size: 18),
-              label: const Text('新建账号'),
             ),
           ],
         ),
@@ -919,7 +886,7 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
             ),
             const SizedBox(height: 10),
             FilledButton.tonalIcon(
-              onPressed: _loadingCaps ? null : _loadCapabilities,
+              onPressed: _loadingCaps || _busy ? null : _loadCapabilities,
               icon: const Icon(Icons.refresh, size: 17),
               label: const Text('重试'),
             ),
@@ -975,7 +942,10 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isWide = MediaQuery.sizeOf(context).width >= 600;
+    final useTextCreateAction =
+        isWide && MediaQuery.textScalerOf(context).scale(14) <= 18;
     final horizontalPadding = isWide ? 24.0 : 16.0;
+    final hasRefreshError = _capsError != null || _legacyError != null;
     final showNoLoginHint =
         !_loadingCaps &&
         _capsError == null &&
@@ -985,91 +955,155 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       (a) => a.enabled && _activeSource.profileId == a.id,
     );
 
-    return WorkspacePage(
-      title: '账号管理',
-      actions: [
-        IconButton(
-          onPressed: _loadingCaps || _busy ? null : _refreshAll,
-          tooltip: '刷新',
-          icon: const Icon(Icons.refresh, size: 20),
-        ),
-        if (isWide)
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton.tonalIcon(
-              onPressed: _busy ? null : _openCreateDialog,
-              icon: const Icon(Icons.add, size: 18),
-              label: const Text('新建账号'),
+    return Theme(
+      data: theme.copyWith(materialTapTargetSize: MaterialTapTargetSize.padded),
+      child: WorkspacePage(
+        title: '账号管理',
+        actions: [
+          if (!hasRefreshError)
+            IconButton(
+              onPressed: _loadingCaps || _busy ? null : _refreshAll,
+              tooltip: '刷新',
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              icon: const Icon(Icons.refresh, size: 20),
             ),
-          )
-        else
-          IconButton(
-            onPressed: _busy ? null : _openCreateDialog,
-            tooltip: '新建账号',
-            icon: const Icon(Icons.add),
-          ),
-      ],
-      body: Stack(
-        children: [
-          ListView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: EdgeInsets.fromLTRB(
-              horizontalPadding,
-              16,
-              horizontalPadding,
-              24,
-            ),
-            children: [
-              if (_isGuestActive) ...[
-                _buildGuestBanner(context),
-                const SizedBox(height: 12),
-              ],
-              if (_capsError != null) ...[
-                _buildCapsErrorBanner(context),
-                const SizedBox(height: 12),
-              ] else if (showNoLoginHint) ...[
+          if (_accounts.isNotEmpty)
+            if (useTextCreateAction)
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: FilledButton.tonalIcon(
+                  onPressed: _busy ? null : _openCreateDialog,
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建账号'),
+                ),
+              )
+            else
+              IconButton(
+                onPressed: _busy ? null : _openCreateDialog,
+                tooltip: '新建账号',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                icon: const Icon(Icons.add),
+              ),
+        ],
+        body: Stack(
+          children: [
+            ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.fromLTRB(
+                horizontalPadding,
+                16,
+                horizontalPadding,
+                24,
+              ),
+              children: [
+                if (_isGuestActive) ...[
+                  _buildGuestBanner(context),
+                  const SizedBox(height: 12),
+                ],
+                if (_capsError != null) ...[
+                  _buildCapsErrorBanner(context),
+                  const SizedBox(height: 12),
+                ] else if (showNoLoginHint) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+                    child: Text(
+                      '该图源无需登录，仍可按需管理与切换多账号档案。',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                        height: 1.45,
+                      ),
+                    ),
+                  ),
+                ],
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
                   child: Text(
-                    '该图源无需登录，仍可按需管理与切换多账号档案。',
-                    style: theme.textTheme.bodySmall?.copyWith(
+                    widget.source.name,
+                    style: theme.textTheme.titleSmall?.copyWith(
                       color: cs.onSurfaceVariant,
-                      height: 1.45,
                     ),
                   ),
                 ),
+                if (_accounts.isEmpty)
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: _buildEmptyState(context),
+                  )
+                else
+                  for (var i = 0; i < _accounts.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 8),
+                    Material(
+                      color: i == currentIndex
+                          ? Colors.transparent
+                          : cs.surfaceContainerLow,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: i == currentIndex
+                            ? BorderSide.none
+                            : BorderSide(color: cs.outlineVariant),
+                      ),
+                      clipBehavior: i == currentIndex
+                          ? Clip.none
+                          : Clip.antiAlias,
+                      child: _buildAccountCard(
+                        _accounts[i],
+                        isCurrent: i == currentIndex,
+                      ),
+                    ),
+                  ],
+                if (_isEhGallery &&
+                    (_legacyError != null || _legacyAccounts.isNotEmpty)) ...[
+                  const SizedBox(height: 16),
+                  _buildLegacyAccountsSection(context),
+                ],
               ],
-              WorkspaceSection(
-                title: widget.source.name,
-                children: _accounts.isEmpty
-                    ? [_buildEmptyState(context)]
-                    : [
-                        for (var i = 0; i < _accounts.length; i++)
-                          _buildAccountCard(
-                            _accounts[i],
-                            isCurrent: i == currentIndex,
-                          ),
-                      ],
-              ),
-              if (_isEhGallery &&
-                  (_legacyError != null || _legacyAccounts.isNotEmpty)) ...[
-                const SizedBox(height: 16),
-                _buildLegacyAccountsSection(context),
-              ],
-            ],
-          ),
-          if (_loadingCaps ||
-              _mutating ||
-              _balanceLoadingProfiles.isNotEmpty ||
-              _igneousLoadingProfiles.isNotEmpty)
-            const Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: LinearProgressIndicator(minHeight: 2),
             ),
-        ],
+            if (_loadingCaps || _mutating || _igneousLoadingProfiles.isNotEmpty)
+              const Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: LinearProgressIndicator(
+                  minHeight: 2,
+                  semanticsLabel: '加载中',
+                ),
+              ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+enum _AccountMenuAction { proxy, rename, logout, remove }
+
+class _AccountMenuItemRow extends StatelessWidget {
+  const _AccountMenuItemRow({
+    required this.icon,
+    required this.label,
+    this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveColor = color ?? Theme.of(context).colorScheme.onSurface;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 18, color: effectiveColor),
+        const SizedBox(width: 12),
+        Flexible(
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(color: effectiveColor),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1085,22 +1119,17 @@ class _AccountCard extends StatelessWidget {
     required this.signedIn,
     required this.proxySummary,
     required this.loadingCaps,
-    required this.canFormLogin,
-    required this.canWebLogin,
+    required this.canLogin,
+    required this.webOnlyLogin,
     required this.busy,
     this.siteCheck,
-    this.balance,
-    this.balanceError,
-    this.loadingBalance = false,
     this.igneousRefresh,
     this.igneousError,
     this.refreshingIgneous = false,
     required this.onSelect,
     required this.onToggleEnabled,
-    required this.onFormLogin,
-    required this.onWebLogin,
-    this.onSiteCheck,
-    this.onFetchBalance,
+    required this.onLogin,
+    this.onInspect,
     this.onRefreshIgneous,
     required this.onLogout,
     required this.onProxy,
@@ -1116,211 +1145,116 @@ class _AccountCard extends StatelessWidget {
   final bool signedIn;
   final String? proxySummary;
   final bool loadingCaps;
-  final bool canFormLogin;
-  final bool canWebLogin;
+  final bool canLogin;
+  final bool webOnlyLogin;
   final bool busy;
   final _EhSiteCheckView? siteCheck;
-  final _EhBalanceView? balance;
-  final String? balanceError;
-  final bool loadingBalance;
   final _EhIgneousRefreshView? igneousRefresh;
   final String? igneousError;
   final bool refreshingIgneous;
   final VoidCallback onSelect;
   final ValueChanged<bool> onToggleEnabled;
-  final VoidCallback onFormLogin;
-  final VoidCallback onWebLogin;
-  final VoidCallback? onSiteCheck;
-  final VoidCallback? onFetchBalance;
+  final VoidCallback onLogin;
+  final VoidCallback? onInspect;
   final VoidCallback? onRefreshIgneous;
   final VoidCallback onLogout;
   final VoidCallback onProxy;
   final VoidCallback onRename;
   final VoidCallback onRemove;
 
-  Widget _buildInlineError(
-    BuildContext context, {
-    required String message,
-    required VoidCallback? onRetry,
-  }) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: cs.errorContainer,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: cs.error.withAlpha(90)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.error_outline, size: 17, color: cs.onErrorContainer),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              message,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cs.onErrorContainer,
-                height: 1.4,
-              ),
-            ),
-          ),
-          if (onRetry != null) ...[
-            const SizedBox(width: 8),
-            TextButton(onPressed: onRetry, child: const Text('重试')),
-          ],
-        ],
-      ),
-    );
-  }
-
   Widget? _buildEhStatusPanel(BuildContext context) {
     if (!isEhGallery || !account.enabled) return null;
-    final siteCheck = this.siteCheck;
-    final balance = this.balance;
-    final balanceError = this.balanceError;
-    final igneousRefresh = this.igneousRefresh;
-    final igneousError = this.igneousError;
-    final hasAny =
-        siteCheck != null ||
-        loadingBalance ||
-        balanceError != null ||
-        balance != null ||
-        refreshingIgneous ||
-        igneousError != null ||
-        igneousRefresh != null;
-    if (!hasAny) return null;
+    final check = siteCheck;
+    final igneous = igneousRefresh;
+    final igneousErr = igneousError;
+    if (check == null && igneousErr == null && igneous == null) {
+      return null;
+    }
 
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final items = <Widget>[];
 
-    if (siteCheck != null) {
-      final checkedUsername = siteCheck.username?.trim() ?? '';
-      items.add(
-        Text(
-          '最近校验：${siteCheck.loggedIn ? '登录有效' : '登录无效'}'
-          '${checkedUsername.isNotEmpty ? '（$checkedUsername）' : ''}'
-          ' · ExHentai ${siteCheck.exhentaiOk ? '可用' : '不可用'}'
-          ' · ${_formatInspectTime(siteCheck.checkedAt)}',
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: cs.onSurface,
-            height: 1.4,
-          ),
-        ),
-      );
-    }
-
-    if (loadingBalance) {
+    if (check != null) {
+      final checkedUsername = check.username?.trim() ?? '';
+      final loginUndetermined = !check.loggedIn && !check.loginDetermined;
+      final statusIcon = check.loggedIn
+          ? Icons.verified_user_outlined
+          : (loginUndetermined
+                ? Icons.help_outline
+                : Icons.warning_amber_outlined);
+      final statusColor = check.loggedIn
+          ? cs.primary
+          : (loginUndetermined ? cs.onSurfaceVariant : cs.error);
+      final loginSummary = check.loggedIn
+          ? '登录有效'
+          : (loginUndetermined ? '登录状态未能确认' : '已确认未登录');
       items.add(
         Row(
-          children: [
-            const SizedBox(
-              width: 15,
-              height: 15,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '正在查询余额…',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: cs.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    } else if (balanceError != null) {
-      items.add(
-        _buildInlineError(
-          context,
-          message: '余额查询失败：$balanceError',
-          onRetry: busy ? null : onFetchBalance,
-        ),
-      );
-    } else if (balance != null) {
-      items.add(
-        Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                _EhMetricChip(label: 'GP', value: balance.gp ?? '未获取'),
-                _EhMetricChip(
-                  label: 'Credits',
-                  value: balance.credits ?? '未获取',
-                ),
-                if (balance.hath != null)
-                  _EhMetricChip(label: 'Hath', value: balance.hath!),
-              ],
-            ),
-            if (balance.notes.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(
-                _redactCookieTokens(balance.notes.join('；')),
+            Icon(statusIcon, size: 16, color: statusColor),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '最近检查：$loginSummary'
+                '${checkedUsername.isNotEmpty ? '（$checkedUsername）' : ''}'
+                ' · ExHentai ${check.exhentaiOk ? '可用' : '未证实'}'
+                ' · ${_formatInspectTime(check.checkedAt)}',
                 style: theme.textTheme.bodySmall?.copyWith(
-                  color: cs.onSurfaceVariant,
+                  color: cs.onSurface,
                   height: 1.4,
                 ),
               ),
-            ],
+            ),
           ],
         ),
       );
     }
 
-    if (refreshingIgneous) {
+    if (igneousErr != null) {
       items.add(
-        Row(
-          children: [
-            const SizedBox(
-              width: 15,
-              height: 15,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '正在刷新 igneous…',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: cs.onSurfaceVariant,
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: cs.errorContainer,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: cs.error.withAlpha(90)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.error_outline, size: 17, color: cs.onErrorContainer),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '刷新 igneous 失败：$igneousErr',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: cs.onErrorContainer,
+                    height: 1.4,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
-    } else if (igneousError != null) {
-      items.add(
-        _buildInlineError(
-          context,
-          message: '刷新 igneous 失败：$igneousError',
-          onRetry: busy ? null : onRefreshIgneous,
-        ),
-      );
-    } else if (igneousRefresh != null) {
+    } else if (igneous != null) {
       items.add(
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Icon(
-              igneousRefresh.issued
-                  ? Icons.check_circle_outline
-                  : Icons.info_outline,
+              igneous.issued ? Icons.check_circle_outline : Icons.info_outline,
               size: 16,
-              color: igneousRefresh.issued ? cs.primary : cs.onSurfaceVariant,
+              color: igneous.issued ? cs.primary : cs.onSurfaceVariant,
             ),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
                 '刷新 igneous：'
-                '${igneousRefresh.issued ? '已获取站点签发值' : '站点未签发'}'
-                ' · ${_formatInspectTime(igneousRefresh.checkedAt)}',
+                '${igneous.issued ? '已获取站点签发值' : '站点未签发'}'
+                ' · ${_formatInspectTime(igneous.checkedAt)}',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: cs.onSurface,
                   height: 1.4,
@@ -1351,266 +1285,262 @@ class _AccountCard extends StatelessWidget {
     );
   }
 
+  Widget _buildLoginButton() {
+    final icon = Icon(webOnlyLogin ? Icons.public : Icons.login, size: 17);
+    final label = Text(signedIn ? '重新登录' : '账号登录');
+    final onPressed = busy ? null : onLogin;
+    if (isCurrent && !signedIn) {
+      return FilledButton.tonalIcon(
+        onPressed: onPressed,
+        icon: icon,
+        label: label,
+      );
+    }
+    return OutlinedButton.icon(onPressed: onPressed, icon: icon, label: label);
+  }
+
+  Widget _buildCheckAction() {
+    if (isEhGallery) {
+      return OutlinedButton.icon(
+        onPressed: busy ? null : onInspect,
+        icon: const Icon(Icons.fact_check_outlined, size: 17),
+        label: const Text('账号检查'),
+      );
+    }
+    return IgnorePointer(
+      ignoring: busy,
+      child: ExcludeFocus(
+        excluding: busy,
+        child: Opacity(
+          opacity: busy ? 0.5 : 1,
+          child: _SourceProbeButton(source: accountSource, account: true),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final bothLoginModes = canFormLogin && canWebLogin;
+    final isGuestProfile =
+        accountSource.profileId == VeneraLibrary.guestProfileId;
+    final canRunAccountActions = account.enabled && !isGuestProfile;
     final trimmedName = displayName.trim();
     final initial = trimmedName.isEmpty
         ? '?'
         : trimmedName.characters.first.toUpperCase();
-    final siteCheck = this.siteCheck;
-    final igneousRefresh = this.igneousRefresh;
     final ehStatusPanel = _buildEhStatusPanel(context);
 
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      decoration: BoxDecoration(
-        color: isCurrent ? cs.primaryContainer.withAlpha(56) : null,
-        borderRadius: BorderRadius.circular(12),
-        border: isCurrent
-            ? Border.all(color: cs.primary.withAlpha(140), width: 1.2)
-            : null,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              CircleAvatar(
-                radius: 18,
-                backgroundColor: account.enabled
-                    ? cs.primaryContainer
-                    : cs.surfaceContainerHighest,
-                foregroundColor: account.enabled
-                    ? cs.onPrimaryContainer
-                    : cs.onSurfaceVariant,
-                child: Text(
-                  initial,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: account.enabled
+    final actionButtons = <Widget>[
+      if (account.enabled && !isCurrent)
+        FilledButton.tonalIcon(
+          onPressed: busy ? null : onSelect,
+          icon: const Icon(Icons.check_circle_outline, size: 17),
+          label: const Text('设为当前'),
+        ),
+      if (canRunAccountActions && canLogin)
+        _buildLoginButton()
+      else if (canRunAccountActions && loadingCaps)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          child: Text(
+            '正在读取登录方式…',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        ),
+      if (canRunAccountActions) _buildCheckAction(),
+      if (canRunAccountActions && isEhGallery)
+        OutlinedButton.icon(
+          onPressed: busy || refreshingIgneous ? null : onRefreshIgneous,
+          icon: refreshingIgneous
+              ? const ExcludeSemantics(
+                  child: SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              : const Icon(Icons.refresh, size: 17),
+          label: Text(refreshingIgneous ? '刷新中…' : '刷新 igneous'),
+        ),
+    ];
+
+    return Semantics(
+      container: true,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        decoration: BoxDecoration(
+          color: isCurrent ? cs.primaryContainer.withAlpha(56) : null,
+          borderRadius: BorderRadius.circular(12),
+          border: isCurrent
+              ? Border.all(color: cs.primary.withAlpha(140), width: 1.2)
+              : null,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                ExcludeSemantics(
+                  child: CircleAvatar(
+                    radius: 18,
+                    backgroundColor: account.enabled
+                        ? cs.primaryContainer
+                        : cs.surfaceContainerHighest,
+                    foregroundColor: account.enabled
                         ? cs.onPrimaryContainer
                         : cs.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  displayName,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: account.enabled ? cs.onSurface : cs.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Tooltip(
-                message: account.enabled ? '停用账号' : '启用账号',
-                child: Switch(
-                  value: account.enabled,
-                  onChanged: busy ? null : onToggleEnabled,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              if (isCurrent)
-                _StatusBadge(
-                  label: '当前使用',
-                  icon: Icons.check_circle,
-                  backgroundColor: cs.primaryContainer,
-                  foregroundColor: cs.onPrimaryContainer,
-                ),
-              _StatusBadge(
-                label: account.enabled ? '已启用' : '已停用',
-                backgroundColor: cs.surface,
-                foregroundColor: account.enabled
-                    ? cs.onSurface
-                    : cs.onSurfaceVariant,
-                borderColor: cs.outlineVariant,
-              ),
-              _StatusBadge(
-                label: signedIn ? '已登录' : '未登录',
-                icon: signedIn ? Icons.verified_user_outlined : null,
-                backgroundColor: signedIn ? cs.secondaryContainer : cs.surface,
-                foregroundColor: signedIn
-                    ? cs.onSecondaryContainer
-                    : cs.onSurfaceVariant,
-                borderColor: signedIn ? null : cs.outlineVariant,
-              ),
-              if (proxySummary != null)
-                _StatusBadge(
-                  label: '独立代理：$proxySummary',
-                  icon: Icons.settings_ethernet,
-                  backgroundColor: cs.tertiaryContainer,
-                  foregroundColor: cs.onTertiaryContainer,
-                ),
-              if (isEhGallery && account.enabled && siteCheck != null) ...[
-                _StatusBadge(
-                  label: siteCheck.loggedIn ? '站点校验有效' : '站点校验无效',
-                  backgroundColor: siteCheck.loggedIn
-                      ? cs.primaryContainer
-                      : cs.errorContainer,
-                  foregroundColor: siteCheck.loggedIn
-                      ? cs.onPrimaryContainer
-                      : cs.onErrorContainer,
-                ),
-                _StatusBadge(
-                  label: siteCheck.exhentaiOk ? 'ExHentai 可用' : 'ExHentai 不可用',
-                  backgroundColor: siteCheck.exhentaiOk
-                      ? cs.secondaryContainer
-                      : cs.surface,
-                  foregroundColor: siteCheck.exhentaiOk
-                      ? cs.onSecondaryContainer
-                      : cs.onSurfaceVariant,
-                  borderColor: siteCheck.exhentaiOk ? null : cs.outlineVariant,
-                ),
-              ],
-              if (isEhGallery && account.enabled && igneousRefresh != null)
-                _StatusBadge(
-                  label: igneousRefresh.issued ? 'igneous 已签发' : 'igneous 未签发',
-                  backgroundColor: igneousRefresh.issued
-                      ? cs.secondaryContainer
-                      : cs.surface,
-                  foregroundColor: igneousRefresh.issued
-                      ? cs.onSecondaryContainer
-                      : cs.onSurfaceVariant,
-                  borderColor: igneousRefresh.issued ? null : cs.outlineVariant,
-                ),
-            ],
-          ),
-          if (ehStatusPanel != null) ...[
-            const SizedBox(height: 10),
-            ehStatusPanel,
-          ],
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (account.enabled && !isCurrent)
-                FilledButton.tonalIcon(
-                  onPressed: busy ? null : onSelect,
-                  icon: const Icon(Icons.check_circle_outline, size: 17),
-                  label: const Text('设为当前'),
-                ),
-              if (account.enabled && canFormLogin)
-                OutlinedButton.icon(
-                  onPressed: busy ? null : onFormLogin,
-                  icon: const Icon(Icons.login, size: 17),
-                  label: Text(signedIn ? '重新登录' : '账号登录'),
-                ),
-              if (account.enabled && canWebLogin)
-                OutlinedButton.icon(
-                  onPressed: busy ? null : onWebLogin,
-                  icon: const Icon(Icons.public, size: 17),
-                  label: Text(
-                    bothLoginModes
-                        ? (signedIn ? '网页重登' : '网页登录')
-                        : (signedIn ? '重新登录' : '网页登录'),
-                  ),
-                ),
-              if (account.enabled &&
-                  loadingCaps &&
-                  !canFormLogin &&
-                  !canWebLogin)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 6,
-                  ),
-                  child: Text(
-                    '正在读取登录方式...',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              if (account.enabled &&
-                  accountSource.profileId != VeneraLibrary.guestProfileId)
-                IgnorePointer(
-                  ignoring: busy,
-                  child: ExcludeFocus(
-                    excluding: busy,
-                    child: Opacity(
-                      opacity: busy ? 0.5 : 1,
-                      child: _SourceProbeButton(
-                        source: accountSource,
-                        account: true,
+                    child: Text(
+                      initial,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: account.enabled
+                            ? cs.onPrimaryContainer
+                            : cs.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                 ),
-              if (account.enabled && isEhGallery) ...[
-                OutlinedButton.icon(
-                  onPressed: busy ? null : onSiteCheck,
-                  icon: const Icon(Icons.fact_check_outlined, size: 17),
-                  label: const Text('站点校验'),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    displayName,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: account.enabled
+                          ? cs.onSurface
+                          : cs.onSurfaceVariant,
+                    ),
+                  ),
                 ),
-                OutlinedButton.icon(
-                  onPressed: busy || loadingBalance ? null : onFetchBalance,
-                  icon: loadingBalance
-                      ? const SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(
-                          Icons.account_balance_wallet_outlined,
-                          size: 17,
+                const SizedBox(width: 4),
+                Semantics(
+                  label: '$displayName 启用开关',
+                  child: Tooltip(
+                    message: account.enabled ? '停用账号' : '启用账号',
+                    child: Switch(
+                      value: account.enabled,
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
+                      onChanged: busy ? null : onToggleEnabled,
+                    ),
+                  ),
+                ),
+                PopupMenuButton<_AccountMenuAction>(
+                  enabled: !busy,
+                  tooltip: '更多操作',
+                  padding: const EdgeInsets.all(12),
+                  icon: const Icon(Icons.more_vert),
+                  onSelected: (action) {
+                    switch (action) {
+                      case _AccountMenuAction.proxy:
+                        onProxy();
+                      case _AccountMenuAction.rename:
+                        onRename();
+                      case _AccountMenuAction.logout:
+                        onLogout();
+                      case _AccountMenuAction.remove:
+                        onRemove();
+                    }
+                  },
+                  itemBuilder: (menuContext) =>
+                      <PopupMenuEntry<_AccountMenuAction>>[
+                        if (!isGuestProfile)
+                          const PopupMenuItem<_AccountMenuAction>(
+                            value: _AccountMenuAction.proxy,
+                            child: _AccountMenuItemRow(
+                              icon: Icons.settings_ethernet,
+                              label: '独立代理',
+                            ),
+                          ),
+                        const PopupMenuItem<_AccountMenuAction>(
+                          value: _AccountMenuAction.rename,
+                          child: _AccountMenuItemRow(
+                            icon: Icons.edit_outlined,
+                            label: '重命名',
+                          ),
                         ),
-                  label: Text(loadingBalance ? '查询中...' : '查询余额'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: busy || refreshingIgneous
-                      ? null
-                      : onRefreshIgneous,
-                  icon: refreshingIgneous
-                      ? const SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.refresh, size: 17),
-                  label: Text(refreshingIgneous ? '刷新中...' : '刷新 igneous'),
+                        if (signedIn && !isGuestProfile)
+                          const PopupMenuItem<_AccountMenuAction>(
+                            value: _AccountMenuAction.logout,
+                            child: _AccountMenuItemRow(
+                              icon: Icons.logout,
+                              label: '退出登录',
+                            ),
+                          ),
+                        const PopupMenuDivider(),
+                        PopupMenuItem<_AccountMenuAction>(
+                          value: _AccountMenuAction.remove,
+                          child: _AccountMenuItemRow(
+                            icon: Icons.delete_outline,
+                            label: '删除账号',
+                            color: Theme.of(menuContext).colorScheme.error,
+                          ),
+                        ),
+                      ],
                 ),
               ],
-              if (signedIn)
-                TextButton.icon(
-                  onPressed: busy ? null : onLogout,
-                  icon: const Icon(Icons.logout, size: 17),
-                  label: const Text('退出登录'),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (isCurrent)
+                  _StatusBadge(
+                    label: '当前使用',
+                    icon: Icons.check_circle,
+                    backgroundColor: cs.primaryContainer,
+                    foregroundColor: cs.onPrimaryContainer,
+                  ),
+                if (!account.enabled)
+                  _StatusBadge(
+                    label: '已停用',
+                    icon: Icons.pause_circle_outline,
+                    backgroundColor: cs.surface,
+                    foregroundColor: cs.onSurfaceVariant,
+                    borderColor: cs.outlineVariant,
+                  ),
+                _StatusBadge(
+                  label: signedIn ? '已登录' : '未登录',
+                  icon: signedIn ? Icons.verified_user_outlined : null,
+                  backgroundColor: signedIn
+                      ? cs.secondaryContainer
+                      : cs.surface,
+                  foregroundColor: signedIn
+                      ? cs.onSecondaryContainer
+                      : cs.onSurfaceVariant,
+                  borderColor: signedIn ? null : cs.outlineVariant,
                 ),
-              TextButton.icon(
-                onPressed: busy ? null : onProxy,
-                icon: const Icon(Icons.settings_ethernet, size: 17),
-                label: const Text('独立代理'),
-              ),
-              TextButton.icon(
-                onPressed: busy ? null : onRename,
-                icon: const Icon(Icons.edit_outlined, size: 17),
-                label: const Text('改名'),
-              ),
-              TextButton.icon(
-                style: TextButton.styleFrom(foregroundColor: cs.error),
-                onPressed: busy ? null : onRemove,
-                icon: const Icon(Icons.delete_outline, size: 17),
-                label: const Text('删除'),
+                if (proxySummary != null)
+                  _StatusBadge(
+                    label: '独立代理：$proxySummary',
+                    icon: Icons.settings_ethernet,
+                    backgroundColor: cs.tertiaryContainer,
+                    foregroundColor: cs.onTertiaryContainer,
+                  ),
+              ],
+            ),
+            if (ehStatusPanel != null) ...[
+              const SizedBox(height: 10),
+              ehStatusPanel,
+            ],
+            if (actionButtons.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: actionButtons,
               ),
             ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1638,7 +1568,7 @@ class _StatusBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: backgroundColor,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(10),
         border: borderColor != null ? Border.all(color: borderColor!) : null,
       ),
       child: Row(
@@ -1651,8 +1581,7 @@ class _StatusBadge extends StatelessWidget {
           Flexible(
             child: Text(
               label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              softWrap: true,
               style: theme.textTheme.labelSmall?.copyWith(
                 color: foregroundColor,
                 fontWeight: FontWeight.w500,
@@ -1743,46 +1672,58 @@ class _AccountNameDialogState extends State<_AccountNameDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return AlertDialog(
-      title: Text(widget.title),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: _ctrl,
-                autofocus: true,
-                enabled: !_saving,
-                onSubmitted: (_) => _submit(),
-                decoration: InputDecoration(
-                  isDense: true,
-                  border: const OutlineInputBorder(),
-                  labelText: '账号名称',
-                  hintText: widget.hintText,
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Theme(
+      data: theme.copyWith(materialTapTargetSize: MaterialTapTargetSize.padded),
+      child: AlertDialog(
+        title: Text(widget.title),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: _ctrl,
+                  autofocus: true,
+                  enabled: !_saving,
+                  onChanged: (_) {
+                    if (_error != null) {
+                      setState(() => _error = null);
+                    }
+                  },
+                  onSubmitted: (_) => _submit(),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                    labelText: '账号名称',
+                    hintText: widget.hintText,
+                  ),
                 ),
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 10),
-                Text(_error!, style: TextStyle(color: cs.error, height: 1.35)),
+                if (_error != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    _error!,
+                    style: TextStyle(color: cs.error, height: 1.35),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: _saving ? null : _submit,
+            child: Text(_saving ? '处理中…' : widget.confirmLabel),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: _saving ? null : _submit,
-          child: Text(_saving ? '处理中...' : widget.confirmLabel),
-        ),
-      ],
     );
   }
 }
@@ -1790,6 +1731,7 @@ class _AccountNameDialogState extends State<_AccountNameDialog> {
 class _EhSiteCheckView {
   const _EhSiteCheckView({
     required this.loggedIn,
+    required this.loginDetermined,
     required this.username,
     required this.exhentaiOk,
     required this.notes,
@@ -1797,6 +1739,7 @@ class _EhSiteCheckView {
   });
 
   final bool loggedIn;
+  final bool loginDetermined;
   final String? username;
   final bool exhentaiOk;
   final List<String> notes;
@@ -1826,46 +1769,6 @@ class _EhIgneousRefreshView {
 
   final bool issued;
   final DateTime checkedAt;
-}
-
-class _EhMetricChip extends StatelessWidget {
-  const _EhMetricChip({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: cs.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: cs.outlineVariant.withAlpha(130)),
-      ),
-      child: Text.rich(
-        TextSpan(
-          children: [
-            TextSpan(
-              text: '$label ',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: cs.onSurfaceVariant,
-              ),
-            ),
-            TextSpan(
-              text: value,
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: cs.onSurface,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 class _EhBalanceTile extends StatelessWidget {
@@ -1900,10 +1803,12 @@ class _EhBalanceTile extends StatelessWidget {
             children: [
               Icon(icon, size: 15, color: cs.onSurfaceVariant),
               const SizedBox(width: 4),
-              Text(
-                label,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: cs.onSurfaceVariant,
+              Flexible(
+                child: Text(
+                  label,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
                 ),
               ),
             ],
@@ -1943,86 +1848,117 @@ class _LegacyAccountTile extends StatelessWidget {
     final displayName = trimmed.isEmpty ? '未命名账号' : trimmed;
     final initial = displayName.characters.first.toUpperCase();
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          CircleAvatar(
-            radius: 17,
-            backgroundColor: account.enabled
-                ? cs.secondaryContainer
-                : cs.surfaceContainerHighest,
-            foregroundColor: account.enabled
+    final infoColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          displayName,
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            _StatusBadge(
+              label: account.enabled ? '原状态：已启用' : '原状态：已停用',
+              backgroundColor: cs.surface,
+              foregroundColor: account.enabled
+                  ? cs.onSurface
+                  : cs.onSurfaceVariant,
+              borderColor: cs.outlineVariant,
+            ),
+            if (account.exhentaiOk == true)
+              _StatusBadge(
+                label: 'ExHentai 可用',
+                backgroundColor: cs.secondaryContainer,
+                foregroundColor: cs.onSecondaryContainer,
+              )
+            else if (account.exhentaiOk == false)
+              _StatusBadge(
+                label: 'ExHentai 不可用',
+                backgroundColor: cs.surface,
+                foregroundColor: cs.onSurfaceVariant,
+                borderColor: cs.outlineVariant,
+              ),
+          ],
+        ),
+      ],
+    );
+
+    final importButton = FilledButton.tonalIcon(
+      onPressed: busy ? null : onImport,
+      icon: importing
+          ? const ExcludeSemantics(
+              child: SizedBox(
+                width: 15,
+                height: 15,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            )
+          : const Icon(Icons.download_outlined, size: 17),
+      label: Text(importing ? '导入中…' : '导入'),
+    );
+
+    final avatar = ExcludeSemantics(
+      child: CircleAvatar(
+        radius: 17,
+        backgroundColor: account.enabled
+            ? cs.secondaryContainer
+            : cs.surfaceContainerHighest,
+        foregroundColor: account.enabled
+            ? cs.onSecondaryContainer
+            : cs.onSurfaceVariant,
+        child: Text(
+          initial,
+          style: theme.textTheme.titleSmall?.copyWith(
+            color: account.enabled
                 ? cs.onSecondaryContainer
                 : cs.onSurfaceVariant,
-            child: Text(
-              initial,
-              style: theme.textTheme.titleSmall?.copyWith(
-                color: account.enabled
-                    ? cs.onSecondaryContainer
-                    : cs.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
+            fontWeight: FontWeight.w600,
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+        ),
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stackAction =
+              constraints.maxWidth < 380 ||
+              MediaQuery.textScalerOf(context).scale(14) > 18;
+          if (stackAction) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  displayName,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _StatusBadge(
-                      label: account.enabled ? '原状态：已启用' : '原状态：已停用',
-                      backgroundColor: cs.surface,
-                      foregroundColor: account.enabled
-                          ? cs.onSurface
-                          : cs.onSurfaceVariant,
-                      borderColor: cs.outlineVariant,
-                    ),
-                    if (account.exhentaiOk == true)
-                      _StatusBadge(
-                        label: 'ExHentai 可用',
-                        backgroundColor: cs.secondaryContainer,
-                        foregroundColor: cs.onSecondaryContainer,
-                      )
-                    else if (account.exhentaiOk == false)
-                      _StatusBadge(
-                        label: 'ExHentai 不可用',
-                        backgroundColor: cs.surface,
-                        foregroundColor: cs.onSurfaceVariant,
-                        borderColor: cs.outlineVariant,
-                      ),
+                    avatar,
+                    const SizedBox(width: 12),
+                    Expanded(child: infoColumn),
                   ],
                 ),
+                const SizedBox(height: 10),
+                Align(alignment: Alignment.centerLeft, child: importButton),
               ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          FilledButton.tonalIcon(
-            onPressed: busy ? null : onImport,
-            icon: importing
-                ? const SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.download_outlined, size: 17),
-            label: Text(importing ? '导入中...' : '导入'),
-          ),
-        ],
+            );
+          }
+          return Row(
+            children: [
+              avatar,
+              const SizedBox(width: 12),
+              Expanded(child: infoColumn),
+              const SizedBox(width: 10),
+              importButton,
+            ],
+          );
+        },
       ),
     );
   }
@@ -2034,8 +1970,6 @@ class _EhAccountInspectPage extends StatefulWidget {
     required this.accountLabel,
     this.initialSiteCheck,
     this.initialBalance,
-    this.runSiteCheckOnInit = true,
-    this.runBalanceCheckOnInit = false,
     this.onSiteCheckUpdated,
     this.onBalanceUpdated,
   });
@@ -2044,8 +1978,6 @@ class _EhAccountInspectPage extends StatefulWidget {
   final String accountLabel;
   final _EhSiteCheckView? initialSiteCheck;
   final _EhBalanceView? initialBalance;
-  final bool runSiteCheckOnInit;
-  final bool runBalanceCheckOnInit;
   final ValueChanged<_EhSiteCheckView>? onSiteCheckUpdated;
   final ValueChanged<_EhBalanceView>? onBalanceUpdated;
 
@@ -2071,17 +2003,14 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
     super.initState();
     _siteCheck = widget.initialSiteCheck;
     _balance = widget.initialBalance;
-    if (widget.runSiteCheckOnInit) {
+    if (_siteCheck == null) {
       _siteLoading = true;
       _runSiteCheck(initial: true);
-    }
-    if (widget.runBalanceCheckOnInit) {
-      _balanceLoading = true;
-      _runBalanceCheck(initial: true);
     }
   }
 
   Future<void> _runSiteCheck({bool initial = false}) async {
+    if (!initial && _siteLoading) return;
     final epoch = ++_siteEpoch;
     if (!initial) {
       if (!mounted) return;
@@ -2101,6 +2030,7 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
       if (!mounted || epoch != _siteEpoch) return;
       final view = _EhSiteCheckView(
         loggedIn: result.loggedIn,
+        loginDetermined: result.loginDetermined,
         username: result.username,
         exhentaiOk: result.exhentaiOk,
         notes: List<String>.unmodifiable(result.notes),
@@ -2121,20 +2051,15 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
     }
   }
 
-  Future<void> _runBalanceCheck({bool initial = false}) async {
+  Future<void> _runBalanceCheck() async {
+    if (_balanceLoading) return;
     final epoch = ++_balanceEpoch;
-    if (!initial) {
-      if (!mounted) return;
-      setState(() {
-        _balanceLoading = true;
-        _balanceError = null;
-      });
-    }
+    if (!mounted) return;
+    setState(() {
+      _balanceLoading = true;
+      _balanceError = null;
+    });
     try {
-      if (initial) {
-        await Future<void>.microtask(() {});
-        if (!mounted || epoch != _balanceEpoch) return;
-      }
       final result = await VeneraLibrary.instance.galleryBalance(widget.target);
       if (!mounted || epoch != _balanceEpoch) return;
       final view = _EhBalanceView(
@@ -2160,15 +2085,6 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
     }
   }
 
-  void _runAll() {
-    if (!_siteLoading) {
-      _runSiteCheck();
-    }
-    if (!_balanceLoading) {
-      _runBalanceCheck();
-    }
-  }
-
   Widget _buildDetailRow(
     BuildContext context, {
     required String label,
@@ -2177,32 +2093,74 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
   }) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final labelText = Text(
+      label,
+      style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+    );
+    final valueText = Text(
+      value,
+      style: theme.textTheme.bodyMedium?.copyWith(
+        color: valueColor ?? cs.onSurface,
+        fontWeight: FontWeight.w500,
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 108,
-            child: Text(
-              label,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cs.onSurfaceVariant,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              value,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: valueColor ?? cs.onSurface,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stack =
+              constraints.maxWidth < 320 ||
+              MediaQuery.textScalerOf(context).scale(14) > 18;
+          if (stack) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [labelText, const SizedBox(height: 2), valueText],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: 108, child: labelText),
+              const SizedBox(width: 8),
+              Expanded(child: valueText),
+            ],
+          );
+        },
       ),
+    );
+  }
+
+  Widget _buildSectionActionButton({
+    required bool loading,
+    required bool emphasized,
+    required VoidCallback onPressed,
+    required IconData icon,
+    required String label,
+  }) {
+    final buttonIcon = loading
+        ? const ExcludeSemantics(
+            child: SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          )
+        : Icon(icon, size: 17);
+    final buttonLabel = Text(label);
+    final handler = loading ? null : onPressed;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: emphasized
+          ? FilledButton.tonalIcon(
+              onPressed: handler,
+              icon: buttonIcon,
+              label: buttonLabel,
+            )
+          : OutlinedButton.icon(
+              onPressed: handler,
+              icon: buttonIcon,
+              label: buttonLabel,
+            ),
     );
   }
 
@@ -2211,9 +2169,46 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
     final cs = theme.colorScheme;
     final checked = _siteCheck;
     final username = checked?.username?.trim() ?? '';
+    final isLoggedIn = checked?.loggedIn ?? false;
+    final loginUndetermined =
+        checked != null && !isLoggedIn && !checked.loginDetermined;
+    final statusBg = isLoggedIn
+        ? cs.primaryContainer
+        : (loginUndetermined ? cs.surfaceContainerHighest : cs.errorContainer);
+    final statusBorder = loginUndetermined
+        ? Border.all(color: cs.outlineVariant.withAlpha(110))
+        : null;
+    final statusIcon = isLoggedIn
+        ? Icons.verified_user_outlined
+        : (loginUndetermined
+              ? Icons.help_outline
+              : Icons.warning_amber_outlined);
+    final statusIconColor = isLoggedIn
+        ? cs.onPrimaryContainer
+        : (loginUndetermined ? cs.onSurfaceVariant : cs.onErrorContainer);
+    final statusTitleColor = isLoggedIn
+        ? cs.onPrimaryContainer
+        : (loginUndetermined ? cs.onSurface : cs.onErrorContainer);
+    final statusBodyColor = isLoggedIn
+        ? cs.onPrimaryContainer
+        : (loginUndetermined ? cs.onSurfaceVariant : cs.onErrorContainer);
+    final statusTitle = isLoggedIn
+        ? '登录状态有效'
+        : (loginUndetermined ? '登录状态未能确认' : '已确认未登录');
+    final statusDescription = isLoggedIn
+        ? (username.isNotEmpty ? '已识别站点账号：$username' : 'E-Hentai 会话检查通过')
+        : (loginUndetermined
+              ? '网络或站点暂时无法验证登录状态，不代表已退出，请稍后重试或检查代理设置。'
+              : '已确认当前未登录 E-Hentai，可重新登录或重新导入 Cookie。');
+    final loginRowValue = isLoggedIn
+        ? '有效'
+        : (loginUndetermined ? '未能确认' : '已确认未登录');
+    final loginRowColor = isLoggedIn
+        ? cs.primary
+        : (loginUndetermined ? cs.onSurfaceVariant : cs.error);
 
     return WorkspaceSection(
-      title: '站点访问校验',
+      title: '站点登录与访问',
       children: [
         Padding(
           padding: const EdgeInsets.all(14),
@@ -2221,23 +2216,11 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (_siteLoading)
-                Row(
-                  children: [
-                    const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2.2),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        '正在校验 E-Hentai 登录状态与 ExHentai 访问权限…',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ),
-                  ],
+                Text(
+                  '正在检查 E-Hentai 登录状态与 ExHentai 访问权限…',
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
                 )
-              else if (_siteError != null) ...[
+              else if (_siteError != null)
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -2256,7 +2239,7 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          '站点校验失败：$_siteError',
+                          '站点检查失败：$_siteError',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: cs.onErrorContainer,
                             height: 1.45,
@@ -2265,61 +2248,36 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: FilledButton.tonalIcon(
-                    onPressed: _runSiteCheck,
-                    icon: const Icon(Icons.refresh, size: 17),
-                    label: const Text('重新校验'),
-                  ),
-                ),
-              ] else if (checked != null) ...[
+                )
+              else if (checked != null) ...[
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: checked.loggedIn
-                        ? cs.primaryContainer
-                        : cs.errorContainer,
+                    color: statusBg,
                     borderRadius: BorderRadius.circular(12),
+                    border: statusBorder,
                   ),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        checked.loggedIn
-                            ? Icons.verified_user_outlined
-                            : Icons.warning_amber_outlined,
-                        size: 22,
-                        color: checked.loggedIn
-                            ? cs.onPrimaryContainer
-                            : cs.onErrorContainer,
-                      ),
+                      Icon(statusIcon, size: 22, color: statusIconColor),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              checked.loggedIn ? '登录状态有效' : '登录状态无效',
+                              statusTitle,
                               style: theme.textTheme.titleSmall?.copyWith(
-                                color: checked.loggedIn
-                                    ? cs.onPrimaryContainer
-                                    : cs.onErrorContainer,
+                                color: statusTitleColor,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              checked.loggedIn
-                                  ? (username.isNotEmpty
-                                        ? '已识别站点账号：$username'
-                                        : 'E-Hentai 会话校验通过')
-                                  : '未能通过 E-Hentai 登录校验，请重新登录或重新导入 Cookie。',
+                              statusDescription,
                               style: theme.textTheme.bodySmall?.copyWith(
-                                color: checked.loggedIn
-                                    ? cs.onPrimaryContainer
-                                    : cs.onErrorContainer,
+                                color: statusBodyColor,
                                 height: 1.4,
                               ),
                             ),
@@ -2333,22 +2291,22 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                 _buildDetailRow(
                   context,
                   label: 'E-Hentai 登录',
-                  value: checked.loggedIn ? '有效' : '无效',
-                  valueColor: checked.loggedIn ? cs.primary : cs.error,
+                  value: loginRowValue,
+                  valueColor: loginRowColor,
                 ),
                 if (username.isNotEmpty)
                   _buildDetailRow(context, label: '用户名', value: username),
                 _buildDetailRow(
                   context,
                   label: 'ExHentai 访问',
-                  value: checked.exhentaiOk ? '可用' : '不可用',
+                  value: checked.exhentaiOk ? '可用' : '本次检查未证实',
                   valueColor: checked.exhentaiOk
                       ? cs.primary
                       : cs.onSurfaceVariant,
                 ),
                 _buildDetailRow(
                   context,
-                  label: '校验时间',
+                  label: '检查时间',
                   value: _formatInspectTime(checked.checkedAt),
                 ),
                 if (checked.notes.isNotEmpty) ...[
@@ -2356,7 +2314,7 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                   Divider(height: 1, color: cs.outlineVariant.withAlpha(110)),
                   const SizedBox(height: 10),
                   Text(
-                    '校验说明',
+                    '检查说明',
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: cs.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
@@ -2375,33 +2333,28 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                       ),
                     ),
                 ],
-                const SizedBox(height: 10),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed: _runSiteCheck,
-                    icon: const Icon(Icons.refresh, size: 17),
-                    label: const Text('重新校验'),
-                  ),
-                ),
-              ] else ...[
+              ] else
                 Text(
-                  '尚未执行站点校验，可点击下方按钮校验 E-Hentai 登录状态与 ExHentai 访问权限。',
+                  '尚未检查登录状态与 ExHentai 访问权限。',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: cs.onSurfaceVariant,
                     height: 1.45,
                   ),
                 ),
-                const SizedBox(height: 10),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed: _runSiteCheck,
-                    icon: const Icon(Icons.fact_check_outlined, size: 17),
-                    label: const Text('站点校验'),
-                  ),
-                ),
-              ],
+              const SizedBox(height: 12),
+              _buildSectionActionButton(
+                loading: _siteLoading,
+                emphasized: _siteError != null || checked == null,
+                onPressed: _runSiteCheck,
+                icon: checked != null || _siteError != null
+                    ? Icons.refresh
+                    : Icons.fact_check_outlined,
+                label: _siteLoading
+                    ? '检查中…'
+                    : (_siteError != null
+                          ? '重试检查'
+                          : (checked != null ? '重新检查' : '开始检查')),
+              ),
             ],
           ),
         ),
@@ -2423,23 +2376,11 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (_balanceLoading)
-                Row(
-                  children: [
-                    const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2.2),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        '正在查询 GP / Credits / Hath 余额…',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ),
-                  ],
+                Text(
+                  '正在查询 GP / Credits / Hath 余额…',
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
                 )
-              else if (_balanceError != null) ...[
+              else if (_balanceError != null)
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -2467,17 +2408,8 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: FilledButton.tonalIcon(
-                    onPressed: _runBalanceCheck,
-                    icon: const Icon(Icons.refresh, size: 17),
-                    label: const Text('重新查询'),
-                  ),
-                ),
-              ] else if (balance != null) ...[
+                )
+              else if (balance != null) ...[
                 Wrap(
                   spacing: 10,
                   runSpacing: 10,
@@ -2537,36 +2469,28 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
                       ),
                     ),
                 ],
-                const SizedBox(height: 10),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed: _runBalanceCheck,
-                    icon: const Icon(Icons.refresh, size: 17),
-                    label: const Text('重新查询'),
-                  ),
-                ),
-              ] else ...[
+              ] else
                 Text(
-                  '尚未查询余额，可点击下方按钮获取 GP / Credits / Hath。',
+                  '按需查询当前账号的 GP / Credits / Hath 余额，不会在打开页面时自动请求。',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: cs.onSurfaceVariant,
                     height: 1.45,
                   ),
                 ),
-                const SizedBox(height: 10),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed: _runBalanceCheck,
-                    icon: const Icon(
-                      Icons.account_balance_wallet_outlined,
-                      size: 17,
-                    ),
-                    label: const Text('查询余额'),
-                  ),
-                ),
-              ],
+              const SizedBox(height: 12),
+              _buildSectionActionButton(
+                loading: _balanceLoading,
+                emphasized: _balanceError != null || balance == null,
+                onPressed: _runBalanceCheck,
+                icon: balance != null || _balanceError != null
+                    ? Icons.refresh
+                    : Icons.account_balance_wallet_outlined,
+                label: _balanceLoading
+                    ? '查询中…'
+                    : (_balanceError != null
+                          ? '重试查询'
+                          : (balance != null ? '重新查询' : '查询余额')),
+              ),
             ],
           ),
         ),
@@ -2581,79 +2505,83 @@ class _EhAccountInspectPageState extends State<_EhAccountInspectPage> {
     final isWide = MediaQuery.sizeOf(context).width >= 600;
     final horizontalPadding = isWide ? 24.0 : 16.0;
 
-    return WorkspacePage(
-      title: '站点校验与余额',
-      actions: [
-        IconButton(
-          onPressed: _anyLoading ? null : _runAll,
-          tooltip: '全部重新校验',
-          icon: const Icon(Icons.refresh, size: 20),
-        ),
-      ],
-      body: Stack(
-        children: [
-          ListView(
-            padding: EdgeInsets.fromLTRB(
-              horizontalPadding,
-              16,
-              horizontalPadding,
-              24,
-            ),
-            children: [
-              Card(
-                margin: EdgeInsets.zero,
-                elevation: 0,
-                color: cs.surfaceContainerLow,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(color: cs.outlineVariant.withAlpha(110)),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(Icons.shield_outlined, size: 20, color: cs.primary),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '账号：${widget.accountLabel}',
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '仅展示站点可达性与余额结果，不会显示 Cookie 等敏感登录凭据。',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: cs.onSurfaceVariant,
-                                height: 1.4,
-                              ),
-                            ),
-                          ],
+    return Theme(
+      data: theme.copyWith(materialTapTargetSize: MaterialTapTargetSize.padded),
+      child: WorkspacePage(
+        title: '账号检查',
+        actions: const [],
+        body: Stack(
+          children: [
+            ListView(
+              padding: EdgeInsets.fromLTRB(
+                horizontalPadding,
+                16,
+                horizontalPadding,
+                24,
+              ),
+              children: [
+                Card(
+                  margin: EdgeInsets.zero,
+                  elevation: 0,
+                  color: cs.surfaceContainerLow,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: cs.outlineVariant.withAlpha(110)),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.shield_outlined,
+                          size: 20,
+                          color: cs.primary,
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '账号：${widget.accountLabel}',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '仅展示站点可达性与余额结果，不会显示 Cookie 等敏感登录凭据。',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: cs.onSurfaceVariant,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              _buildSiteSection(context),
-              const SizedBox(height: 16),
-              _buildBalanceSection(context),
-            ],
-          ),
-          if (_anyLoading)
-            const Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: LinearProgressIndicator(minHeight: 2),
+                const SizedBox(height: 16),
+                _buildSiteSection(context),
+                const SizedBox(height: 16),
+                _buildBalanceSection(context),
+              ],
             ),
-        ],
+            if (_anyLoading)
+              const Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: LinearProgressIndicator(
+                  minHeight: 2,
+                  semanticsLabel: '检查中',
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -2925,76 +2853,85 @@ class _AccountProxyDialogState extends State<_AccountProxyDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    return AlertDialog(
-      title: const Text('独立代理'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                widget.currentSummary == null
-                    ? '为「${widget.accountLabel}」设置独立代理；留空将跟随全局代理。'
-                    : '账号「${widget.accountLabel}」当前独立代理：${widget.currentSummary}',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: cs.onSurfaceVariant,
-                  height: 1.45,
-                ),
-              ),
-              if (widget.initialHasSecret) ...[
-                const SizedBox(height: 6),
+    return Theme(
+      data: theme.copyWith(materialTapTargetSize: MaterialTapTargetSize.padded),
+      child: AlertDialog(
+        title: const Text('独立代理'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 400),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
                 Text(
-                  '原代理包含认证或敏感参数，已隐藏原文。输入新地址保存可覆盖，留空保存或点「清除」将移除独立代理。',
+                  widget.currentSummary == null
+                      ? '为「${widget.accountLabel}」设置独立代理；留空将跟随全局代理。'
+                      : '账号「${widget.accountLabel}」当前独立代理：${widget.currentSummary}',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: cs.onSurfaceVariant,
                     height: 1.45,
                   ),
                 ),
-              ],
-              const SizedBox(height: 12),
-              TextField(
-                controller: _ctrl,
-                autofocus: true,
-                enabled: !_saving,
-                autocorrect: false,
-                enableSuggestions: false,
-                keyboardType: TextInputType.url,
-                onChanged: (_) {
-                  if (_error != null) {
-                    setState(() => _error = null);
-                  }
-                },
-                onSubmitted: (_) => _save(),
-                decoration: const InputDecoration(
-                  isDense: true,
-                  border: OutlineInputBorder(),
-                  labelText: '代理地址',
-                  hintText: 'http://127.0.0.1:7890 或 socks5://127.0.0.1:1080',
-                  helperText: '留空保存或点「清除」可取消独立代理',
-                  helperMaxLines: 2,
+                if (widget.initialHasSecret) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '原代理包含认证或敏感参数，已隐藏原文。输入新地址保存可覆盖，留空保存或点「清除」将移除独立代理。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      height: 1.45,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _ctrl,
+                  autofocus: true,
+                  enabled: !_saving,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  keyboardType: TextInputType.url,
+                  onChanged: (_) {
+                    if (_error != null) {
+                      setState(() => _error = null);
+                    }
+                  },
+                  onSubmitted: (_) => _save(),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                    labelText: '代理地址',
+                    hintText: 'http://127.0.0.1:7890 或 socks5://127.0.0.1:1080',
+                    helperText: '留空保存或点「清除」可取消独立代理',
+                    helperMaxLines: 2,
+                  ),
                 ),
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 10),
-                Text(_error!, style: TextStyle(color: cs.error, height: 1.35)),
+                if (_error != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    _error!,
+                    style: TextStyle(color: cs.error, height: 1.35),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : _clear,
+            child: const Text('清除'),
+          ),
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            child: Text(_saving ? '处理中…' : '保存'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(onPressed: _saving ? null : _clear, child: const Text('清除')),
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: _saving ? null : _save,
-          child: Text(_saving ? '处理中...' : '保存'),
-        ),
-      ],
     );
   }
 }

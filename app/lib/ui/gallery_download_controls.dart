@@ -300,7 +300,6 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
                         ? const SizedBox.shrink()
                         : IconButton(
                             tooltip: '清空输入',
-                            visualDensity: VisualDensity.compact,
                             icon: const Icon(Icons.clear_rounded, size: 18),
                             onPressed: () {
                               _urlController.clear();
@@ -479,53 +478,61 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
             onTap: () => setState(
               () => _archiveAdvancedExpanded = !_archiveAdvancedExpanded,
             ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.tune_rounded,
-                    size: 16,
-                    color: colors.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '归档并发线程',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelLarge?.copyWith(height: 1.3),
-                    ),
-                  ),
-                  if (_savingArchiveConcurrency) ...[
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  Text(
-                    '$current 线程',
-                    key: const ValueKey('archiveConcurrencyValue'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.primary,
-                      fontWeight: FontWeight.w600,
-                      height: 1.3,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  AnimatedRotation(
-                    turns: _archiveAdvancedExpanded ? 0.5 : 0.0,
-                    duration: animationDuration,
-                    curve: animationCurve,
-                    child: Icon(
-                      Icons.expand_more_rounded,
-                      size: 18,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.tune_rounded,
+                      size: 16,
                       color: colors.onSurfaceVariant,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '归档并发线程',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
+                    if (_savingArchiveConcurrency) ...[
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Text(
+                      '$current 线程',
+                      key: const ValueKey('archiveConcurrencyValue'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w600,
+                        height: 1.3,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    AnimatedRotation(
+                      turns: _archiveAdvancedExpanded ? 0.5 : 0.0,
+                      duration: animationDuration,
+                      curve: animationCurve,
+                      child: Icon(
+                        Icons.expand_more_rounded,
+                        size: 18,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -538,14 +545,17 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
-                          children: [
-                            IconButton(
+                        LayoutBuilder(
+                          builder: (_, constraints) {
+                            final decrementButton = IconButton(
                               key: const ValueKey(
                                 'archiveConcurrencyDecrement',
                               ),
                               tooltip: '减少线程',
-                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
                               icon: const Icon(Icons.remove_rounded, size: 18),
                               onPressed:
                                   _savingArchiveConcurrency || current <= 1
@@ -553,34 +563,16 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
                                   : () => unawaited(
                                       _updateArchiveConcurrency(current - 1),
                                     ),
-                            ),
-                            Expanded(
-                              child: Slider(
-                                key: const ValueKey('archiveConcurrencySlider'),
-                                value: current.toDouble(),
-                                min: 1,
-                                max: 16,
-                                divisions: 15,
-                                label: '$current',
-                                onChanged: _savingArchiveConcurrency
-                                    ? null
-                                    : (v) => setState(
-                                        () => _archiveConcurrencyDraft =
-                                            _clampConcurrency(v.round()),
-                                      ),
-                                onChangeEnd: _savingArchiveConcurrency
-                                    ? null
-                                    : (v) => unawaited(
-                                        _updateArchiveConcurrency(v.round()),
-                                      ),
-                              ),
-                            ),
-                            IconButton(
+                            );
+                            final incrementButton = IconButton(
                               key: const ValueKey(
                                 'archiveConcurrencyIncrement',
                               ),
                               tooltip: '增加线程',
-                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
                               icon: const Icon(Icons.add_rounded, size: 18),
                               onPressed:
                                   _savingArchiveConcurrency || current >= 16
@@ -588,8 +580,50 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
                                   : () => unawaited(
                                       _updateArchiveConcurrency(current + 1),
                                     ),
-                            ),
-                          ],
+                            );
+                            final slider = Slider(
+                              key: const ValueKey('archiveConcurrencySlider'),
+                              value: current.toDouble(),
+                              min: 1,
+                              max: 16,
+                              divisions: 15,
+                              label: '$current',
+                              onChanged: _savingArchiveConcurrency
+                                  ? null
+                                  : (v) => setState(
+                                      () => _archiveConcurrencyDraft =
+                                          _clampConcurrency(v.round()),
+                                    ),
+                              onChangeEnd: _savingArchiveConcurrency
+                                  ? null
+                                  : (v) => unawaited(
+                                      _updateArchiveConcurrency(v.round()),
+                                    ),
+                            );
+                            if (constraints.maxWidth < 260) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  slider,
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      decrementButton,
+                                      incrementButton,
+                                    ],
+                                  ),
+                                ],
+                              );
+                            }
+                            return Row(
+                              children: [
+                                decrementButton,
+                                Expanded(child: slider),
+                                incrementButton,
+                              ],
+                            );
+                          },
                         ),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 6),

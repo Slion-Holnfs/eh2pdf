@@ -839,6 +839,18 @@ class _LoginSheetState extends State<LoginSheet> {
     }
   }
 
+  bool _exitingByPop = false;
+
+  Future<void> _handlePopInvoked(bool didPop, Object? _) async {
+    if (didPop || _externalSubmitting || _exitingByPop) return;
+    _exitingByPop = true;
+    try {
+      await Future<void>.sync(_cancelAndExit);
+    } finally {
+      _exitingByPop = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final androidController = _browser?.androidController;
@@ -848,32 +860,39 @@ class _LoginSheetState extends State<LoginSheet> {
         _phase == _BrowserPhase.ready &&
         androidController != null;
 
-    return WorkspacePage(
-      title: _pageTitle,
-      maxWidth: showInlineWebView ? double.infinity : 840,
-      actions: showInlineWebView
-          ? [
-              IconButton(
-                tooltip: '刷新',
-                icon: const Icon(Icons.refresh),
-                onPressed: _explicitChecking ? null : _reloadInAppBrowser,
-              ),
-            ]
-          : const [],
-      bottomNavigationBar: showInlineWebView
-          ? _buildInlineBottomBar(context)
-          : null,
-      body: showInlineWebView
-          ? _buildInlineWebViewBody(context, androidController)
-          : SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 560),
-                  child: _buildPanelBody(context),
+    return PopScope(
+      canPop: _completed,
+      onPopInvokedWithResult: _handlePopInvoked,
+      child: WorkspacePage(
+        title: _pageTitle,
+        maxWidth: showInlineWebView ? double.infinity : 840,
+        actions: showInlineWebView
+            ? [
+                IconButton(
+                  tooltip: '刷新',
+                  icon: const Icon(Icons.refresh),
+                  onPressed: _explicitChecking ? null : _reloadInAppBrowser,
+                ),
+              ]
+            : const [],
+        bottomNavigationBar: showInlineWebView
+            ? _buildInlineBottomBar(context)
+            : null,
+        body: showInlineWebView
+            ? _buildInlineWebViewBody(context, androidController)
+            : SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 20,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
+                    child: _buildPanelBody(context),
+                  ),
                 ),
               ),
-            ),
+      ),
     );
   }
 
@@ -990,14 +1009,6 @@ class _LoginSheetState extends State<LoginSheet> {
           const SizedBox(height: 16),
         ],
         const _NoticeBanner(message: '访客模式不支持登录，请先启用或新建账号。', isError: true),
-        const SizedBox(height: 16),
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            OutlinedButton(onPressed: _cancelAndExit, child: const Text('返回')),
-          ],
-        ),
       ],
     );
   }
@@ -1045,7 +1056,6 @@ class _LoginSheetState extends State<LoginSheet> {
               icon: const Icon(Icons.open_in_new, size: 17),
               label: const Text('改用外部浏览器'),
             ),
-            TextButton(onPressed: _cancelAndExit, child: const Text('取消')),
           ],
         ),
       ],
@@ -1110,7 +1120,6 @@ class _LoginSheetState extends State<LoginSheet> {
               icon: const Icon(Icons.open_in_new, size: 17),
               label: const Text('改用外部浏览器'),
             ),
-            TextButton(onPressed: _cancelAndExit, child: const Text('退出')),
           ],
         ),
       ],
@@ -1176,7 +1185,6 @@ class _LoginSheetState extends State<LoginSheet> {
               icon: const Icon(Icons.open_in_new, size: 17),
               label: const Text('改用外部浏览器'),
             ),
-            TextButton(onPressed: _cancelAndExit, child: const Text('退出')),
           ],
         ),
       ],
@@ -1213,7 +1221,6 @@ class _LoginSheetState extends State<LoginSheet> {
               icon: const Icon(Icons.refresh, size: 18),
               label: const Text('重试应用内浏览器'),
             ),
-            TextButton(onPressed: _cancelAndExit, child: const Text('返回')),
           ],
         ),
       ],
@@ -1270,7 +1277,6 @@ class _LoginSheetState extends State<LoginSheet> {
               icon: const Icon(Icons.web_asset, size: 18),
               label: const Text('返回应用内浏览器'),
             ),
-            TextButton(onPressed: _cancelAndExit, child: const Text('取消')),
           ],
         ),
       ],
@@ -1309,7 +1315,6 @@ class _LoginSheetState extends State<LoginSheet> {
                 icon: const Icon(Icons.web_asset, size: 18),
                 label: const Text('返回应用内浏览器'),
               ),
-              TextButton(onPressed: _cancelAndExit, child: const Text('取消')),
             ],
           ),
         ] else if (_externalFields.isEmpty) ...[
@@ -1342,10 +1347,6 @@ class _LoginSheetState extends State<LoginSheet> {
                 onPressed: _switchToInApp,
                 icon: const Icon(Icons.web_asset, size: 18),
                 label: const Text('返回应用内浏览器'),
-              ),
-              OutlinedButton(
-                onPressed: _cancelAndExit,
-                child: const Text('返回'),
               ),
             ],
           ),
@@ -1443,10 +1444,6 @@ class _LoginSheetState extends State<LoginSheet> {
                         ],
                       )
                     : const Text('保存会话'),
-              ),
-              OutlinedButton(
-                onPressed: _externalSubmitting ? null : _cancelAndExit,
-                child: const Text('取消'),
               ),
             ],
           ),

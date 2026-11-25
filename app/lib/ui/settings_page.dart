@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import '../services/app_log.dart';
 import '../services/cache_service.dart';
 import '../services/local_folder.dart' show configuredFolderPath;
+import '../services/search_tags.dart';
 import '../state.dart';
 import '../workers/coordinator_host.dart';
 import 'about_page.dart';
@@ -357,7 +358,6 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildWorkspace(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
     final defaults = Config();
     final packCap = effectivePdfPackConcurrency(16).clamp(1, 16).toInt();
     final packVal = effectivePdfPackConcurrency(_packConcurrency)
@@ -371,11 +371,17 @@ class _SettingsPageState extends State<SettingsPage> {
     return WorkspacePage(
       title: '设置',
       actions: [
-        IconButton(
-          tooltip: '保存',
-          icon: const Icon(Icons.save_outlined),
-          color: _hasUnsavedChanges ? colorScheme.primary : null,
-          onPressed: _save,
+        Padding(
+          padding: const EdgeInsetsDirectional.only(end: 4),
+          child: Tooltip(
+            message: '保存',
+            excludeFromSemantics: true,
+            child: TextButton.icon(
+              onPressed: _hasUnsavedChanges ? _save : null,
+              icon: const Icon(Icons.save_outlined, size: 18),
+              label: const Text('保存'),
+            ),
+          ),
         ),
       ],
       body: ListView(
@@ -676,22 +682,6 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ],
           ),
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final button = FilledButton.icon(
-                  onPressed: _save,
-                  icon: const Icon(Icons.save_outlined),
-                  label: const Text('保存'),
-                );
-                if (constraints.maxWidth < 480) {
-                  return SizedBox(width: double.infinity, child: button);
-                }
-                return Align(alignment: Alignment.centerRight, child: button);
-              },
-            ),
-          ),
         ],
       ),
     );
@@ -702,7 +692,6 @@ class _SettingsPageState extends State<SettingsPage> {
     required String label,
     required String defaultPath,
   }) {
-    final colorScheme = Theme.of(context).colorScheme;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
@@ -721,17 +710,9 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         const SizedBox(width: 8),
-        IconButton(
+        IconButton.outlined(
           tooltip: '选择目录',
           icon: const Icon(Icons.folder_open),
-          style: IconButton.styleFrom(
-            foregroundColor: colorScheme.onSurfaceVariant,
-            side: BorderSide(color: colorScheme.outlineVariant),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-            minimumSize: const Size(44, 44),
-          ),
           onPressed: () => _pickDir(controller, defaultPath: defaultPath),
         ),
       ],
@@ -877,12 +858,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _updateTagDb() async {
     setState(() => _tagDbLoading = true);
     try {
-      final s = Config.load().settings;
-      final db = await TagDb.fetch(
-        Config.dataDirPath,
-        proxy: s.globalProxy,
-        userAgent: s.userAgent,
-      );
+      final db = await SearchTags.refresh();
       if (!mounted) return;
       setState(() {
         _tagDbLoading = false;

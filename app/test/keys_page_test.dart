@@ -40,4 +40,27 @@ void main() {
         tester.getBottomLeft(fields.at(0)).dy;
     expect(gap, greaterThanOrEqualTo(10));
   });
+
+  testWidgets(
+    'single key has one refresh and the bulk action appears for multiple keys',
+    (tester) async {
+      const keys = [
+        AahKey(id: '1', label: 'Garden', key: 'fixture1'),
+        AahKey(id: '2', label: 'Forest', key: 'fixture2'),
+      ];
+      for (final count in [1, 2]) {
+        await tester.runAsync(
+          () => Config(aahKeys: keys.take(count).toList()).save(),
+        );
+        await tester.pumpWidget(
+          MaterialApp(key: ValueKey(count), home: const KeysPage()),
+        );
+        expect(find.text('刷新余额'), findsNWidgets(count));
+        expect(
+          find.byTooltip('刷新全部余额'),
+          count == 1 ? findsNothing : findsOneWidget,
+        );
+      }
+    },
+  );
 }

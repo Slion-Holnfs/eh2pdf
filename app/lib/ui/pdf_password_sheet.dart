@@ -213,27 +213,72 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
     String title,
     VoidCallback onUse, {
     VoidCallback? onDelete,
-  }) => ListTile(
-    dense: true,
-    contentPadding: onDelete == null
-        ? const EdgeInsets.symmetric(horizontal: 16)
-        : EdgeInsets.zero,
-    title: Text(title),
-    subtitle: const Text('已隐藏明文'),
-    onTap: onUse,
-    trailing: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        TextButton(onPressed: onUse, child: const Text('选用')),
-        if (onDelete != null)
-          IconButton(
+  }) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final String useLabel = onDelete == null ? '选用$title' : '选用收藏「$title」';
+    final Widget useButton = Tooltip(
+      message: useLabel,
+      excludeFromSemantics: true,
+      child: TextButton(
+        onPressed: onUse,
+        child: Text('选用', semanticsLabel: useLabel),
+      ),
+    );
+    final Widget? deleteButton = onDelete == null
+        ? null
+        : IconButton(
             tooltip: '删除收藏',
             onPressed: onDelete,
             icon: const Icon(Icons.delete_outline),
+          );
+    final bool stackActions = MediaQuery.textScalerOf(context).scale(14) >= 24;
+
+    return LayoutBuilder(
+      builder: (BuildContext _, BoxConstraints constraints) {
+        if (stackActions || constraints.maxWidth < 260) {
+          return Padding(
+            padding: onDelete == null
+                ? const EdgeInsets.symmetric(horizontal: 16, vertical: 8)
+                : const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(title, style: theme.textTheme.bodyLarge),
+                const SizedBox(height: 2),
+                Text(
+                  '已隐藏明文',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: <Widget>[useButton, ?deleteButton],
+                ),
+              ],
+            ),
+          );
+        }
+        return ListTile(
+          contentPadding: onDelete == null
+              ? const EdgeInsets.symmetric(horizontal: 16)
+              : EdgeInsets.zero,
+          title: Text(title),
+          subtitle: const Text('已隐藏明文'),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[useButton, ?deleteButton],
           ),
-      ],
-    ),
-  );
+        );
+      },
+    );
+  }
 
   InputDecoration _denseInput(String label, {String? hint, String? error}) =>
       InputDecoration(

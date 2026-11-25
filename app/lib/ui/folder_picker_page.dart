@@ -582,6 +582,11 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
     });
   }
 
+  bool get _isDirectoryLoading => _loadingRoots || _loadingChildren;
+
+  bool get _showDirectoryError =>
+      !_isDirectoryLoading && (_errorMessage != null || !_currentReadable);
+
   Widget _buildRootsBar(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final labels = _buildRootLabels(_roots);
@@ -594,32 +599,11 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
         children: [
           for (var i = 0; i < _roots.length; i++) ...[
             if (i > 0) const SizedBox(width: 8),
-            Tooltip(
-              message: _roots[i],
-              child: ChoiceChip(
-                selected: activeRoot != null && p.equals(activeRoot, _roots[i]),
-                showCheckmark: false,
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                avatar: Icon(
-                  Icons.storage_outlined,
-                  size: 16,
-                  color: activeRoot != null && p.equals(activeRoot, _roots[i])
-                      ? colorScheme.onSecondaryContainer
-                      : colorScheme.onSurfaceVariant,
-                ),
-                label: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 160),
-                  child: Text(
-                    labels[i],
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                onSelected: _openingSystemPicker
-                    ? null
-                    : (_) => unawaited(_loadDirectory(_roots[i])),
-              ),
+            _buildRootChip(
+              colorScheme: colorScheme,
+              path: _roots[i],
+              label: labels[i],
+              selected: activeRoot != null && p.equals(activeRoot, _roots[i]),
             ),
           ],
         ],
@@ -627,9 +611,39 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
     );
   }
 
+  Widget _buildRootChip({
+    required ColorScheme colorScheme,
+    required String path,
+    required String label,
+    required bool selected,
+  }) {
+    return Tooltip(
+      message: path,
+      child: ChoiceChip(
+        selected: selected,
+        showCheckmark: false,
+        avatar: Icon(
+          Icons.storage_outlined,
+          size: 16,
+          color: selected
+              ? colorScheme.onSecondaryContainer
+              : colorScheme.onSurfaceVariant,
+        ),
+        label: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 160),
+          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
+        onSelected: _openingSystemPicker
+            ? null
+            : (_) => unawaited(_loadDirectory(path)),
+      ),
+    );
+  }
+
   Widget _buildLocationBar(
     BuildContext context, {
     required bool compactHeight,
+    required bool showUpAction,
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -640,7 +654,7 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
       padding: EdgeInsets.fromLTRB(
         16,
         compactHeight ? 4 : 8,
-        8,
+        showUpAction ? 8 : 16,
         compactHeight ? 4 : 8,
       ),
       child: Row(
@@ -674,17 +688,15 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
               ),
             ),
           ),
-          const SizedBox(width: 4),
-          TextButton.icon(
-            key: const Key('folder_picker_up_button'),
-            onPressed: _canGoUp ? _goUp : null,
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          if (showUpAction) ...[
+            const SizedBox(width: 4),
+            TextButton.icon(
+              key: const Key('folder_picker_up_button'),
+              onPressed: _canGoUp ? _goUp : null,
+              icon: const Icon(Icons.arrow_upward, size: 18),
+              label: const Text('上一级'),
             ),
-            icon: const Icon(Icons.arrow_upward, size: 18),
-            label: const Text('上一级'),
-          ),
+          ],
         ],
       ),
     );
@@ -697,14 +709,14 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    if (_loadingRoots || _loadingChildren) {
+    if (_isDirectoryLoading) {
       return const Center(
         key: ValueKey<String>('loading'),
         child: CircularProgressIndicator(),
       );
     }
 
-    if (_errorMessage != null || !_currentReadable) {
+    if (_showDirectoryError) {
       return Center(
         key: ValueKey<String>('error:${_currentDirectory ?? ''}'),
         child: SingleChildScrollView(
@@ -746,7 +758,7 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
                     ),
                   if (_canGoUp)
                     OutlinedButton.icon(
-                      onPressed: _goUp,
+                      onPressed: _openingSystemPicker ? null : _goUp,
                       icon: const Icon(Icons.arrow_upward, size: 18),
                       label: const Text('返回上一级'),
                     ),
@@ -830,6 +842,7 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final availableHeight = size.height - viewPadding.top - viewPadding.bottom;
     final compactHeight = availableHeight < 520;
+    final showDirectoryError = _showDirectoryError;
 
     return Scaffold(
       resizeToAvoidBottomInset: false,
@@ -847,13 +860,15 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          TextButton.icon(
-            key: const Key('folder_picker_system_button'),
-            onPressed: _openingSystemPicker ? null : _openSystemPicker,
-            icon: const Icon(Icons.folder_open_outlined, size: 18),
-            label: const Text('系统目录'),
-          ),
-          const SizedBox(width: 4),
+          if (!showDirectoryError) ...[
+            TextButton.icon(
+              key: const Key('folder_picker_system_button'),
+              onPressed: _openingSystemPicker ? null : _openSystemPicker,
+              icon: const Icon(Icons.folder_open_outlined, size: 18),
+              label: const Text('系统目录'),
+            ),
+            const SizedBox(width: 4),
+          ],
         ],
       ),
       body: Column(
@@ -868,7 +883,11 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (_roots.isNotEmpty) _buildRootsBar(context),
-                  _buildLocationBar(context, compactHeight: compactHeight),
+                  _buildLocationBar(
+                    context,
+                    compactHeight: compactHeight,
+                    showUpAction: !showDirectoryError,
+                  ),
                   const Divider(height: 1),
                   Expanded(
                     child: AnimatedSwitcher(

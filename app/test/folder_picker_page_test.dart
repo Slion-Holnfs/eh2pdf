@@ -382,6 +382,10 @@ void main() {
         const Key('folder_picker_error_system_button'),
       );
       expect(systemFallback, findsOneWidget);
+      expect(
+        find.byKey(const Key('folder_picker_system_button')),
+        findsNothing,
+      );
 
       await tester.tap(systemFallback);
       await tester.pumpAndSettle();

@@ -81,7 +81,7 @@ class _PageOrderPageState extends State<PageOrderPage> {
 
   Widget _iconBtn(String tip, IconData icon, VoidCallback? onTap) => IconButton(
     tooltip: tip,
-    visualDensity: VisualDensity.compact,
+    constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
     onPressed: onTap,
     icon: Icon(icon),
   );
@@ -134,18 +134,21 @@ class _PageOrderPageState extends State<PageOrderPage> {
         height: size.height * 0.85,
         child: Column(
           children: [
-            ListTile(
-              dense: true,
-              contentPadding: const EdgeInsets.fromLTRB(16, 2, 8, 2),
-              title: Text(
-                p.basename(path),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: _iconBtn(
-                '关闭',
-                Icons.close,
-                () => Navigator.of(ctx).pop(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      p.basename(path),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(ctx).textTheme.titleSmall,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  _iconBtn('关闭', Icons.close, () => Navigator.of(ctx).pop()),
+                ],
               ),
             ),
             const Divider(height: 1),
@@ -153,25 +156,48 @@ class _PageOrderPageState extends State<PageOrderPage> {
             const Divider(height: 1),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Row(
-                children: [
-                  _iconBtn(
+              child: LayoutBuilder(
+                builder: (ctx, barConstraints) {
+                  final prevBtn = _iconBtn(
                     '上一页',
                     Icons.chevron_left,
                     idx > 0 ? () => onPage(idx - 1) : null,
-                  ),
-                  Expanded(
-                    child: Text(
-                      '第 ${idx + 1} / ${_order.length} 页',
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                  _iconBtn(
+                  );
+                  final nextBtn = _iconBtn(
                     '下一页',
                     Icons.chevron_right,
                     idx < _order.length - 1 ? () => onPage(idx + 1) : null,
-                  ),
-                ],
+                  );
+                  final pageLabel = Text(
+                    '第 ${idx + 1} / ${_order.length} 页',
+                    textAlign: TextAlign.center,
+                  );
+                  final stacked =
+                      barConstraints.maxWidth < 220 ||
+                      (barConstraints.maxWidth < 300 &&
+                          MediaQuery.textScalerOf(ctx).scale(14) > 22);
+                  if (stacked) {
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        pageLabel,
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [prevBtn, nextBtn],
+                        ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      prevBtn,
+                      Expanded(child: pageLabel),
+                      nextBtn,
+                    ],
+                  );
+                },
               ),
             ),
           ],
@@ -222,15 +248,33 @@ class _PageOrderPageState extends State<PageOrderPage> {
     final dragHandle = ReorderableDragStartListener(
       index: i,
       enabled: !_submitting,
-      child: const Tooltip(
+      child: Tooltip(
         message: '拖动重排',
         child: MouseRegion(
           cursor: SystemMouseCursors.grab,
-          child: Padding(
-            padding: EdgeInsets.all(8),
-            child: Icon(Icons.drag_handle),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: const Center(child: Icon(Icons.drag_handle)),
           ),
         ),
+      ),
+    );
+    final info = Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            orig == i ? '第 ${i + 1} 页' : '第 ${i + 1} 页 · 原第 ${orig + 1} 页',
+            style: tt.titleSmall,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            p.basename(path),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+          ),
+        ],
       ),
     );
     return Card(
@@ -241,39 +285,39 @@ class _PageOrderPageState extends State<PageOrderPage> {
         onTap: () => _openPreview(i),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              thumb,
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          child: compact
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      orig == i
-                          ? '第 ${i + 1} 页'
-                          : '第 ${i + 1} 页 · 原第 ${orig + 1} 页',
-                      style: tt.titleSmall,
+                    Row(
+                      children: [
+                        thumb,
+                        const SizedBox(width: 12),
+                        info,
+                        const SizedBox(width: 4),
+                        dragHandle,
+                      ],
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      p.basename(path),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      alignment: WrapAlignment.end,
+                      children: actions,
                     ),
-                    if (compact) ...[
-                      const SizedBox(height: 4),
-                      Wrap(spacing: 4, children: actions),
-                    ],
+                  ],
+                )
+              : Row(
+                  children: [
+                    thumb,
+                    const SizedBox(width: 12),
+                    info,
+                    const SizedBox(width: 8),
+                    ...actions,
+                    const SizedBox(width: 4),
+                    dragHandle,
                   ],
                 ),
-              ),
-              if (!compact) ...[const SizedBox(width: 8), ...actions],
-              const SizedBox(width: 4),
-              dragHandle,
-            ],
-          ),
         ),
       ),
     );
@@ -330,18 +374,21 @@ class _PageOrderPageState extends State<PageOrderPage> {
           child: Container(
             width: double.infinity,
             padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 12),
-            child: Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              alignment: WrapAlignment.end,
-              children: [
-                OutlinedButton.icon(
+            child: Builder(
+              builder: (ctx) {
+                final narrowActions =
+                    maxW < 400 || MediaQuery.textScalerOf(ctx).scale(14) > 20;
+                final resetBtn = OutlinedButton.icon(
                   onPressed: _modified && !_submitting ? _reset : null,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 48),
+                  ),
                   icon: const Icon(Icons.restore),
                   label: const Text('恢复初始顺序'),
-                ),
-                FilledButton.icon(
+                );
+                final confirmBtn = FilledButton.icon(
                   onPressed: _submitting || _order.isEmpty ? null : _confirm,
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
                   icon: _submitting
                       ? const SizedBox(
                           width: 16,
@@ -350,8 +397,20 @@ class _PageOrderPageState extends State<PageOrderPage> {
                         )
                       : const Icon(Icons.check),
                   label: Text(_submitting ? '提交中…' : '确认并合成'),
-                ),
-              ],
+                );
+                if (narrowActions) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [confirmBtn, const SizedBox(height: 8), resetBtn],
+                  );
+                }
+                return Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.end,
+                  children: [resetBtn, confirmBtn],
+                );
+              },
             ),
           ),
         ),

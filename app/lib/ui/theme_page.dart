@@ -177,10 +177,17 @@ class _ThemePageState extends State<ThemePage> {
             appBar: AppBar(
               title: const Text('主题'),
               actions: [
-                IconButton(
-                  tooltip: '保存',
-                  onPressed: _save,
-                  icon: const Icon(Icons.save_outlined),
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 4),
+                  child: Tooltip(
+                    message: '保存',
+                    excludeFromSemantics: true,
+                    child: TextButton.icon(
+                      onPressed: _hasUnsavedChanges ? _save : null,
+                      icon: const Icon(Icons.save_outlined, size: 18),
+                      label: const Text('保存'),
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -296,12 +303,6 @@ class _ThemePageState extends State<ThemePage> {
                           ],
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: _save,
-                      icon: const Icon(Icons.check_rounded),
-                      label: const Text('保存主题'),
                     ),
                   ],
                 ),

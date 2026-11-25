@@ -31,6 +31,13 @@ void main() {
       tester.getTopLeft(cache).dy - tester.getBottomLeft(output).dy,
       greaterThanOrEqualTo(12),
     );
+    await tester.drag(find.byType(ListView), const Offset(0, -4800));
+    await tester.pumpAndSettle();
+    expect(find.text('保存'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('Android 封装滑块按设备内存限制且显示与换设备不写盘', (tester) async {

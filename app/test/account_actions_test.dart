@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
+import 'package:eh2pdf_app/ui/app_theme.dart';
 import 'package:eh2pdf_app/ui/source_panel.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
@@ -18,10 +19,12 @@ void main() {
       final previous = Config.dirOverride;
       final temp = Directory.systemTemp.createTempSync('account-actions-');
       Config.dirOverride = temp.path;
-      await tester.binding.setSurfaceSize(const Size(720, 1200));
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 800);
       addTearDown(() async {
         Config.dirOverride = previous;
-        await tester.binding.setSurfaceSize(null);
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
         temp.deleteSync(recursive: true);
       });
       final cache = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
@@ -50,7 +53,7 @@ void main() {
       );
       script(source.scriptUrl, source.version).writeAsStringSync('''
       class Fixture extends ComicSource { key='ehentai';
-        account={loginWithCookies:{fields:['ipb_member_id','ipb_pass_hash','igneous','star'],validate:async values=>{
+        account={loginWithWebview:{url:'https://example.test/login',checkStatus:()=>false},loginWithCookies:{fields:['ipb_member_id','ipb_pass_hash','igneous','star'],validate:async values=>{
           Network.setCookies('https://e-hentai.org/',[new Cookie({name:'ipb_member_id',value:values[0],domain:'e-hentai.org'}),new Cookie({name:'ipb_pass_hash',value:values[1],domain:'e-hentai.org'})]);return true;
         }}};
         comic={loadInfo:id=>({title:id})};
@@ -72,7 +75,10 @@ void main() {
         () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
       );
       await tester.pumpWidget(
-        const MaterialApp(home: VeneraAccountsPage(source: source)),
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: const VeneraAccountsPage(source: source),
+        ),
       );
       Future<void> tick() async {
         await tester.runAsync(
@@ -93,14 +99,37 @@ void main() {
           find.descendant(of: card, matching: find.text(text));
       await until(() => label('账号登录').evaluate().isNotEmpty);
       expect(label('刷新 igneous'), findsOneWidget);
-      expect(label('查询余额'), findsOneWidget);
-      expect(label('站点校验'), findsOneWidget);
-      expect(label('测试账号'), findsOneWidget);
+      expect(label('账号检查'), findsOneWidget);
+      expect(label('查询余额'), findsNothing);
+      expect(label('站点校验'), findsNothing);
+      expect(label('测试账号'), findsNothing);
+      expect(label('网页登录'), findsNothing);
+      Finder command(Finder child) => find.ancestor(
+        of: child,
+        matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+      );
+      final check = command(label('账号检查'));
+      expect(tester.getSize(check).height, greaterThanOrEqualTo(48));
+      expect(
+        tester.getSize(check).height,
+        tester.getSize(command(label('刷新 igneous'))).height,
+      );
+      await tester.ensureVisible(check);
+      await tester.tap(check);
+      await until(() => find.text('查询余额').evaluate().isNotEmpty);
+      expect(command(find.text('查询余额')), findsOneWidget);
+      expect(find.byTooltip('全部重新校验'), findsNothing);
+      expect(lib.activeSource(source).profileId, 'default');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       expect(find.text('从剪贴板导入 Cookie'), findsNothing);
-      await tester.ensureVisible(label('账号登录'));
-      await tester.tap(label('账号登录'));
+      final login = command(label('账号登录'));
+      await tester.ensureVisible(login);
+      await tester.pumpAndSettle();
+      await tester.tap(login.hitTestable());
       final clipboard = find.text('从剪贴板导入 Cookie');
       await until(() => clipboard.evaluate().isNotEmpty);
+      expect(command(find.text('网页登录')), findsOneWidget);
       await until(
         () => find.byType(CircularProgressIndicator).evaluate().isEmpty,
       );

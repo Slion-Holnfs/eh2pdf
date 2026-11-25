@@ -32,13 +32,6 @@ class _ProbeBadgeData {
 }
 
 class _SourceProbeButtonState extends State<_SourceProbeButton> {
-  static final ButtonStyle _buttonStyle = OutlinedButton.styleFrom(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    minimumSize: const Size(0, 32),
-    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    visualDensity: VisualDensity.compact,
-  );
-
   int _probeGen = 0;
   bool _probing = false;
   VeneraProbeStatus? _status;
@@ -181,29 +174,24 @@ class _SourceProbeButtonState extends State<_SourceProbeButton> {
     final buttonLabel = widget.account ? '测试账号' : '测试图源';
     final badge = _resolveBadge(cs);
     return Wrap(
-      spacing: 6,
-      runSpacing: 4,
+      spacing: 8,
+      runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         Tooltip(
           message: _probing ? '正在$buttonLabel' : buttonLabel,
           child: OutlinedButton.icon(
             onPressed: _probing ? null : _runProbe,
-            style: _buttonStyle,
             icon: _probing
                 ? const SizedBox(
                     width: 16,
                     height: 16,
-                    child: Padding(
-                      padding: EdgeInsets.all(1),
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : Icon(
                     widget.account
                         ? Icons.verified_user_outlined
                         : Icons.network_check,
-                    size: 16,
                   ),
             label: Text(
               buttonLabel,
@@ -222,8 +210,8 @@ class _SourceProbeButtonState extends State<_SourceProbeButton> {
                 constraints: const BoxConstraints(maxWidth: 260),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
+                    horizontal: 10,
+                    vertical: 4,
                   ),
                   decoration: BoxDecoration(
                     color: badge.background,
@@ -232,14 +220,14 @@ class _SourceProbeButtonState extends State<_SourceProbeButton> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(badge.icon, size: 14, color: badge.foreground),
+                      Icon(badge.icon, size: 16, color: badge.foreground),
                       const SizedBox(width: 4),
                       Flexible(
                         child: Text(
                           badge.label,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(
+                          style: theme.textTheme.labelMedium?.copyWith(
                             color: badge.foreground,
                             fontWeight: FontWeight.w500,
                           ),

@@ -117,13 +117,13 @@ flutter run -d linux        # 或 windows / 已连接的 Android 设备
 ```bash
 cd app
 flutter build linux --release --no-tree-shake-icons
-flutter build apk --release --no-tree-shake-icons
+flutter build apk --release --split-per-abi --no-tree-shake-icons
 
 # 在仓库根目录运行；自动构建 Linux release 并封装 AppImage
 ./scripts/build_appimage.sh
 ```
 
-AppImage 输出到 `app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage`。APK 输出到 Flutter 默认的 `app/build/app/outputs/flutter-apk/`。
+AppImage 输出到 `app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage`。APK 输出到 Flutter 默认的 `app/build/app/outputs/flutter-apk/`，包含 `app-arm64-v8a-release.apk`、`app-armeabi-v7a-release.apk` 和 `app-x86_64-release.apk`，请按设备架构选择其中一个安装。
 
 Android release 签名前，复制 `app/android/key.properties.example` 为 `app/android/key.properties` 并填写仓库外部的 keystore 信息。不要提交签名文件或口令；丢失发布 keystore 后无法用同一签名升级已安装应用。
 

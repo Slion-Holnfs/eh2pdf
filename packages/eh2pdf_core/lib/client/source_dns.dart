@@ -40,6 +40,8 @@ Future<ConnectionTask<Socket>> directTls(
   Iterable<InternetAddress> addresses, {
   SecurityContext? context,
   bool includeHostname = false,
+  Future<Socket> Function(Socket, String)? upgrade,
+  Duration timeout = const Duration(seconds: 8),
   String? preferred,
   void Function(String)? onConnected,
 }) async {
@@ -101,12 +103,14 @@ Future<ConnectionTask<Socket>> directTls(
           raw!.destroy();
           return;
         }
-        final secure = await SecureSocket.secure(
-          raw!,
-          host: uri.host,
-          context: context,
-          supportedProtocols: ['http/1.1'],
-        );
+        final secure = upgrade == null
+            ? await SecureSocket.secure(
+                raw!,
+                host: uri.host,
+                context: context,
+                supportedProtocols: ['http/1.1'],
+              )
+            : await upgrade(raw!, uri.host);
         if (stopped || result.isCompleted) {
           secure.destroy();
           return;
@@ -128,7 +132,7 @@ Future<ConnectionTask<Socket>> directTls(
   }
 
   deadline = Timer(
-    const Duration(seconds: 8),
+    timeout,
     () => fail(TimeoutException('TLS connection to ${uri.host} timed out')),
   );
   start();

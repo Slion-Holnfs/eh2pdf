@@ -21,6 +21,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../download/cbz.dart';
+import '../client/adaptive_source.dart';
 import '../magic.dart';
 import '../diagnostics.dart';
 import '../models.dart';
@@ -321,8 +322,13 @@ Future<String> _runCbz(
     });
 
 Future<File> _submitPackWorker(IsolatePool pool, PdfBuildOptions options,
-        SendPort jobs, PdfConcurrency limits, Future<void>? cancel) =>
-    pool.run(() => _packWorker(options, jobs, limits), cancel: cancel);
+        SendPort jobs, PdfConcurrency limits, Future<void>? cancel) {
+  final broker = SystemRoutes.broker;
+  return pool.run(() {
+    SystemRoutes.broker = broker;
+    return _packWorker(options, jobs, limits);
+  }, cancel: cancel);
+}
 
 class PdfBuilder {
   const PdfBuilder._();

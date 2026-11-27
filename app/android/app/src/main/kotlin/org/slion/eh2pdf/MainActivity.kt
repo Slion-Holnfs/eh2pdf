@@ -6,6 +6,8 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.provider.DocumentsContract
 import android.os.Build
 import android.os.Environment
@@ -14,7 +16,12 @@ import android.os.storage.StorageManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.URI
 import java.util.UUID
 import kotlin.concurrent.thread
 
@@ -26,6 +33,30 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(engine)
         registerCredentialVault(engine)
         registerLoginBrowser(engine, applicationContext)
+        val messenger = engine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "org.slion.eh2pdf/network", StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue()).setMethodCallHandler { call, result ->
+            if (call.method != "route") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            try {
+                val origin = URI(call.arguments as String)
+                val manager = applicationContext.getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+                val network = manager.activeNetwork
+                val vpn = manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                // ProxySelector applies Android's PAC and per-network exclusion rules.
+                val route = ProxySelector.getDefault()?.select(origin)?.firstOrNull()
+                val address = route?.address() as? InetSocketAddress
+                val proxy = if (route != null && address != null && route.type() != Proxy.Type.DIRECT) {
+                    URI(if (route.type() == Proxy.Type.SOCKS) "socks5h" else "http", null,
+                        address.hostString, address.port, null, null, null).toASCIIString()
+                } else null
+                result.success(mapOf("network" to "${network?.networkHandle}:$vpn", "proxy" to proxy))
+            } catch (_: Exception) {
+                result.error("network_unavailable", "System route unavailable", null)
+            }
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger, "org.slion.eh2pdf/device")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

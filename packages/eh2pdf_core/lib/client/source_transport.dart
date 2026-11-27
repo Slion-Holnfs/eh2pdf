@@ -2,16 +2,19 @@ import 'dart:io';
 
 import 'package:socks5_proxy/socks_client.dart';
 
-String? sourceProxyDirective(String? setting) {
-  if (setting == null) return null;
+import '../models.dart' show automaticProxySetting;
+
+int _httpProxyPort(Uri proxy, bool systemProxy) =>
+    systemProxy || proxy.hasPort || proxy.isScheme('https') ? proxy.port : 8080;
+
+String? sourceProxyDirective(String? setting, {bool systemProxy = false}) {
+  if (setting == null || setting == automaticProxySetting) return null;
   final uri = Uri.tryParse(setting.trim());
   if (uri != null && uri.host.isNotEmpty) {
     if (uri.scheme == 'socks5' || uri.scheme == 'socks5h') return 'DIRECT';
     if (uri.scheme == 'https' || uri.scheme == 'http') {
       final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
-      final port = uri.hasPort
-          ? uri.port
-          : (uri.isScheme('https') ? 443 : 8080);
+      final port = _httpProxyPort(uri, systemProxy);
       return 'PROXY $host:$port';
     }
   }
@@ -32,9 +35,10 @@ void configureSourceTransport(
   HttpClient client,
   String? setting, {
   bool picacg = false,
+  bool systemProxy = false,
   SecurityContext? context,
 }) {
-  final directive = sourceProxyDirective(setting);
+  final directive = sourceProxyDirective(setting, systemProxy: systemProxy);
   if (directive != null) client.findProxy = (_) => directive;
   final proxy = setting == null ? null : Uri.tryParse(setting.trim());
   final userInfo = proxy?.userInfo ?? '';
@@ -126,7 +130,7 @@ void configureSourceTransport(
       username.isNotEmpty) {
     client.addProxyCredentials(
       proxy.host,
-      proxy.hasPort ? proxy.port : (proxy.isScheme('https') ? 443 : 8080),
+      _httpProxyPort(proxy, systemProxy),
       '',
       HttpClientBasicCredentials(username, password),
     );

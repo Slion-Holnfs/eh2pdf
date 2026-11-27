@@ -6,11 +6,14 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import '../models.dart';
+import '../diagnostics.dart';
 import 'direct_dns_wire.dart';
 
 typedef DirectRoute = ({List<InternetAddress> addresses, String? ech});
-typedef DirectDnsQuery =
-    Future<DirectDnsAnswer> Function(String host, int type);
+typedef DirectDnsQuery = Future<DirectDnsAnswer> Function(
+  String host,
+  int type,
+);
 
 bool isDirectSourceHost(Uri uri) {
   final host = uri.host.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
@@ -26,81 +29,109 @@ bool isDirectSourceHost(Uri uri) {
       ].any(host.endsWith);
 }
 
-({String host, List<String> ips}) _provider(DirectDnsProvider provider) =>
-    switch (provider) {
-      DirectDnsProvider.alidns => (
-        host: 'dns.alidns.com',
-        ips: ['223.5.5.5', '2400:3200::1', '223.6.6.6'],
-      ),
-      DirectDnsProvider.cloudflare => (
-        host: 'cloudflare-dns.com',
-        ips: ['1.1.1.1', '2606:4700:4700::1111', '1.0.0.1'],
-      ),
-      DirectDnsProvider.google => (
-        host: 'dns.google',
-        ips: ['8.8.8.8', '2001:4860:4860::8888', '8.8.4.4'],
-      ),
-    };
-
-/// Connect to an address, but authenticate the original URI hostname on every
-/// attempt. No application bytes are written until the TLS handshake succeeds.
+/// Stagger complete TLS handshakes. A slow IPv4 route must not hold up IPv6,
+/// and a TCP connection alone is not evidence that a route is usable.
 Future<ConnectionTask<Socket>> directTls(
   Uri uri,
   Iterable<InternetAddress> addresses, {
   SecurityContext? context,
+  bool includeHostname = false,
+  String? preferred,
+  void Function(String)? onConnected,
 }) async {
-  ConnectionTask<Socket>? dial;
-  Socket? raw;
-  bool cancelled = false;
-  void check() {
-    if (cancelled) throw const SocketException('Connection cancelled');
+  final available = <String>{
+    if (includeHostname) uri.host,
+    ...addresses.map((a) => a.address),
+  };
+  final candidates = <String>{
+    if (preferred != null && available.contains(preferred)) preferred,
+    ...available,
+  }.iterator;
+  final result = Completer<Socket>();
+  final active = <void Function()>{};
+  Timer? next, deadline;
+  void finish() {
+    next?.cancel();
+    deadline?.cancel();
+    for (final stop in active.toList()) {
+      stop();
+    }
+    active.clear();
   }
 
-  void cancelAttempt() {
-    dial?.cancel();
-    raw?.destroy();
+  void fail(Object error) {
+    if (result.isCompleted) return;
+    result.completeError(error);
+    finish();
   }
 
-  Future<Socket> connect() async {
-    check();
-    Object last = const SocketException('No destination addresses');
-    for (final ip in addresses) {
-      check();
+  Object last = const SocketException('No destination addresses');
+  void start() {
+    next?.cancel();
+    if (result.isCompleted) return;
+    if (!candidates.moveNext()) {
+      if (active.isEmpty) fail(last);
+      return;
+    }
+    final target = candidates.current;
+    ConnectionTask<Socket>? task;
+    Socket? raw;
+    var stopped = false;
+    void stop() {
+      stopped = true;
+      task?.cancel();
+      raw?.destroy();
+    }
+
+    active.add(stop);
+    next = Timer(const Duration(milliseconds: 250), start);
+    Future<void> connect() async {
       try {
-        dial = await Socket.startConnect(ip, uri.port);
-        if (cancelled) dial!.cancel();
-        raw = await dial!.socket.timeout(const Duration(seconds: 3));
-        check();
+        task = await Socket.startConnect(
+          InternetAddress.tryParse(target) ?? target,
+          uri.port,
+        );
+        if (stopped) task!.cancel();
+        raw = await task!.socket;
+        if (stopped) {
+          raw!.destroy();
+          return;
+        }
         final secure = await SecureSocket.secure(
           raw!,
           host: uri.host,
           context: context,
           supportedProtocols: ['http/1.1'],
-        ).timeout(const Duration(seconds: 4));
-        if (cancelled) {
+        );
+        if (stopped || result.isCompleted) {
           secure.destroy();
-          check();
+          return;
         }
-        return secure;
+        active.remove(stop);
+        onConnected?.call(target);
+        result.complete(secure);
+        finish();
       } catch (error) {
-        cancelAttempt();
-        dial = null;
-        raw = null;
-        check();
-        if (error is! SocketException &&
-            error is! TlsException &&
-            error is! TimeoutException)
-          rethrow;
+        active.remove(stop);
+        stop();
+        if (result.isCompleted) return;
         last = error;
+        start();
       }
     }
-    throw last;
+
+    unawaited(connect());
   }
 
-  return ConnectionTask.fromSocket(connect(), () {
-    cancelled = true;
-    cancelAttempt();
-  });
+  deadline = Timer(
+    const Duration(seconds: 8),
+    () => fail(TimeoutException('TLS connection to ${uri.host} timed out')),
+  );
+  start();
+  return ConnectionTask.fromSocket(
+    result.future,
+    () => fail(const SocketException('Connection cancelled')),
+  );
 }
 
 class SourceDnsResolver {
@@ -109,20 +140,27 @@ class SourceDnsResolver {
     DirectDnsQuery? query,
     SecurityContext? bootstrapContext,
   }) : _queryOverride = query,
-       _endpoint = _provider(provider) {
+       _endpoint = Uri.parse(provider.url) {
+    final ips = provider.bootstrapIps.map(InternetAddress.new).toList();
+    final useHost = ips.isEmpty || !provider.isCustom;
     _client = HttpClient(context: bootstrapContext)
       ..findProxy = ((_) => 'DIRECT')
-      ..idleTimeout = const Duration(seconds: 5)
-      ..connectionTimeout = const Duration(seconds: 8)
+      ..idleTimeout = const Duration(seconds: 15)
+      ..connectionTimeout = const Duration(seconds: 9)
       ..connectionFactory = (uri, proxyHost, proxyPort) => directTls(
         uri,
-        _endpoint.ips.map(InternetAddress.new),
+        ips,
         context: bootstrapContext,
+        includeHostname: useHost,
+        preferred: _lastAddress,
+        onConnected: (target) => _lastAddress = target,
       );
   }
 
   final DirectDnsQuery? _queryOverride;
-  final ({String host, List<String> ips}) _endpoint;
+  final Uri _endpoint;
+  String get host => _endpoint.host;
+  String? _lastAddress;
   late final HttpClient _client;
   final _cache =
       LinkedHashMap<(String, bool), ({DirectRoute route, DateTime expires})>();
@@ -142,19 +180,26 @@ class SourceDnsResolver {
     // lets HTTPS caches share otherwise identical wire-format questions.
     const id = 0;
     final bytes = directDnsQuestion(host, type, id);
-    final uri = Uri.https(_endpoint.host, '/dns-query', {
-      'dns': base64Url.encode(bytes).replaceAll('=', ''),
-    });
-    final req = await _client.getUrl(uri);
-    req.followRedirects = false;
-    req.headers.set(HttpHeaders.acceptHeader, 'application/dns-message');
-    late final HttpClientResponse res;
+    // Preserve the configured path, port, and original query encoding (some
+    // deployments require a signed query or repeated parameters).
+    final encoded = base64Url.encode(bytes).replaceAll('=', '');
+    final prefix = _endpoint.query.isEmpty ? '' : '${_endpoint.query}&';
+    final uri = _endpoint.replace(query: '${prefix}dns=$encoded');
+    HttpClientRequest? req;
+    var stage = 'connect/TLS';
     try {
-      res = await req.close().timeout(const Duration(seconds: 5));
-      if (res.statusCode != 200 ||
-          res.headers.contentType?.mimeType != 'application/dns-message') {
-        throw HttpException('Unexpected DNS response (HTTP ${res.statusCode})');
+      req = await _client.getUrl(uri);
+      req.followRedirects = false;
+      req.headers.set(HttpHeaders.acceptHeader, 'application/dns-message');
+      stage = 'response headers';
+      final res = await req.close().timeout(const Duration(seconds: 7));
+      if (res.statusCode != 200) {
+        throw HttpException('HTTP ${res.statusCode}');
       }
+      if (res.headers.contentType?.mimeType != 'application/dns-message') {
+        throw const FormatException('Expected application/dns-message');
+      }
+      stage = 'DNS reply';
       final data = BytesBuilder(copy: false);
       await for (final chunk in res.timeout(const Duration(seconds: 5))) {
         if (data.length + chunk.length > 65535)
@@ -171,9 +216,39 @@ class SourceDnsResolver {
         ech: answer.ech,
         target: answer.target,
       );
-    } catch (_) {
-      req.abort();
-      rethrow;
+    } catch (error, stack) {
+      req?.abort();
+      // Native exceptions can contain the complete request URL. Keep any
+      // custom resolver token out of the app log and source-script errors.
+      final reason = switch (error) {
+        TimeoutException() => 'timeout',
+        TlsException() => 'TLS handshake or certificate failure',
+        SocketException() =>
+          'socket error ${error.osError?.errorCode ?? ''}'.trim(),
+        FormatException() => error.message,
+        HttpException() =>
+          error.message.startsWith('HTTP ') &&
+                  RegExp(r'^HTTP [0-9]{3}$').hasMatch(error.message)
+              ? error.message
+              : 'invalid HTTP/DNS response',
+        _ => error.runtimeType.toString(),
+      };
+      final failure = HttpException('DoH ${_endpoint.host} · $stage · $reason');
+      Diagnostics.handled(
+        'network/dns',
+        'DoH RR$type',
+        failure,
+        stack,
+        level: 'warning',
+      );
+      Error.throwWithStackTrace(failure, stack);
+    }
+  }
+
+  Future<void> checkAvailability() async {
+    final answer = await _lookup('example.com', 1);
+    if (answer.addresses.isEmpty) {
+      throw HttpException('DoH ${_endpoint.host} returned no A record');
     }
   }
 
@@ -267,5 +342,23 @@ class SourceDnsResolver {
       );
     }
     return route;
+  }
+}
+
+/// Test the selected resolver from the current network without querying a
+/// source or reusing previous answers and connections.
+Future<Duration> testDirectDns(DirectDnsProvider provider) async {
+  final resolver = SourceDnsResolver(provider);
+  final elapsed = Stopwatch()..start();
+  try {
+    await resolver.checkAvailability().timeout(
+      const Duration(seconds: 15),
+      onTimeout: () => throw TimeoutException(
+        'DoH ${Uri.parse(provider.url).host} timed out',
+      ),
+    );
+    return elapsed.elapsed;
+  } finally {
+    resolver.close();
   }
 }

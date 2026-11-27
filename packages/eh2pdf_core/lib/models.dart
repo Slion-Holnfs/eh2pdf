@@ -1,9 +1,11 @@
 /// 共享数据模型。
 library;
 
+import 'direct_dns_provider.dart';
 import 'venera_repository.dart';
+export 'direct_dns_provider.dart';
 
-enum DirectDnsProvider { alidns, cloudflare, google }
+const automaticProxySetting = '@system-auto';
 
 /// 登录 Cookie 三要素(ipb_member_id / ipb_pass_hash / igneous)。
 ///
@@ -435,9 +437,11 @@ class AppSettings {
     this.cjkFont,
     this.userAgent,
     this.globalProxy,
+    this.autoRoute = false,
     this.sourceDirectEnabled = false,
     this.directSourceUrls = const [],
     this.directDns = DirectDnsProvider.alidns,
+    this.savedCustomDns,
     this.domainFronting = false,
     this.preferJapaneseTitle = true,
     this.tagDbAutoUpdateHours = 24,
@@ -483,6 +487,12 @@ class AppSettings {
   final bool sourceDirectEnabled;
   final List<String> directSourceUrls;
   final DirectDnsProvider directDns;
+  final bool autoRoute;
+  String? get effectiveGlobalProxy =>
+      autoRoute && (globalProxy?.trim().isEmpty ?? true)
+          ? automaticProxySetting
+          : globalProxy;
+  final DirectDnsProvider? savedCustomDns;
 
   ({String? proxy, DirectDnsProvider? directDns}) sourceNetwork(
       String scriptUrl, String? accountProxy) {
@@ -491,8 +501,16 @@ class AppSettings {
       return (proxy: override, directDns: null);
     }
     final identity = veneraStorageUrl(scriptUrl);
-    if (sourceDirectEnabled &&
-        directSourceUrls.any((url) => veneraStorageUrl(url) == identity)) {
+    final selected = sourceDirectEnabled &&
+        directSourceUrls.any((url) => veneraStorageUrl(url) == identity);
+    if (autoRoute && (override == null || override.isEmpty)) {
+      final setting = effectiveGlobalProxy;
+      return (
+        proxy: setting,
+        directDns: selected && setting == automaticProxySetting ? directDns : null,
+      );
+    }
+    if (selected) {
       return (proxy: 'direct', directDns: directDns);
     }
     return (
@@ -586,10 +604,13 @@ class AppSettings {
         'http': {
           'user_agent': userAgent,
           'proxy': globalProxy,
+          'auto_route': autoRoute,
           'source_direct_enabled': sourceDirectEnabled,
           'direct_sources':
               directSourceUrls.map(veneraStorageUrl).toSet().toList(),
           'direct_dns': directDns.name,
+          if (directDns.isCustom || savedCustomDns?.isCustom == true)
+            'custom_doh': (directDns.isCustom ? directDns : savedCustomDns!).toJson(),
         },
         'gallery': {'prefer_japanese_title': preferJapaneseTitle},
         'tags': {'auto_update_hours': tagDbAutoUpdateHours},
@@ -608,6 +629,8 @@ class AppSettings {
     final direct = json['direct'] as Map<String, dynamic>? ?? const {};
     final pdf = json['pdf'] as Map<String, dynamic>? ?? const {};
     final http = json['http'] as Map<String, dynamic>? ?? const {};
+    final customDns = DirectDnsProvider.readCustom(http['custom_doh']);
+    final useCustom = http['direct_dns'] == 'custom';
     final gallery = json['gallery'] as Map<String, dynamic>? ?? const {};
     final tags = json['tags'] as Map<String, dynamic>? ?? const {};
     final preview = json['preview'] as Map<String, dynamic>? ?? const {};
@@ -649,7 +672,9 @@ class AppSettings {
       cjkFont: pdf['cjk_font'] as String?,
       userAgent: http['user_agent'] as String?,
       globalProxy: http['proxy'] as String?,
-      sourceDirectEnabled: http['source_direct_enabled'] == true,
+      autoRoute: http['auto_route'] == true,
+      sourceDirectEnabled: http['source_direct_enabled'] == true &&
+          (!useCustom || customDns != null),
       directSourceUrls: http['direct_sources'] is List
           ? (http['direct_sources'] as List)
               .whereType<String>()
@@ -658,9 +683,12 @@ class AppSettings {
               .toSet()
               .toList()
           : const [],
-      directDns: DirectDnsProvider.values
-              .where((v) => v.name == http['direct_dns'])
-              .firstOrNull ??
+      savedCustomDns: customDns,
+      directDns: (useCustom
+              ? customDns
+              : DirectDnsProvider.values
+                  .where((v) => v.name == http['direct_dns'])
+                  .firstOrNull) ??
           DirectDnsProvider.alidns,
       // 域名前置已从用户设置移除。忽略旧配置中的残留值，避免升级后
       // 一个不可见的历史开关继续改变网络行为。

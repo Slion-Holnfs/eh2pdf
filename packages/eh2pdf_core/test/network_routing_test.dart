@@ -1,0 +1,384 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:eh2pdf_core/client/source_dns.dart';
+import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:test/test.dart';
+
+class _Enhanced implements HttpClientAdapter {
+  final requests = <(String, String)>[];
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? body,
+    Future<void>? cancel,
+  ) async {
+    requests.add((
+      options.method,
+      body == null ? '' : await utf8.decodeStream(body),
+    ));
+    return ResponseBody.fromString('enhanced', 200);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _LocalTls extends HttpOverrides {
+  _LocalTls(this.port, this.trust);
+  final int port;
+  final SecurityContext trust;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? _) =>
+      super.createHttpClient(trust)
+        ..connectionFactory = (_, _, _) =>
+            SecureSocket.startConnect('localhost', port, context: trust);
+}
+
+void main() {
+  test('environment proxies honor scheme, port and bypass rules', () {
+    const env = {
+      'HTTPS_PROXY': 'http://relay:80',
+      'all_proxy': 'socks5h://fallback:1080',
+      'no_proxy': '*.host.test,cdn.example:80,[::1]',
+    };
+    String? route(String url) =>
+        SystemRoutes.environmentProxy(Uri.parse(url), env);
+    expect(route('https://video.host.test'), isNull);
+    expect(route('https://unrelatedhost.test'), 'http://relay');
+    expect(route('https://cdn.example'), 'http://relay');
+    expect(route('http://cdn.example'), isNull);
+    expect(route('https://[::1]'), isNull);
+    expect(route('http://other.example'), 'socks5h://fallback:1080');
+    expect(
+      sourceProxyDirective(route('https://cdn.example'), systemProxy: true),
+      'PROXY relay:80',
+    );
+    expect(sourceProxyDirective(automaticProxySetting), isNull);
+  });
+
+  test('custom resolver round trips encrypted-settings payload, presets and proxy priority', () {
+    final custom = DirectDnsProvider.custom(
+      'https://resolver.example:8443/api?key=fixture',
+      bootstrapIps: ['::1', '127.0.0.1', '::1'],
+    );
+    expect(custom.bootstrapIps, ['::1', '127.0.0.1']);
+    expect(
+      DirectDnsProvider.custom('https://dns.example').url,
+      'https://dns.example/dns-query',
+    );
+    expect(
+      DirectDnsProvider.values.map((p) => p.name),
+      containsAll(['dnspod', 'dns360', 'adguard']),
+    );
+    for (final bad in [
+      'http://dns.example/query',
+      'https://user:secret@dns.example/query',
+      'https://host:99999/query',
+      'https://dns.example/dns-query?dns=x',
+      'https://host/#secret',
+    ]) {
+      expect(() => DirectDnsProvider.custom(bad), throwsFormatException);
+    }
+    expect(
+      () => DirectDnsProvider.custom(
+        'https://dns.example',
+        bootstrapIps: ['not-an-ip'],
+      ),
+      throwsFormatException,
+    );
+    final settings = AppSettings(
+      autoRoute: true,
+      sourceDirectEnabled: true,
+      directSourceUrls: ['a'],
+      directDns: custom,
+    );
+    final restored = AppSettings.fromJson(
+      jsonDecode(jsonEncode(settings.toJson())),
+    );
+    expect(restored.savedCustomDns, custom);
+    expect(restored.sourceNetwork('a', null), (
+      proxy: automaticProxySetting,
+      directDns: custom,
+    ));
+    expect(restored.sourceNetwork('b', null), (
+      proxy: automaticProxySetting,
+      directDns: null,
+    ));
+    expect(restored.sourceNetwork('a', 'http://account:9000'), (
+      proxy: 'http://account:9000',
+      directDns: null,
+    ));
+    final inactive = AppSettings.fromJson(
+      jsonDecode(
+        jsonEncode(
+          AppSettings(
+            savedCustomDns: custom,
+            directDns: DirectDnsProvider.google,
+            autoRoute: true,
+            sourceDirectEnabled: true,
+            directSourceUrls: ['a'],
+            globalProxy: 'http://manual:9000',
+          ).toJson(),
+        ),
+      ),
+    );
+    expect(inactive.savedCustomDns, custom);
+    expect(inactive.sourceNetwork('a', null), (
+      proxy: 'http://manual:9000',
+      directDns: null,
+    ));
+    expect(
+      AppSettings.fromJson({
+        'http': {'source_direct_enabled': true, 'direct_dns': 'custom'},
+      }).sourceDirectEnabled,
+      isFalse,
+    );
+    expect(
+      AppSettings.fromJson({
+        'http': {'direct_dns': 'cloudflare'},
+      }).directDns,
+      DirectDnsProvider.cloudflare,
+    );
+  });
+
+  test('a late TLS handshake cannot block another bootstrap address; the custom path and token are preserved', () async {
+    final dir = await Directory.systemTemp.createTemp('eh2pdf-resolver-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final cert = '${dir.path}/cert', key = '${dir.path}/key';
+    final openssl = await Process.run('openssl', [
+      'req',
+      '-x509',
+      '-nodes',
+      '-newkey',
+      'rsa:2048',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=resolver.invalid',
+      '-addext',
+      'subjectAltName=DNS:resolver.invalid,DNS:localhost',
+      '-keyout',
+      key,
+      '-out',
+      cert,
+    ]);
+    expect(openssl.exitCode, 0);
+    final context = SecurityContext()
+      ..useCertificateChain(cert)
+      ..usePrivateKey(key);
+    final trust = SecurityContext()..setTrustedCertificates(cert);
+    final good = await HttpServer.bindSecure(
+      InternetAddress.loopbackIPv4,
+      0,
+      context,
+    );
+    addTearDown(() => good.close(force: true));
+    final slow = await ServerSocket.bind('127.0.0.2', good.port);
+    final stalled = <Socket>[];
+    slow.listen((socket) {
+      stalled.add(socket);
+      socket.listen((_) {}, onError: (_) {});
+    });
+    addTearDown(() async {
+      for (final socket in stalled) {
+        socket.destroy();
+      }
+      await slow.close();
+    });
+    final seen = <(String, String, List<String>, int)>[];
+    final originRequests = <(String, String?, String)>[];
+    good.listen((request) async {
+      final uri = request.uri;
+      if (uri.path != '/private/lookup') {
+        originRequests.add((
+          request.method,
+          request.headers.value('authorization'),
+          await utf8.decodeStream(request),
+        ));
+        request.response.write('ok');
+        await request.response.close();
+        return;
+      }
+      final q = base64Url.decode(
+        base64Url.normalize(uri.queryParameters['dns']!),
+      );
+      final type = q[q.length - 3];
+      seen.add((
+        uri.path,
+        uri.queryParameters['key']!,
+        uri.queryParametersAll['repeat']!,
+        type,
+      ));
+      final packet = [...q]
+        ..[2] = 0x81
+        ..[3] = type == 65 ? 0x84 : 0x80;
+      if (type == 1) {
+        packet[7] = 1;
+        packet.addAll([192, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 0, 2, 8]);
+      }
+      request.response.headers.contentType = ContentType(
+        'application',
+        'dns-message',
+      );
+      request.response.add(packet);
+      await request.response.close();
+    });
+    SourceDnsResolver make(
+      String host,
+      List<String> ips, {
+      SecurityContext? ctx,
+    }) => SourceDnsResolver(
+      DirectDnsProvider.custom(
+        'https://$host:${good.port}/private/lookup?key=secret-fixture&repeat=1&repeat=2',
+        bootstrapIps: ips,
+      ),
+      bootstrapContext: ctx,
+    );
+    final resolver = make('resolver.invalid', [
+      '127.0.0.2',
+      '127.0.0.1',
+    ], ctx: trust);
+    addTearDown(resolver.close);
+    final origin = Uri.https('example.com', '/');
+    final watch = Stopwatch()..start();
+    expect(
+      (await resolver.resolve(origin)).addresses.single.address,
+      '192.0.2.8',
+    );
+    expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+    expect(stalled, isNotEmpty);
+    expect(seen.map((e) => e.$4), containsAll([65, 1, 28]));
+    expect(
+      seen.every(
+        (e) =>
+            e.$1 == '/private/lookup' &&
+            e.$2 == 'secret-fixture' &&
+            e.$3.join(',') == '1,2',
+      ),
+      isTrue,
+    );
+    final byHost = make('localhost', [], ctx: trust);
+    addTearDown(byHost.close);
+    await byHost.checkAvailability();
+    final wrong = make('wrong.invalid', ['127.0.0.1'], ctx: trust);
+    addTearDown(wrong.close);
+    await expectLater(
+      wrong.checkAvailability(),
+      throwsA(
+        predicate(
+          (e) =>
+              e is HttpException &&
+              e.message.contains('TLS') &&
+              !e.toString().contains('secret-fixture'),
+        ),
+      ),
+    );
+    // A real TLS route probe must not send HEAD, cookies or a login body to the origin.
+    final enhanced = _Enhanced();
+    final auto = AdaptiveSourceAdapter(
+      null,
+      enhanced: enhanced,
+      lookup: (_) async => (network: 'local', proxy: null),
+    );
+    addTearDown(() => auto.close(force: true));
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final response = await auto.fetch(
+        RequestOptions(
+          method: 'POST',
+          path: 'https://resolver.invalid/login',
+          headers: {'Authorization': 'Bearer fixture'},
+        ),
+        Stream.value(utf8.encode('once')),
+        null,
+      );
+      expect(await utf8.decodeStream(response.stream), 'ok');
+    }, _LocalTls(good.port, trust));
+    expect(originRequests, [('POST', 'Bearer fixture', 'once')]);
+    expect(enhanced.requests, isEmpty);
+  }, skip: Platform.isWindows ? 'requires OpenSSL and loopback aliases' : false);
+
+  test(
+    'automatic routing uses the current system proxy and honors its removal',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final proxied = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => proxied.close(force: true));
+      for (final s in [server, proxied]) {
+        s.listen((r) async {
+          r.response.write(identical(s, server) ? 'local' : 'via proxy');
+          await r.response.close();
+        });
+      }
+      var useProxy = true;
+      final adapter = AdaptiveSourceAdapter(
+        null,
+        lookup: (origin) async => (
+          network: useProxy ? 'wifi' : 'cell',
+          proxy: useProxy ? 'http://127.0.0.1:${proxied.port}' : null,
+        ),
+      );
+      addTearDown(() => adapter.close(force: true));
+      final options = RequestOptions(path: 'http://127.0.0.1:${server.port}/');
+      expect(
+        await utf8.decodeStream(
+          (await adapter.fetch(options, null, null)).stream,
+        ),
+        'via proxy',
+      );
+      useProxy = false;
+      expect(
+        await utf8.decodeStream(
+          (await adapter.fetch(options, null, null)).stream,
+        ),
+        'local',
+      );
+    },
+  );
+
+  test(
+    'route decisions are scoped to the network and never replay login data',
+    () async {
+      var network = 'wifi', reachable = false, checks = 0;
+      final enhanced = _Enhanced();
+      final adapter = AdaptiveSourceAdapter(
+        null,
+        enhanced: enhanced,
+        lookup: (origin) async =>
+            (network: network, proxy: 'http://127.0.0.1:1'),
+        probe: (origin, proxy) async {
+          checks++;
+          return reachable;
+        },
+      );
+      addTearDown(() => adapter.close(force: true));
+      final post = RequestOptions(
+        method: 'POST',
+        path: 'https://example.com/login?private=1',
+        connectTimeout: const Duration(seconds: 1),
+      );
+      for (var i = 0; i < 2; i++) {
+        final r = await adapter.fetch(
+          post,
+          Stream.value(utf8.encode('private')),
+          null,
+        );
+        expect(await utf8.decodeStream(r.stream), 'enhanced');
+      }
+      expect(checks, 1);
+      network = 'cell';
+      reachable = true;
+      await expectLater(
+        adapter.fetch(post, Stream.value(utf8.encode('private')), null),
+        throwsA(anything),
+      );
+      expect(enhanced.requests, [('POST', 'private'), ('POST', 'private')]);
+      expect(checks, 2);
+    },
+  );
+}

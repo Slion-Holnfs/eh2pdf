@@ -10,6 +10,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'platform/services.dart';
+import 'platform/network_route.dart';
 import 'platform/login_browser.dart';
 import 'services/tagdb_updater.dart';
 import 'services/app_log.dart';
@@ -21,6 +22,7 @@ import 'ui/vault_gate.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  startNetworkRouteService();
   final log = AppLog.instance;
   installAppErrorHandlers(log, WidgetsBinding.instance.platformDispatcher);
   if (Platform.isAndroid) {

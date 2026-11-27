@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
 
 import 'package:crypto/crypto.dart';
 import 'package:archive/archive.dart' as ar;
 import 'package:dio/dio.dart';
 import 'package:eh2pdf_app/services/venera_library.dart';
+import 'package:eh2pdf_app/platform/network_route.dart';
 import 'package:eh2pdf_app/services/browser_login_snapshot.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1582,6 +1585,55 @@ class Fixture extends ComicSource {
       skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false,
     );
   }
+
+  test('automatic system proxy changes reach source workers and thumbnails', () async {
+    await seedSdk();
+    final source = (await library.catalog('$root/catalog')).first;
+    await library.capabilities(source);
+    final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => proxy.close(force: true));
+    final hits = <String>[];
+    proxy.listen((request) async {
+      hits.add(request.uri.path);
+      request.response.statusCode = 502;
+      await request.response.close();
+    });
+    var usingProxy = true;
+    final lookups = <String>[];
+    final port = ReceivePort();
+    const name = 'org.slion.eh2pdf/network-route';
+    expect(IsolateNameServer.registerPortWithName(port.sendPort, name), isTrue);
+    final original = SystemRoutes.broker;
+    addTearDown(() {
+      IsolateNameServer.removePortNameMapping(name);
+      SystemRoutes.broker = original;
+      port.close();
+    });
+    port.listen((dynamic msg) {
+      lookups.add(msg[1] as String);
+      (msg[0] as SendPort).send((
+        network: usingProxy ? 'wifi' : 'mobile',
+        proxy: usingProxy ? 'http://127.0.0.1:${proxy.port}' : null,
+      ));
+    });
+    installNetworkRouteClient();
+    await const Config(settings: AppSettings(autoRoute: true)).save();
+    final cover = VeneraBook('id', 'title', cover: '$root/direct-cover?private=fixture');
+    await expectLater(library.thumbnail(source, cover, CancelToken()), throwsA(isA<HttpException>()));
+    expect(hits, ['/direct-cover']);
+    usingProxy = false;
+    expect(await library.thumbnail(source, cover, CancelToken()), image);
+    final beforeWorker = lookups.length;
+    final files = await library.download(
+      SourceRequest(key: source.key, scriptUrl: source.scriptUrl, version: source.version,
+          comicId: '1', chapterId: 'ep', title: 'fixture'),
+      Directory(p.join(temp.path, 'auto-workers')), CancelToken(), (_, _) {},
+    );
+    expect(await File(files.single).readAsBytes(), image);
+    expect(lookups.length, greaterThan(beforeWorker));
+    expect(lookups.toSet(), {root});
+    expect(hits, ['/direct-cover']);
+  }, skip: sdk == null ? 'Requires native QuickJS and SDK' : false);
 
   test('selected source uses direct transport for scripts, login, thumbnails and download workers', () async {
     await seedSdk();

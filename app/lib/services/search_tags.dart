@@ -120,7 +120,7 @@ class SearchTags {
       final settings = Config.load().settings;
       final index = await _readIndex(
         directory,
-        settings.globalProxy,
+        settings.effectiveGlobalProxy,
         settings.userAgent,
         refresh,
       );
@@ -147,11 +147,14 @@ class SearchTags {
     String? proxy,
     String? agent,
     bool refresh,
-  ) => Isolate.run(
-    () async => TagDisplayNames(
-      await (refresh
+  ) {
+    final broker = SystemRoutes.broker;
+    return Isolate.run(() async {
+      SystemRoutes.broker = broker;
+      final db = await (refresh
           ? TagDb.fetch(directory, proxy: proxy, userAgent: agent)
-          : TagDb.loadOrFetch(directory, proxy: proxy, userAgent: agent)),
-    ),
-  );
+          : TagDb.loadOrFetch(directory, proxy: proxy, userAgent: agent));
+      return TagDisplayNames(db);
+    });
+  }
 }

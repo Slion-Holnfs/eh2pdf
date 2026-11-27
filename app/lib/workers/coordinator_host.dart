@@ -7,12 +7,16 @@ import 'dart:isolate';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 
 import '../services/venera_library.dart';
+import '../platform/network_route.dart';
 
-Future<void> _worker(List<Object?> args) => coordinatorWorkerEntry(
-  args,
-  sourceDownload: VeneraLibrary.instance.download,
-  galleryAccount: VeneraLibrary.instance.resolveGalleryProfile,
-);
+Future<void> _worker(List<Object?> args) {
+  installNetworkRouteClient();
+  return coordinatorWorkerEntry(
+    args,
+    sourceDownload: VeneraLibrary.instance.download,
+    galleryAccount: VeneraLibrary.instance.resolveGalleryProfile,
+  );
+}
 
 class CoordinatorHost {
   CoordinatorHost._();

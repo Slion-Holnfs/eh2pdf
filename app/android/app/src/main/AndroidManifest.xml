@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 网络(直下图廊/API/归档) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 前台服务 keep-alive 所需的 WakeLock(flutter_foreground_task allowWakeLock) -->

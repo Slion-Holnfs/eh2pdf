@@ -39,6 +39,47 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+static guint64 network_generation = 0;
+
+static void network_changed(GNetworkMonitor*, gboolean, gpointer) {
+  ++network_generation;
+}
+
+static void lookup_system_route(FlMethodChannel*, FlMethodCall* call, gpointer) {
+  if (g_strcmp0(fl_method_call_get_name(call), "route") != 0) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  FlValue* args = fl_method_call_get_args(call);
+  if (fl_value_get_type(args) != FL_VALUE_TYPE_STRING) {
+    fl_method_call_respond_error(call, "invalid_origin", nullptr, nullptr, nullptr);
+    return;
+  }
+  g_proxy_resolver_lookup_async(g_proxy_resolver_get_default(),
+      fl_value_get_string(args), nullptr,
+      [](GObject* resolver, GAsyncResult* result, gpointer data) {
+        g_autoptr(FlMethodCall) pending = FL_METHOD_CALL(data);
+        g_autoptr(GError) error = nullptr;
+        g_auto(GStrv) proxies = g_proxy_resolver_lookup_finish(
+            G_PROXY_RESOLVER(resolver), result, &error);
+        if (error != nullptr) {
+          fl_method_call_respond_error(pending, "proxy_lookup", nullptr, nullptr, nullptr);
+          return;
+        }
+        g_autoptr(FlValue) route = fl_value_new_map();
+        fl_value_set_string_take(route, "network", fl_value_new_int(network_generation));
+        for (gchar** p = proxies; p && *p; ++p) {
+          if (g_str_has_prefix(*p, "direct:")) break;
+          if (g_str_has_prefix(*p, "http://") || g_str_has_prefix(*p, "https://") ||
+              g_str_has_prefix(*p, "socks5://") || g_str_has_prefix(*p, "socks://")) {
+            fl_value_set_string_take(route, "proxy", fl_value_new_string(*p));
+            break;
+          }
+        }
+        fl_method_call_respond_success(pending, route, nullptr);
+      }, g_object_ref(call));
+}
+
 // Wait for WebKit's clear operation before opening the next account's window.
 static void reset_login_browser(FlMethodChannel*, FlMethodCall* call, gpointer) {
   if (g_strcmp0(fl_method_call_get_name(call), "reset") != 0) {
@@ -129,6 +170,12 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
   g_autoptr(FlStandardMethodCodec) login_codec = fl_standard_method_codec_new();
+  g_signal_connect_object(g_network_monitor_get_default(), "network-changed",
+                          G_CALLBACK(network_changed), self, static_cast<GConnectFlags>(0));
+  g_autoptr(FlMethodChannel) network_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "org.slion.eh2pdf/network", FL_METHOD_CODEC(login_codec));
+  fl_method_channel_set_method_call_handler(network_channel, lookup_system_route, nullptr, nullptr);
   g_autoptr(FlMethodChannel) login_channel = fl_method_channel_new(
       fl_engine_get_binary_messenger(fl_view_get_engine(view)),
       "org.slion.eh2pdf/login_browser", FL_METHOD_CODEC(login_codec));

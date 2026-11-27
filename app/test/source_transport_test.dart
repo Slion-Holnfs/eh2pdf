@@ -2,11 +2,37 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:eh2pdf_app/platform/windows_network_route.dart';
 import 'package:eh2pdf_app/services/source_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:socks5_proxy/socks_server.dart';
 
 void main() {
+  test(
+    'Windows proxy selection respects the requested scheme and bypass list',
+    () {
+      const servers = 'http=web:8080;https=secure:3128;socks=tunnel:1080';
+      const bypass = '*.intranet.example;<local>;test.example:8443';
+      String? route(String url) =>
+          windowsProxyFor(Uri.parse(url), servers, bypass);
+      expect(route('https://public.example'), 'http://secure:3128');
+      expect(route('http://public.example'), 'http://web:8080');
+      expect(route('https://intranet.example.invalid'), 'http://secure:3128');
+      expect(route('https://abc.intranet.example'), isNull);
+      expect(route('https://printer'), isNull);
+      expect(route('https://test.example:8443'), isNull);
+      expect(route('https://test.example'), 'http://secure:3128');
+      expect(
+        windowsProxyFor(
+          Uri.parse('https://example.test'),
+          'socks=tunnel:1080',
+          '',
+        ),
+        'socks5h://tunnel:1080',
+      );
+    },
+  );
+
   late Directory temp;
   late SecurityContext serverContext, clientContext;
   bool hasOpenSsl() {

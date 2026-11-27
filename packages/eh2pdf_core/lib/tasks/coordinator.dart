@@ -1541,7 +1541,7 @@ class Coordinator {
           normalizeImageSize: config.settings.normalizeImageSize,
           cjkFont: config.settings.cjkFont,
           fontDataDir: Config.dataDirPath,
-          proxy: config.settings.globalProxy,
+          proxy: config.settings.effectiveGlobalProxy,
           userAgent: config.settings.userAgent,
           tagNamespaces: tagDb?.namespaces ?? const {},
           tagTags: tagDb?.tags ?? const {},
@@ -1833,7 +1833,7 @@ class Coordinator {
       try {
         // 标签库联网下载/更新遵循全局代理/UA
         return await TagDb.loadOrFetch(Config.dataDirPath,
-            proxy: config.settings.globalProxy,
+            proxy: config.settings.effectiveGlobalProxy,
             userAgent: config.settings.userAgent);
       } catch (e, st) {
         Diagnostics.log('warning', 'tags', '获取封装用标签库失败',

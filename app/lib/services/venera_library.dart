@@ -7,7 +7,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart'
-    show CancelToken, Dio, DioException, Headers, RequestOptions, ResponseBody;
+    show CancelToken, Dio, DioException, Headers, HttpClientAdapter, RequestOptions, ResponseBody;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:enough_convert/enough_convert.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
@@ -20,6 +20,7 @@ import 'package:pointycastle/export.dart' as pc;
 import 'package:uuid/uuid.dart';
 
 import 'browser_login_snapshot.dart';
+import '../platform/network_route.dart';
 import 'search_history.dart';
 
 part 'venera_accounts.dart';
@@ -360,7 +361,7 @@ typedef _NetworkSettings = ({
 _NetworkSettings _networkSettings([String? proxy, VeneraSource? source]) {
   final s = Config.load().settings;
   final route = source == null
-      ? (proxy: proxy ?? s.globalProxy, directDns: null)
+      ? (proxy: proxy ?? s.effectiveGlobalProxy, directDns: null)
       : s.sourceNetwork(source.identityUrl, proxy);
   return (
     proxy: route.proxy,
@@ -568,9 +569,11 @@ class VeneraLibrary {
 
   Future<List<VeneraSource>> _loadCatalog(Uri url) async {
     final cache = _catalogFile(url);
-    final http = _client(_networkSettings());
+    final settings = _networkSettings();
+    final http = _client(settings);
+    final transport = sourceRouteAdapter(settings.proxy, settings.directDns);
     try {
-      final raw = await _fetch(http, url);
+      final raw = await _fetch(http, url, transport);
       final result = _parseCatalog(url, utf8.decode(raw));
       CredentialVault.atomicText(
         cache,
@@ -593,6 +596,7 @@ class VeneraLibrary {
       }
       rethrow;
     } finally {
+      transport?.close(force: true);
       http.close(force: true);
     }
   }
@@ -1162,6 +1166,7 @@ Future<dynamic> _invokeSource(
 }
 
 Future<void> _sourceWorker(List request) async {
+  installNetworkRouteClient();
   CredentialVault.attach(request[10]);
   final port = request[4] as SendPort;
   final network = request[5] as _NetworkSettings;

@@ -21,7 +21,7 @@ import 'limiter.dart';
 import 'mytags.dart';
 import 'retry.dart';
 import 'session.dart';
-import 'source_direct.dart';
+import 'adaptive_source.dart';
 import 'source_transport.dart';
 import 'url_policy.dart';
 
@@ -91,11 +91,10 @@ class EhClient {
           receiveTimeout: receiveTimeout,
         ));
     if (dio == null) {
-      _dio.httpClientAdapter = directDns == null
-          ? IOHttpClientAdapter(createHttpClient: _createHttpClient)
-          : SourceDirectAdapter(directDns!);
+      _dio.httpClientAdapter = sourceRouteAdapter(session.proxy, directDns) ??
+          IOHttpClientAdapter(createHttpClient: _createHttpClient);
     }
-    if (domainFronting && directDns == null) {
+    if (domainFronting && directDns == null && session.proxy != automaticProxySetting) {
       _dio.interceptors.add(InterceptorsWrapper(
         onRequest: _frontingOnRequest,
         onError: _frontingOnError,
@@ -166,8 +165,9 @@ class EhClient {
         'User-Agent': userAgent ?? EhSession.defaultUserAgent,
       },
     ));
-    if (directDns != null) {
-      dio.httpClientAdapter = SourceDirectAdapter(directDns);
+    final routed = sourceRouteAdapter(proxy, directDns);
+    if (routed != null) {
+      dio.httpClientAdapter = routed;
       return dio;
     }
     final provider = HostIpProvider(ehHostIps);

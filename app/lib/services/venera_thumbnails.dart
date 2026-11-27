@@ -44,6 +44,7 @@ extension VeneraThumbnails on VeneraLibrary {
         true,
         const {},
         check,
+        proxy: net.proxy,
         directDns: net.directDns,
       );
       cancel.whenCancel.then((_) => host.stop());

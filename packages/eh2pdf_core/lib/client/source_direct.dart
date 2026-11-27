@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import '../diagnostics.dart';
 import '../models.dart';
 import 'source_dns.dart';
+import 'source_redirects.dart';
 
 /// One DNS decision per hop, including zero-TTL records and concurrent requests
 /// to the same host. Both TLS implementations consume that exact decision.
@@ -36,17 +37,33 @@ class SourceDirectAdapter implements HttpClientAdapter {
     DirectDnsProvider provider, {
     SourceDnsResolver? resolver,
     SecurityContext? context,
-  }) : _ownedDns = resolver,
+  }) : _customProvider = resolver == null && provider.isCustom
+           ? provider
+           : null,
+       _ownedDns = resolver,
        _dns =
            resolver ??
            _sharedDns.putIfAbsent(provider, () => SourceDnsResolver(provider)) {
+    if (_customProvider != null) {
+      _users.update(provider, (count) => count + 1, ifAbsent: () => 1);
+    }
     _ordinary = IOHttpClientAdapter(
       createHttpClient: () => HttpClient(context: context)
         ..findProxy = ((_) => 'DIRECT')
         ..connectionFactory = (uri, proxyHost, proxyPort) {
           final hop = Zone.current[_hop] as _Hop?;
           if (hop != null && hop.origin.origin == uri.origin) {
-            return directTls(uri, hop.route.addresses, context: context);
+            return directTls(
+              uri,
+              hop.route.addresses,
+              context: context,
+              preferred: _lastAddress[uri.origin],
+              onConnected: (ip) {
+                if (_lastAddress.length >= 128)
+                  _lastAddress.remove(_lastAddress.keys.first);
+                _lastAddress[uri.origin] = ip;
+              },
+            );
           }
           return uri.isScheme('https')
               ? SecureSocket.startConnect(uri.host, uri.port, context: context)
@@ -58,9 +75,13 @@ class SourceDirectAdapter implements HttpClientAdapter {
   // Thumbnail clients are short lived. Reuse DNS answers and in-flight lookups
   // within this isolate; no account credentials or site connections are shared.
   static final _sharedDns = <DirectDnsProvider, SourceDnsResolver>{};
+  // Do not retain private endpoint tokens after their last client closes.
+  static final _users = <DirectDnsProvider, int>{};
+  final DirectDnsProvider? _customProvider;
   final SourceDnsResolver _dns;
   final SourceDnsResolver? _ownedDns;
   final _lookups = <Completer<void>>{};
+  final _lastAddress = <String, String>{};
 
   late final IOHttpClientAdapter _ordinary;
   final _encrypted = <Duration, EchClient>{};
@@ -72,76 +93,39 @@ class SourceDirectAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    var current = options.copyWith(followRedirects: false);
-    var stream = requestStream;
-    final redirects = <RedirectRecord>[];
-    while (true) {
-      if (_closed) throw const HttpException('Connection cancelled');
-      final uri = current.uri;
-      final route = isDirectSourceHost(uri)
-          ? await _resolve(uri, cancelFuture, current.connectTimeout)
-          : null;
-      if (_closed) throw const HttpException('Connection cancelled');
-      final ech = route?.ech != null;
-      if (route != null) {
-        Diagnostics.log(
-          'debug',
-          'network/direct',
-          '${uri.host} · ${ech ? 'ECH' : 'DoH / TLS'}',
-        );
-      }
-      final result = await runZoned(
-        () => ech
-            ? _sendEch(current, stream, cancelFuture)
-            : _ordinary.fetch(current, stream, cancelFuture),
-        zoneValues: {_hop: route == null ? null : (origin: uri, route: route)},
+    return followSourceRedirects(
+      options,
+      requestStream,
+      cancelFuture,
+      _sendHop,
+    );
+  }
+
+  Future<ResponseBody> _sendHop(
+    RequestOptions options,
+    Stream<Uint8List>? stream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (_closed) throw const HttpException('Connection cancelled');
+    final uri = options.uri;
+    final route = isDirectSourceHost(uri)
+        ? await _resolve(uri, cancelFuture, options.connectTimeout)
+        : null;
+    if (_closed) throw const HttpException('Connection cancelled');
+    final ech = route?.ech != null;
+    if (route != null) {
+      Diagnostics.log(
+        'debug',
+        'network/direct',
+        '${uri.host} · ${ech ? 'ECH' : 'DoH / TLS'}',
       );
-      final location = result.headers['location']?.firstOrNull;
-      final get = current.method == 'GET' || current.method == 'HEAD';
-      final seeOther = result.statusCode == 303 && current.method == 'POST';
-      if (!options.followRedirects ||
-          location == null ||
-          !(get || seeOther) ||
-          !const {301, 302, 303, 307, 308}.contains(result.statusCode)) {
-        if (redirects.isNotEmpty) result.redirects = redirects;
-        return result;
-      }
-      await result.stream.listen(null).cancel();
-      if (redirects.length >= options.maxRedirects)
-        throw const HttpException('Too many redirects');
-      final next = uri.resolve(location);
-      if (!{'https', 'http'}.contains(next.scheme) ||
-          next.userInfo.isNotEmpty ||
-          (uri.isScheme('https') && !next.isScheme('https')))
-        throw const HttpException('Invalid redirect');
-      final headers = {...current.headers};
-      headers.removeWhere((name, _) {
-        final key = name.toLowerCase();
-        return (uri.origin != next.origin &&
-                const {
-                  'cookie',
-                  'authorization',
-                  'proxy-authorization',
-                  'host',
-                }.contains(key)) ||
-            (seeOther &&
-                const {
-                  'content-length',
-                  'content-type',
-                  'transfer-encoding',
-                }.contains(key));
-      });
-      final method = seeOther ? 'GET' : current.method;
-      redirects.add(RedirectRecord(result.statusCode, method, next));
-      current = current.copyWith(
-        path: next.toString(),
-        baseUrl: '',
-        queryParameters: {},
-        headers: headers,
-        method: method,
-      );
-      stream = null;
     }
+    return runZoned(
+      () => ech
+          ? _sendEch(options, stream, cancelFuture)
+          : _ordinary.fetch(options, stream, cancelFuture),
+      zoneValues: {_hop: route == null ? null : (origin: uri, route: route)},
+    );
   }
 
   Future<DirectRoute> _resolve(
@@ -161,7 +145,11 @@ class SourceDirectAdapter implements HttpClientAdapter {
       final lookup = _dns.resolve(uri);
       final route = await Future.any<DirectRoute?>([
         timeout != null && timeout > Duration.zero
-            ? lookup.timeout(timeout)
+            ? lookup.timeout(timeout, onTimeout: () {
+                final error = TimeoutException('DoH ${_dns.host} resolving ${uri.host}', timeout);
+                Diagnostics.log('warning', 'network/dns', error.message!);
+                throw error;
+              })
             : lookup,
         stopped.future.then((_) => null),
       ]);
@@ -284,6 +272,11 @@ class SourceDirectAdapter implements HttpClientAdapter {
       if (!pending.isCompleted) pending.complete();
     }
     _ownedDns?.close();
+    final custom = _customProvider;
+    if (custom != null && _users.update(custom, (n) => n - 1) == 0) {
+      _users.remove(custom);
+      _sharedDns.remove(custom)?.close();
+    }
     _ordinary.close(force: force);
     for (final client in _encrypted.values) {
       client.close();

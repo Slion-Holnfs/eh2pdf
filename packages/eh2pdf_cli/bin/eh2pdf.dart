@@ -245,7 +245,7 @@ class ConvertCommand extends Command<void> {
     if (needTags) {
       try {
         tagDb = await TagDb.loadOrFetch(Config.dataDirPath,
-            proxy: config.settings.globalProxy,
+            proxy: config.settings.effectiveGlobalProxy,
             userAgent: config.settings.userAgent);
       } catch (_) {
         tagDb = null;
@@ -273,7 +273,7 @@ class ConvertCommand extends Command<void> {
               normalizeImageSize: config.settings.normalizeImageSize,
               cjkFont: config.settings.cjkFont,
               fontDataDir: Config.dataDirPath,
-              proxy: config.settings.globalProxy,
+              proxy: config.settings.effectiveGlobalProxy,
               userAgent: config.settings.userAgent,
               tagNamespaces: tagDb?.namespaces ?? const {},
               tagTags: tagDb?.tags ?? const {}));

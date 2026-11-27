@@ -14,7 +14,26 @@ Future<Uint8List> _readBody(
   return buffer.takeBytes();
 }
 
-Future<Uint8List> _fetch(HttpClient client, Uri uri) async {
+Future<Uint8List> _fetch(
+  HttpClient client, Uri uri, [HttpClientAdapter? transport]
+) async {
+  if (transport != null) {
+    final response = await transport.fetch(
+      RequestOptions(
+        path: uri.toString(),
+        headers: {HttpHeaders.userAgentHeader: client.userAgent},
+        connectTimeout: client.connectionTimeout,
+        receiveTimeout: const Duration(seconds: 35),
+      ),
+      null,
+      null,
+    );
+    if (response.statusCode != 200) {
+      await response.stream.listen(null).cancel();
+      throw HttpException('HTTP ${response.statusCode}', uri: uri);
+    }
+    return _readBody(response.stream, 8 << 20);
+  }
   client.connectionTimeout = const Duration(seconds: 20);
   final req = await client.getUrl(uri);
   final res = await req.close().timeout(const Duration(seconds: 35));
@@ -36,7 +55,9 @@ class _Host {
     this.source,
     this.proxy,
     DirectDnsProvider? directDns,
-  }) : direct = directDns == null ? null : SourceDirectAdapter(directDns),
+  }) : direct = sourceRouteAdapter(
+         proxy, directDns, picacg: source?.isOfficialPicacg ?? false,
+       ),
        cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
   final _GalleryDocuments? gallery;
   final VeneraSource? source;
@@ -50,7 +71,7 @@ class _Host {
   final Directory dir, settingsDir;
   final _Cookies cookies;
   final HttpClient http;
-  final SourceDirectAdapter? direct;
+  final HttpClientAdapter? direct;
   final docs = <int, _Html>{};
   final images = <img.Image>[];
   final random = Random.secure();
@@ -552,25 +573,7 @@ class _Host {
     );
   }
 
-  Future<Uint8List> fetchScript(Uri uri) async {
-    final transport = direct;
-    if (transport == null) return _fetch(http, uri);
-    final response = await transport.fetch(
-      RequestOptions(
-        path: uri.toString(),
-        headers: {HttpHeaders.userAgentHeader: http.userAgent},
-        connectTimeout: http.connectionTimeout,
-        receiveTimeout: const Duration(seconds: 35),
-      ),
-      null,
-      null,
-    );
-    if (response.statusCode != 200) {
-      await response.stream.listen(null).cancel();
-      throw HttpException('HTTP ${response.statusCode}', uri: uri);
-    }
-    return _readBody(response.stream, 8 << 20);
-  }
+  Future<Uint8List> fetchScript(Uri uri) => _fetch(http, uri, direct);
 
   Future<ResponseBody> _send(
     String method,

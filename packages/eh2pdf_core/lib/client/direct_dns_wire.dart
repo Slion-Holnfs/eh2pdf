@@ -107,6 +107,11 @@ DirectDnsAnswer parseDirectDns(
     throw const FormatException('Mismatched DNS question');
   final status = flags & 15;
   if (status == 3) return DirectDnsAnswer([], 0);
+  // A resolver can explicitly decline the optional HTTPS RR while still
+  // serving address records. Transport errors and malformed answers propagate.
+  if (type == 65 && (status == 4 || status == 5)) {
+    return DirectDnsAnswer([], 0);
+  }
   if (status != 0) throw const HttpException('DNS resolution failed');
   final records = <({String owner, int kind, int ttl, int start, int end})>[];
   for (var i = 0; i < count; i++) {

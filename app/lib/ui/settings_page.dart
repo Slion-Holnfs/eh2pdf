@@ -1373,7 +1373,7 @@ class _SettingsPageState extends State<SettingsPage> {
           initialValue: _directDnsKey,
           decoration: const InputDecoration(
             labelText: '加密 DNS',
-            helperText: '仅作用于所选直连图源，账号独立代理优先，浏览器登录使用系统网络。开启自动切换连接且所选 DNS 不可用或较慢时，E-Hentai、ExHentai 官方域名可经 HTTPS 使用 Cloudflare 或 Control D 解析。DNS 测试仅检测所选解析器。',
+            helperText: '自动模式下 EH/EX 可使用 Cloudflare、Control D 和内置站点地址作为备用。固定自定义模式只查询所选解析器。',
             helperMaxLines: 3,
           ),
           items: [

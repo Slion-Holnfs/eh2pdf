@@ -388,7 +388,7 @@ class AahClient {
     if (!isSecureHttpsUri(uri)) return false;
     final host = uri.host.toLowerCase();
     final literal = InternetAddress.tryParse(host);
-    if (literal != null) return !_isPrivateAddress(literal);
+    if (literal != null) return isPublicNetworkAddress(literal);
     if (_isLocalHostname(host)) return false;
     return true;
   }
@@ -399,37 +399,6 @@ class AahClient {
       host.endsWith('.local') ||
       host.endsWith('.internal') ||
       host.endsWith('.home.arpa');
-
-  bool _isPrivateAddress(InternetAddress address) {
-    if (address.isLoopback || address.isLinkLocal || address.isMulticast) {
-      return true;
-    }
-    final raw = address.rawAddress;
-    if (address.type == InternetAddressType.IPv4 && raw.length >= 4) {
-      final a = raw[0], b = raw[1];
-      return a == 0 ||
-          a == 10 ||
-          (a == 100 && b >= 64 && b <= 127) ||
-          (a == 127) ||
-          (a == 169 && b == 254) ||
-          (a == 172 && b >= 16 && b <= 31) ||
-          (a == 192 && b == 0) ||
-          (a == 192 && b == 168) ||
-          (a == 198 && (b == 18 || b == 19));
-    }
-    if (address.type == InternetAddressType.IPv6 && raw.length >= 16) {
-      final uniqueLocal = (raw[0] & 0xfe) == 0xfc;
-      final mappedV4 = raw.sublist(0, 10).every((v) => v == 0) &&
-          raw[10] == 0xff &&
-          raw[11] == 0xff;
-      if (uniqueLocal) return true;
-      if (mappedV4) {
-        return _isPrivateAddress(
-            InternetAddress(raw.sublist(12, 16).join('.')));
-      }
-    }
-    return false;
-  }
 
   Future<void> _drain(ResponseBody body) async {
     await cancelArchiveBody(body);

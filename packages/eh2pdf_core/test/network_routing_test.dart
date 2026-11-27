@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/client/source_dns.dart';
+import 'package:eh2pdf_core/client/url_policy.dart' show isPublicNetworkAddress;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 
@@ -40,6 +41,108 @@ class _LocalTls extends HttpOverrides {
 }
 
 void main() {
+  test('IPv6-only mobile networks can use public NAT64 addresses', () {
+    expect(isPublicNetworkAddress(InternetAddress('64:ff9b::101:101')), isTrue);
+    for (final ip in ['64:ff9b::', '64:ff9b::7f00:1', '::ffff:169.254.0.1']) {
+      expect(isPublicNetworkAddress(InternetAddress(ip)), isFalse, reason: ip);
+    }
+  });
+
+  test('gallery DNS retries a blocked IPv4/IPv6 answer and coalesces requests by origin', () async {
+    final lookups = <String>[];
+    final selector = GalleryDirectRoutes(DirectDnsProvider.alidns, (
+      p,
+      uri,
+    ) async {
+      expect(uri.toString(), 'https://exhentai.org');
+      lookups.add(p.name);
+      return p == DirectDnsProvider.alidns
+          ? (
+              addresses: [
+                '0.0.0.0',
+                '::ffff:0.0.0.0',
+              ].map(InternetAddress.new).toList(),
+              ech: null,
+            )
+          : (addresses: [InternetAddress('1.1.1.1')], ech: 'fixture-ECH');
+    }, connect: (_, _) => fail('Should never connect to a sinkhole'));
+    addTearDown(selector.close);
+    final uri = Uri.https('exhentai.org', '/favorites.php', {
+      'private': 'fixture',
+    });
+    final result = await Future.wait([
+      selector.resolve(uri),
+      selector.resolve(uri),
+    ]);
+    expect(lookups, ['alidns', 'cloudflare']);
+    expect(result.every((r) => r.ech == 'fixture-ECH'), isTrue);
+    await selector.resolve(uri);
+    expect(lookups.last, 'cloudflare');
+  });
+
+  test('a stalled or unrelated TLS peer cannot prevent an authenticated gallery route', () async {
+    final blocked = Completer<DirectRoute>();
+    final checked = <String>[];
+    final selector = GalleryDirectRoutes(
+      DirectDnsProvider.dnspod,
+      (provider, uri) async {
+        if (provider == DirectDnsProvider.cloudflare) return blocked.future;
+        return (
+          addresses: [InternetAddress('9.9.9.9')],
+          ech: provider == DirectDnsProvider.controlD ? 'fixture-ECH' : null,
+        );
+      },
+      connect: (uri, _) async {
+        checked.add(uri.host);
+        throw const HandshakeException('Unrelated certificate');
+      },
+      hedge: const Duration(milliseconds: 10),
+    );
+    addTearDown(selector.close);
+    final result = await selector.resolve(
+      Uri.https('forums.e-hentai.org', '/remoteapi.php'),
+    );
+    expect(result.ech, 'fixture-ECH');
+    expect(checked, ['forums.e-hentai.org']);
+    blocked.complete((addresses: <InternetAddress>[], ech: null));
+  });
+
+  test('custom DNS and domains outside the gallery scope use only the chosen resolver', () async {
+    final custom = DirectDnsProvider.custom('https://resolver.example');
+    for (final (provider, host) in [
+      (custom, 'exhentai.org'),
+      (DirectDnsProvider.alidns, 'exhentai.org.example'),
+    ]) {
+      final used = <DirectDnsProvider>[];
+      final selector = GalleryDirectRoutes(provider, (p, _) async {
+        used.add(p);
+        throw const SocketException('Offline');
+      });
+      addTearDown(selector.close);
+      await expectLater(
+        selector.resolve(Uri.https(host)),
+        throwsA(isA<SocketException>()),
+      );
+      expect(used, [provider]);
+    }
+  });
+
+  test('built-in DNS choices have distinct persisted IDs and valid bootstrap addresses', () {
+    expect(
+      DirectDnsProvider.values.map((p) => p.name).toSet().length,
+      DirectDnsProvider.values.length,
+    );
+    for (final provider in DirectDnsProvider.values) {
+      final settings = AppSettings(directDns: provider);
+      expect(AppSettings.fromJson(settings.toJson()).directDns, provider);
+      expect(Uri.parse(provider.url).scheme, 'https');
+      expect(
+        provider.bootstrapIps.map(InternetAddress.tryParse),
+        everyElement(isNotNull),
+      );
+    }
+  });
+
   test('environment proxies honor scheme, port and bypass rules', () {
     const env = {
       'HTTPS_PROXY': 'http://relay:80',

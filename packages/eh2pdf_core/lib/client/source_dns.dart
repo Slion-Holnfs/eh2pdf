@@ -8,6 +8,9 @@ import 'dart:typed_data';
 import '../models.dart';
 import '../diagnostics.dart';
 import 'direct_dns_wire.dart';
+import 'url_policy.dart' show isPublicNetworkAddress;
+
+part 'gallery_direct_routes.dart';
 
 typedef DirectRoute = ({List<InternetAddress> addresses, String? ech});
 typedef DirectDnsQuery = Future<DirectDnsAnswer> Function(
@@ -136,13 +139,13 @@ Future<ConnectionTask<Socket>> directTls(
 
 class SourceDnsResolver {
   SourceDnsResolver(
-    DirectDnsProvider provider, {
+    this._provider, {
     DirectDnsQuery? query,
     SecurityContext? bootstrapContext,
   }) : _queryOverride = query,
-       _endpoint = Uri.parse(provider.url) {
-    final ips = provider.bootstrapIps.map(InternetAddress.new).toList();
-    final useHost = ips.isEmpty || !provider.isCustom;
+       _endpoint = Uri.parse(_provider.url) {
+    final ips = _provider.bootstrapIps.map(InternetAddress.new).toList();
+    final useHost = ips.isEmpty || !_provider.isCustom;
     _client = HttpClient(context: bootstrapContext)
       ..findProxy = ((_) => 'DIRECT')
       ..idleTimeout = const Duration(seconds: 15)
@@ -158,6 +161,9 @@ class SourceDnsResolver {
   }
 
   final DirectDnsQuery? _queryOverride;
+  final DirectDnsProvider _provider;
+  final _alternates = <DirectDnsProvider, SourceDnsResolver>{};
+  GalleryDirectRoutes? _gallery;
   final Uri _endpoint;
   String get host => _endpoint.host;
   String? _lastAddress;
@@ -169,6 +175,11 @@ class SourceDnsResolver {
 
   void close() {
     _closed = true;
+    _gallery?.close();
+    for (final other in _alternates.values) {
+      other.close();
+    }
+    _alternates.clear();
     _client.close(force: true);
     _cache.clear();
   }
@@ -272,6 +283,26 @@ class SourceDnsResolver {
   }
 
   Future<DirectRoute> resolve(Uri uri) {
+    if (_closed) throw const HttpException('DNS client closed');
+    if (GalleryDirectRoutes.applies(_provider, uri)) {
+      final selector = _gallery ??= GalleryDirectRoutes(_provider, (
+        provider,
+        origin,
+      ) {
+        final resolver = provider == _provider
+            ? this
+            : _alternates.putIfAbsent(
+                provider,
+                () => SourceDnsResolver(provider),
+              );
+        return resolver._fromProvider(origin);
+      });
+      return selector.resolve(uri);
+    }
+    return _fromProvider(uri);
+  }
+
+  Future<DirectRoute> _fromProvider(Uri uri) {
     if (_closed) throw const HttpException('DNS client closed');
     final key = (
       uri.host.toLowerCase().replaceFirst(RegExp(r'\.$'), ''),

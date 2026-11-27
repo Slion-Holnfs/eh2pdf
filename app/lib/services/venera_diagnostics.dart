@@ -109,6 +109,16 @@ extension VeneraDiagnostics on VeneraLibrary {
     }
   }
 
+  AccountChecker _galleryChecker(Dio dio, Directory session) {
+    final jar = _Cookies(Directory(p.join(session.path, 'cookies')));
+    return AccountChecker(
+      dio: dio,
+      forumCookies: (uri) => jar.forUrl(uri)
+          .map((cookie) => "${cookie['name']}=${cookie['value']}")
+          .join('; '),
+    );
+  }
+
   Future<AccountCheckResult> checkGallerySites(VeneraSource s) async {
     _requireGallery(s);
     if (!isSignedIn(s)) {
@@ -118,7 +128,7 @@ extension VeneraDiagnostics on VeneraLibrary {
     return _withGalleryClient(
       s,
       '站点校验',
-      (dio, _) => AccountChecker(dio: dio).check(
+      (dio, session) => _galleryChecker(dio, session).check(
         galleryAccount(s),
         exAccount: galleryAccount(s, site: EhSite.exhentai),
       ),
@@ -148,7 +158,7 @@ extension VeneraDiagnostics on VeneraLibrary {
       s,
       '刷新 igneous',
       (dio, session) async => (
-        await AccountChecker(dio: dio)
+        await _galleryChecker(dio, session)
             .requestIgneous(galleryAccount(s, site: EhSite.exhentai)),
         session,
       ),

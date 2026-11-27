@@ -36,7 +36,38 @@ final class DirectDnsProvider {
     'https://dns.google/dns-query',
     ['8.8.8.8', '2001:4860:4860::8888', '8.8.4.4', '2001:4860:4860::8844'],
   );
-  static const values = [alidns, dnspod, dns360, cloudflare, google, adguard];
+  static const controlD = DirectDnsProvider._(
+    'controld',
+    'https://freedns.controld.com/p0',
+    ['76.76.2.0', '2606:1a40::', '76.76.10.0', '2606:1a40:1::'],
+  );
+  static const openDns = DirectDnsProvider._(
+    'opendns',
+    'https://doh.opendns.com/dns-query',
+    ['208.67.222.222', '2620:119:35::35', '208.67.220.220', '2620:119:53::53'],
+  );
+  static const wikimedia = DirectDnsProvider._(
+    'wikimedia',
+    'https://wikimedia-dns.org/dns-query',
+    ['185.71.138.138', '2001:67c:930::1'],
+  );
+  static const cleanBrowsing = DirectDnsProvider._(
+    'cleanbrowsing',
+    'https://doh.cleanbrowsing.org/doh/security-filter/',
+    ['185.228.168.9', '2a0d:2a00:1::2', '185.228.169.9', '2a0d:2a00:2::2'],
+  );
+  static const values = [
+    alidns,
+    dnspod,
+    dns360,
+    cloudflare,
+    google,
+    adguard,
+    controlD,
+    openDns,
+    wikimedia,
+    cleanBrowsing,
+  ];
 
   final String name, url;
   final List<String> bootstrapIps;

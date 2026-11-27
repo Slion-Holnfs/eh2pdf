@@ -25,6 +25,69 @@ void main() {
   tearDown(() => dio.close(force: true));
 
   test(
+    'EX site check follows the forum handoff with independent cookies',
+    () async {
+      final visits = <String>[];
+      var finished = false;
+      reply = (r) {
+        final uri = r.uri;
+        final cookie = r.headers['Cookie'] as String? ?? '';
+        Response<String> redirect(String to, [String? setCookie]) => Response(
+          requestOptions: r,
+          statusCode: 302,
+          data: '',
+          headers: Headers.fromMap({
+            'location': [to],
+            if (setCookie != null) 'set-cookie': [setCookie],
+          }),
+        );
+        if (uri.host == 'forums.e-hentai.org' && uri.path == '/remoteapi.php') {
+          visits.add('forum');
+          expect(cookie, 'forum_session=fixture');
+          return redirect(
+            'https://exhentai.org/?poni=fixture',
+            'forum_only=x; Path=/',
+          );
+        }
+        if (uri.host != 'exhentai.org') {
+          return Response(
+            requestOptions: r,
+            statusCode: 200,
+            data: '<div id="homebox"></div>',
+          );
+        }
+        expect(cookie, isNot(contains('forum_')));
+        if (uri.queryParameters.containsKey('poni')) {
+          visits.add('callback');
+          return redirect('/', 'yay=site-only; Path=/; Secure; HttpOnly');
+        }
+        if (!cookie.contains('yay=site-only')) {
+          visits.add('ex');
+          return redirect(
+            'https://forums.e-hentai.org/remoteapi.php?ex=fixture',
+          );
+        }
+        finished = true;
+        return Response(
+          requestOptions: r,
+          statusCode: 200,
+          data: '<table class="itg"></table>',
+        );
+      };
+      final result = await AccountChecker(
+        dio: dio,
+        forumCookies: (_) => 'forum_session=fixture; igneous=wrong',
+      ).check(account);
+      expect(visits, ['ex', 'forum', 'callback']);
+      expect(finished && result.exhentaiOk, isTrue);
+      expect(
+        sent['https://forums.e-hentai.org/index.php?showuser=1'],
+        'forum_session=fixture',
+      );
+    },
+  );
+
+  test(
       'refresh sends existing login without stale igneous and accepts only EX-issued replacement',
       () async {
     reply = (r) => Response(

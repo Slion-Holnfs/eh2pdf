@@ -10,3 +10,10 @@ e2e/
 flutter_*.log
 /Backup/
 /Android.key
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.log
+.kotlin/

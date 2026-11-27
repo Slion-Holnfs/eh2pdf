@@ -17,6 +17,7 @@ import '../platform/login_browser.dart';
 import '../services/browser_login_snapshot.dart';
 import '../services/venera_library.dart';
 import 'browser_import_sheet.dart';
+import 'field_body_hit_boundary.dart';
 import 'workspace_page.dart';
 
 enum _LoginMode { inApp, external }
@@ -1406,47 +1407,49 @@ class _LoginSheetState extends State<LoginSheet> {
           const SizedBox(height: 16),
           for (var i = 0; i < _externalFields.length; i++) ...[
             if (i > 0) const SizedBox(height: 14),
-            TextField(
-              controller: _externalCtrls[_externalFields[i]],
-              enabled: !_externalSubmitting,
-              obscureText: _externalObscure[_externalFields[i]] ?? true,
-              autocorrect: false,
-              enableSuggestions: false,
-              maxLines: 1,
-              textInputAction: i == _externalFields.length - 1
-                  ? TextInputAction.done
-                  : TextInputAction.next,
-              onSubmitted: i == _externalFields.length - 1
-                  ? (_) => _submitExternalSession()
-                  : null,
-              decoration: InputDecoration(
-                border: const OutlineInputBorder(),
-                labelText: _externalFields[i],
-                hintText: _isWnacgCookieField(_externalFields[i])
-                    ? 'name1=value1; name2=value2'
+            FieldBodyHitBoundary(
+              child: TextField(
+                controller: _externalCtrls[_externalFields[i]],
+                enabled: !_externalSubmitting,
+                obscureText: _externalObscure[_externalFields[i]] ?? true,
+                autocorrect: false,
+                enableSuggestions: false,
+                maxLines: 1,
+                textInputAction: i == _externalFields.length - 1
+                    ? TextInputAction.done
+                    : TextInputAction.next,
+                onSubmitted: i == _externalFields.length - 1
+                    ? (_) => _submitExternalSession()
                     : null,
-                helperText: _isWnacgCookieField(_externalFields[i])
-                    ? '填写完整 Cookie 请求头值（只填名称=值对，可用分号分隔）'
-                    : null,
-                helperMaxLines: _isWnacgCookieField(_externalFields[i])
-                    ? 2
-                    : null,
-                suffixIcon: IconButton(
-                  onPressed: _externalSubmitting
-                      ? null
-                      : () => setState(() {
-                          final key = _externalFields[i];
-                          _externalObscure[key] =
-                              !(_externalObscure[key] ?? true);
-                        }),
-                  tooltip: (_externalObscure[_externalFields[i]] ?? true)
-                      ? '显示'
-                      : '隐藏',
-                  icon: Icon(
-                    (_externalObscure[_externalFields[i]] ?? true)
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                    size: 18,
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  labelText: _externalFields[i],
+                  hintText: _isWnacgCookieField(_externalFields[i])
+                      ? 'name1=value1; name2=value2'
+                      : null,
+                  helperText: _isWnacgCookieField(_externalFields[i])
+                      ? '填写完整 Cookie 请求头值（只填名称=值对，可用分号分隔）'
+                      : null,
+                  helperMaxLines: _isWnacgCookieField(_externalFields[i])
+                      ? 2
+                      : null,
+                  suffixIcon: IconButton(
+                    onPressed: _externalSubmitting
+                        ? null
+                        : () => setState(() {
+                            final key = _externalFields[i];
+                            _externalObscure[key] =
+                                !(_externalObscure[key] ?? true);
+                          }),
+                    tooltip: (_externalObscure[_externalFields[i]] ?? true)
+                        ? '显示'
+                        : '隐藏',
+                    icon: Icon(
+                      (_externalObscure[_externalFields[i]] ?? true)
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      size: 18,
+                    ),
                   ),
                 ),
               ),

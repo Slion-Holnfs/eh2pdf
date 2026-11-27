@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import '../services/venera_library.dart';
 import '../state.dart';
 import 'choice_field.dart';
+import 'field_body_hit_boundary.dart';
 import 'keys_page.dart';
 
 class GalleryDownloadControls extends StatefulWidget {
@@ -320,28 +321,30 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
             ],
           ),
           const SizedBox(height: 10),
-          TextField(
-            key: const ValueKey('galleryUrlInput'),
-            controller: _urlController,
-            focusNode: _urlFocus,
-            minLines: 3,
-            maxLines: 6,
-            keyboardType: TextInputType.multiline,
-            textInputAction: TextInputAction.newline,
-            style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
-            onChanged: (_) {
-              if (_inputError != null) {
-                setState(() => _inputError = null);
-              }
-            },
-            decoration: InputDecoration(
-              hintText:
-                  '输入 /g/ 画廊链接、/s/ 图页链接或 gid/token（如 123456/0123456789），每行一条',
-              hintMaxLines: 3,
-              helperText: '支持单条或批量提交，按 Ctrl/Cmd + Enter 快捷入队',
-              helperMaxLines: 2,
-              errorText: _inputError,
-              errorMaxLines: 4,
+          FieldBodyHitBoundary(
+            child: TextField(
+              key: const ValueKey('galleryUrlInput'),
+              controller: _urlController,
+              focusNode: _urlFocus,
+              minLines: 3,
+              maxLines: 6,
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
+              style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+              onChanged: (_) {
+                if (_inputError != null) {
+                  setState(() => _inputError = null);
+                }
+              },
+              decoration: InputDecoration(
+                hintText:
+                    '输入 /g/ 画廊链接、/s/ 图页链接或 gid/token（如 123456/0123456789），每行一条',
+                hintMaxLines: 3,
+                helperText: '支持单条或批量提交，按 Ctrl/Cmd + Enter 快捷入队',
+                helperMaxLines: 2,
+                errorText: _inputError,
+                errorMaxLines: 4,
+              ),
             ),
           ),
           const SizedBox(height: 14),

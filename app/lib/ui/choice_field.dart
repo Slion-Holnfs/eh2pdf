@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'field_body_hit_boundary.dart';
+
 /// A modern Material 3 selector compatible with existing [DropdownMenuItem]
 /// data, controlled [value] or [initialValue], [InputDecoration], disabled
 /// states, nullable option values, keyboard navigation, and reduced motion.
@@ -43,7 +45,9 @@ class ChoiceField<T> extends FormField<T> {
          enabled: enabled && onChanged != null,
          builder: (FormFieldState<T> field) {
            final _ChoiceFieldState<T> state = field as _ChoiceFieldState<T>;
-           return state._buildField(field.context);
+           return FieldBodyHitBoundary(
+             child: state._buildField(field.context),
+           );
          },
        );
 

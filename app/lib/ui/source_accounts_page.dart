@@ -2919,8 +2919,18 @@ class _AccountProxyDialogState extends State<_AccountProxyDialog> {
                     border: OutlineInputBorder(),
                     labelText: '代理地址',
                     hintText: 'http://127.0.0.1:7890 或 socks5://127.0.0.1:1080',
-                    helperText: '留空保存或点「清除」可取消独立代理',
-                    helperMaxLines: 2,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    '留空保存或点「清除」可取消独立代理',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: cs.onSurfaceVariant)
+                        .merge(theme.inputDecorationTheme.helperStyle),
                   ),
                 ),
                 if (_error != null) ...[

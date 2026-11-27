@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../workers/coordinator_host.dart';
 import 'adaptive.dart';
 import 'confirm_dialog.dart';
+import 'field_body_hit_boundary.dart';
 
 enum _KeyMenuAction { edit, delete }
 
@@ -559,28 +560,30 @@ class _KeyEditDialogState extends State<_KeyEditDialog> {
                 hintText: '留空将自动命名',
               ),
             ),
-            TextField(
-              controller: _keyCtrl,
-              obscureText: !_showKey,
-              autocorrect: false,
-              enableSuggestions: false,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => _submit(),
-              onChanged: (_) {
-                if (_keyError != null) {
-                  setState(() => _keyError = null);
-                }
-              },
-              decoration: InputDecoration(
-                labelText: 'API 密钥',
-                hintText: 'ark-... 或 sk-...',
-                errorText: _keyError,
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    _showKey ? Icons.visibility_off : Icons.visibility,
+            FieldBodyHitBoundary(
+              child: TextField(
+                controller: _keyCtrl,
+                obscureText: !_showKey,
+                autocorrect: false,
+                enableSuggestions: false,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _submit(),
+                onChanged: (_) {
+                  if (_keyError != null) {
+                    setState(() => _keyError = null);
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: 'API 密钥',
+                  hintText: 'ark-... 或 sk-...',
+                  errorText: _keyError,
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _showKey ? Icons.visibility_off : Icons.visibility,
+                    ),
+                    tooltip: _showKey ? '隐藏密钥' : '显示密钥',
+                    onPressed: () => setState(() => _showKey = !_showKey),
                   ),
-                  tooltip: _showKey ? '隐藏密钥' : '显示密钥',
-                  onPressed: () => setState(() => _showKey = !_showKey),
                 ),
               ),
             ),

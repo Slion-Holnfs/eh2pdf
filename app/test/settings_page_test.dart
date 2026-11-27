@@ -989,7 +989,10 @@ void main() {
       await tester.tap(find.text(from).first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text(to).last);
+      final option = find.text(to).last;
+      await tester.ensureVisible(option);
+      await tester.pump();
+      await tester.tap(option);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       if (pending.isEmpty) {

@@ -18,6 +18,7 @@ import '../workers/coordinator_host.dart';
 import 'about_page.dart';
 import 'choice_field.dart';
 import 'direct_source_picker.dart';
+import 'field_body_hit_boundary.dart';
 import 'folder_picker_page.dart';
 import 'log_page.dart';
 import 'theme_page.dart';
@@ -1212,17 +1213,19 @@ class _SettingsPageState extends State<SettingsPage> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextField(
-                    controller: _globalProxy,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    textInputAction: TextInputAction.next,
-                    decoration: InputDecoration(
-                      labelText: '代理（可选）',
-                      hintText: 'http://host:port 或 socks5://host:port',
-                      hintMaxLines: 2,
-                      errorText: _proxyError(),
-                      errorMaxLines: 2,
+                  FieldBodyHitBoundary(
+                    child: TextField(
+                      controller: _globalProxy,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.next,
+                      decoration: InputDecoration(
+                        labelText: '代理（可选）',
+                        hintText: 'http://host:port 或 socks5://host:port',
+                        hintMaxLines: 2,
+                        errorText: _proxyError(),
+                        errorMaxLines: 2,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -1277,24 +1280,28 @@ class _SettingsPageState extends State<SettingsPage> {
                   _buildResponsivePair(
                     breakpoint: 400,
                     spacing: 12,
-                    first: TextField(
-                      controller: _retry,
-                      keyboardType: TextInputType.number,
-                      textInputAction: TextInputAction.next,
-                      decoration: InputDecoration(
-                        labelText: '重试次数',
-                        errorText: _retryError(),
-                        errorMaxLines: 2,
+                    first: FieldBodyHitBoundary(
+                      child: TextField(
+                        controller: _retry,
+                        keyboardType: TextInputType.number,
+                        textInputAction: TextInputAction.next,
+                        decoration: InputDecoration(
+                          labelText: '重试次数',
+                          errorText: _retryError(),
+                          errorMaxLines: 2,
+                        ),
                       ),
                     ),
-                    second: TextField(
-                      controller: _timeout,
-                      keyboardType: TextInputType.number,
-                      textInputAction: TextInputAction.next,
-                      decoration: InputDecoration(
-                        labelText: '超时（秒）',
-                        errorText: _timeoutError(),
-                        errorMaxLines: 2,
+                    second: FieldBodyHitBoundary(
+                      child: TextField(
+                        controller: _timeout,
+                        keyboardType: TextInputType.number,
+                        textInputAction: TextInputAction.next,
+                        decoration: InputDecoration(
+                          labelText: '超时（秒）',
+                          errorText: _timeoutError(),
+                          errorMaxLines: 2,
+                        ),
                       ),
                     ),
                   ),
@@ -1384,41 +1391,45 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         if (_isCustomDnsSelected) ...[
           const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('directDnsCustomUrl'),
-            controller: _customDnsUrl,
-            autocorrect: false,
-            enableSuggestions: false,
-            keyboardType: TextInputType.url,
-            textInputAction: TextInputAction.next,
-            decoration: InputDecoration(
-              labelText: '自定义 DoH 地址',
-              hintText: 'https://dns.example.com/dns-query',
-              hintMaxLines: 2,
-              helperText: '仅支持 HTTPS，省略路径时默认 /dns-query，可附带查询参数',
-              helperMaxLines: 2,
-              errorText: customDnsEval?.urlError,
-              errorMaxLines: 2,
+          FieldBodyHitBoundary(
+            child: TextField(
+              key: const ValueKey('directDnsCustomUrl'),
+              controller: _customDnsUrl,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.url,
+              textInputAction: TextInputAction.next,
+              decoration: InputDecoration(
+                labelText: '自定义 DoH 地址',
+                hintText: 'https://dns.example.com/dns-query',
+                hintMaxLines: 2,
+                helperText: '仅支持 HTTPS，省略路径时默认 /dns-query，可附带查询参数',
+                helperMaxLines: 2,
+                errorText: customDnsEval?.urlError,
+                errorMaxLines: 2,
+              ),
             ),
           ),
           const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('directDnsBootstrapIps'),
-            controller: _customDnsBootstrapIps,
-            autocorrect: false,
-            enableSuggestions: false,
-            keyboardType: TextInputType.text,
-            minLines: 1,
-            maxLines: 2,
-            textInputAction: TextInputAction.done,
-            decoration: InputDecoration(
-              labelText: '引导 IP（可选）',
-              hintText: '223.5.5.5, 2400:3200::1',
-              hintMaxLines: 2,
-              helperText: '填写 DoH 主机对应的 IPv4 或 IPv6，多个地址用空格或逗号分隔',
-              helperMaxLines: 2,
-              errorText: customDnsEval?.ipsError,
-              errorMaxLines: 2,
+          FieldBodyHitBoundary(
+            child: TextField(
+              key: const ValueKey('directDnsBootstrapIps'),
+              controller: _customDnsBootstrapIps,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.text,
+              minLines: 1,
+              maxLines: 2,
+              textInputAction: TextInputAction.done,
+              decoration: InputDecoration(
+                labelText: '引导 IP（可选）',
+                hintText: '223.5.5.5, 2400:3200::1',
+                hintMaxLines: 2,
+                helperText: '填写 DoH 主机对应的 IPv4 或 IPv6，多个地址用空格或逗号分隔',
+                helperMaxLines: 2,
+                errorText: customDnsEval?.ipsError,
+                errorMaxLines: 2,
+              ),
             ),
           ),
         ],
@@ -1578,36 +1589,40 @@ class _SettingsPageState extends State<SettingsPage> {
         _buildResponsivePair(
           breakpoint: 400,
           spacing: 12,
-          first: TextField(
-            key: const ValueKey('requestIntervalMin'),
-            controller: _jitterMin,
-            autocorrect: false,
-            enableSuggestions: false,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            textInputAction: TextInputAction.next,
-            decoration: InputDecoration(
-              labelText: '最短间隔',
-              hintText: minHint,
-              suffixText: '秒',
-              floatingLabelBehavior: FloatingLabelBehavior.always,
-              errorText: interval.minError,
-              errorMaxLines: 2,
+          first: FieldBodyHitBoundary(
+            child: TextField(
+              key: const ValueKey('requestIntervalMin'),
+              controller: _jitterMin,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              textInputAction: TextInputAction.next,
+              decoration: InputDecoration(
+                labelText: '最短间隔',
+                hintText: minHint,
+                suffixText: '秒',
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+                errorText: interval.minError,
+                errorMaxLines: 2,
+              ),
             ),
           ),
-          second: TextField(
-            key: const ValueKey('requestIntervalMax'),
-            controller: _jitterMax,
-            autocorrect: false,
-            enableSuggestions: false,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            textInputAction: TextInputAction.done,
-            decoration: InputDecoration(
-              labelText: '最长间隔',
-              hintText: maxHint,
-              suffixText: '秒',
-              floatingLabelBehavior: FloatingLabelBehavior.always,
-              errorText: interval.maxError,
-              errorMaxLines: 2,
+          second: FieldBodyHitBoundary(
+            child: TextField(
+              key: const ValueKey('requestIntervalMax'),
+              controller: _jitterMax,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              textInputAction: TextInputAction.done,
+              decoration: InputDecoration(
+                labelText: '最长间隔',
+                hintText: maxHint,
+                suffixText: '秒',
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+                errorText: interval.maxError,
+                errorMaxLines: 2,
+              ),
             ),
           ),
         ),

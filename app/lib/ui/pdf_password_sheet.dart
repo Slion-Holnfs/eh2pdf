@@ -4,6 +4,7 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 
 import '../platform/services.dart';
+import 'field_body_hit_boundary.dart';
 
 /// Displays a modal sheet to enter, generate, or pick a PDF password.
 /// Returns the confirmed password, or `null` when cancelled or dismissed.
@@ -338,36 +339,38 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
           children: <Widget>[
             Text('PDF 加密口令', style: theme.textTheme.titleLarge),
             const SizedBox(height: 12),
-            TextField(
-              controller: _pwdCtrl,
-              obscureText: _obscure,
-              autocorrect: false,
-              enableSuggestions: false,
-              enableIMEPersonalizedLearning: false,
-              textInputAction: TextInputAction.done,
-              onChanged: (String _) => setState(() {
-                _copyRequestId++;
-                _submittedEmpty = false;
-                _favError = null;
-                _status = null;
-              }),
-              onSubmitted: (String _) => _confirm(),
-              decoration: InputDecoration(
-                labelText: 'PDF 口令',
-                hintText: '输入或生成口令',
-                border: const OutlineInputBorder(),
-                errorText: pwdError,
-                errorMaxLines: 2,
-                helperText: pwdError == null
-                    ? 'UTF-8：$bytes / $_maxBytes 字节'
-                    : null,
-                suffixIcon: IconButton(
-                  tooltip: _obscure ? '显示口令' : '隐藏口令',
-                  onPressed: () => setState(() => _obscure = !_obscure),
-                  icon: Icon(
-                    _obscure
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
+            FieldBodyHitBoundary(
+              child: TextField(
+                controller: _pwdCtrl,
+                obscureText: _obscure,
+                autocorrect: false,
+                enableSuggestions: false,
+                enableIMEPersonalizedLearning: false,
+                textInputAction: TextInputAction.done,
+                onChanged: (String _) => setState(() {
+                  _copyRequestId++;
+                  _submittedEmpty = false;
+                  _favError = null;
+                  _status = null;
+                }),
+                onSubmitted: (String _) => _confirm(),
+                decoration: InputDecoration(
+                  labelText: 'PDF 口令',
+                  hintText: '输入或生成口令',
+                  border: const OutlineInputBorder(),
+                  errorText: pwdError,
+                  errorMaxLines: 2,
+                  helperText: pwdError == null
+                      ? 'UTF-8：$bytes / $_maxBytes 字节'
+                      : null,
+                  suffixIcon: IconButton(
+                    tooltip: _obscure ? '显示口令' : '隐藏口令',
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                    icon: Icon(
+                      _obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
                   ),
                 ),
               ),
@@ -476,15 +479,17 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Expanded(
-                    child: TextField(
-                      controller: _favCtrl,
-                      textInputAction: TextInputAction.done,
-                      onChanged: (String _) => setState(() => _favError = null),
-                      onSubmitted: (String _) => _saveFavorite(),
-                      decoration: _denseInput(
-                        '收藏名称',
-                        hint: '输入自定义名称',
-                        error: _favError,
+                    child: FieldBodyHitBoundary(
+                      child: TextField(
+                        controller: _favCtrl,
+                        textInputAction: TextInputAction.done,
+                        onChanged: (String _) => setState(() => _favError = null),
+                        onSubmitted: (String _) => _saveFavorite(),
+                        decoration: _denseInput(
+                          '收藏名称',
+                          hint: '输入自定义名称',
+                          error: _favError,
+                        ),
                       ),
                     ),
                   ),

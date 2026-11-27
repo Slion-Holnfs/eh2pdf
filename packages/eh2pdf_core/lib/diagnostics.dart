@@ -65,6 +65,25 @@ String diagnosticText(String input, {int limit = 4096}) {
   return value.length <= limit ? value : '${value.substring(0, limit - 1)}…';
 }
 
+/// A stable socket failure category without native messages that may contain
+/// resolver tokens, request paths, proxy addresses or user-provided data.
+String diagnosticSocketError(SocketException error) {
+  final detail = '${error.message} ${error.osError?.message ?? ''}'
+      .toLowerCase();
+  final reason = switch (detail) {
+    _ when detail.contains('timed out') || detail.contains('timeout') =>
+      'timeout',
+    _ when detail.contains('refused') => 'connection refused',
+    _ when detail.contains('reset') => 'connection reset',
+    _ when detail.contains('unreachable') || detail.contains('no route') =>
+      'network unreachable',
+    _ when detail.contains('host lookup') => 'host lookup failed',
+    _ => 'socket error',
+  };
+  final code = error.osError?.errorCode;
+  return code == null ? reason : '$reason (OS $code)';
+}
+
 String diagnosticError(Object error) {
   if (error is DioException) {
     final request = error.requestOptions;
@@ -75,9 +94,15 @@ String diagnosticError(Object error) {
     } on FormatException {
       host = '[URL]';
     }
+    final cause = switch (error.error) {
+      SocketException e => diagnosticSocketError(e),
+      TlsException() => 'TLS handshake or certificate failure',
+      TimeoutException() => 'timeout',
+      _ => null,
+    };
     return '${error.type.name} ${request.method} $host'
         '${status == null ? '' : ' HTTP $status'}'
-        '${error.error is SocketException ? ' · ${(error.error as SocketException).message}' : ''}';
+        '${cause == null ? '' : ' · $cause'}';
   }
   // FormatException.toString() includes the input document or form.
   if (error is FormatException) return 'FormatException: ${error.message}';

@@ -9,16 +9,23 @@ class GalleryDirectRoutes {
     this.lookup, {
     this.connect = directTls,
     this.hedge = const Duration(milliseconds: 700),
+    this.primaryGrace = const Duration(seconds: 2),
   });
 
-  static bool applies(DirectDnsProvider provider, Uri uri) =>
+  static const _regional = [
+    DirectDnsProvider.alidns,
+    DirectDnsProvider.dnspod,
+    DirectDnsProvider.dns360,
+  ];
+
+  static bool applies(
+    DirectDnsProvider provider,
+    Uri uri, {
+    bool automatic = false,
+  }) =>
       uri.isScheme('https') &&
       uri.port == 443 &&
-      const [
-        DirectDnsProvider.alidns,
-        DirectDnsProvider.dnspod,
-        DirectDnsProvider.dns360,
-      ].contains(provider) &&
+      (automatic || _regional.contains(provider)) &&
       const {
         'exhentai.org',
         's.exhentai.org',
@@ -31,7 +38,7 @@ class GalleryDirectRoutes {
   final Future<DirectRoute> Function(DirectDnsProvider, Uri) lookup;
   final Future<ConnectionTask<Socket>> Function(Uri, Iterable<InternetAddress>)
   connect;
-  final Duration hedge;
+  final Duration hedge, primaryGrace;
   final _pending = <String, Future<DirectRoute>>{};
   final _last =
       <
@@ -41,10 +48,11 @@ class GalleryDirectRoutes {
   final _cancel = <void Function()>{};
   bool _closed = false;
 
-  Future<DirectRoute> resolve(Uri uri) {
+  Future<DirectRoute> resolve(Uri uri, {bool automatic = false}) {
     final origin = Uri.parse(uri.origin);
     if (_closed) throw const HttpException('DNS client closed');
-    if (!applies(primary, origin)) return lookup(primary, origin);
+    if (!applies(primary, origin, automatic: automatic))
+      return lookup(primary, origin);
     return _pending.putIfAbsent(
       origin.origin,
       () => _choose(origin).whenComplete(() {
@@ -77,7 +85,14 @@ class GalleryDirectRoutes {
       }
       final candidate = candidates.current;
       running++;
-      next = Timer(hedge, launch);
+      // Give a user-selected endpoint the first opportunity to answer. A
+      // connection error starts the next candidate immediately.
+      next = Timer(
+        candidate == primary && !_regional.contains(primary)
+            ? primaryGrace
+            : hedge,
+        launch,
+      );
       Future<void> attempt() async {
         try {
           final route = await lookup(candidate, origin);

@@ -126,6 +126,59 @@ void main() {
     }
   });
 
+  test(
+    'automatic gallery routing recovers from a stalled custom resolver without changing fixed mode',
+    () async {
+      final custom = DirectDnsProvider.custom('https://resolver.example');
+      final slow = Completer<DirectRoute>();
+      final replacement = (
+        addresses: [InternetAddress('1.1.1.1')],
+        ech: 'fixture-ECH',
+      );
+      final seen = <(DirectDnsProvider, Uri)>[];
+      final selector = GalleryDirectRoutes(custom, (provider, origin) async {
+        seen.add((provider, origin));
+        return provider == custom ? slow.future : replacement;
+      }, primaryGrace: const Duration(milliseconds: 5));
+      addTearDown(selector.close);
+      for (final host in [
+        'e-hentai.org',
+        'exhentai.org',
+        'forums.e-hentai.org',
+      ]) {
+        final uri = Uri.https(host, '/search', {'q': 'private-fixture'});
+        final result = await selector.resolve(uri, automatic: true);
+        expect(result.ech, 'fixture-ECH');
+        expect(seen, [
+          (custom, Uri.https(host)),
+          (DirectDnsProvider.cloudflare, Uri.https(host)),
+        ]);
+        seen.clear();
+      }
+      final fixed = selector.resolve(Uri.https('exhentai.org'));
+      final other = selector.resolve(
+        Uri.https('gallery.example'),
+        automatic: true,
+      );
+      expect(seen, [
+        (custom, Uri.https('exhentai.org')),
+        (custom, Uri.https('gallery.example')),
+      ]);
+      slow.complete((addresses: [InternetAddress('9.9.9.9')], ech: 'primary'));
+      expect((await fixed).ech, 'primary');
+      expect((await other).ech, 'primary');
+      seen.clear();
+      expect(
+        (await selector.resolve(
+          Uri.https('api.e-hentai.org'),
+          automatic: true,
+        )).ech,
+        'primary',
+      );
+      expect(seen, [(custom, Uri.https('api.e-hentai.org'))]);
+    },
+  );
+
   test('built-in DNS choices have distinct persisted IDs and valid bootstrap addresses', () {
     expect(
       DirectDnsProvider.values.map((p) => p.name).toSet().length,
@@ -440,6 +493,47 @@ void main() {
         ),
         'local',
       );
+    },
+  );
+
+  test(
+    'a system connection that fails after probing retries only a bodyless read',
+    () async {
+      final closed = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = closed.port;
+      await closed.close();
+      final enhanced = _Enhanced();
+      var checks = 0;
+      final adapter = AdaptiveSourceAdapter(
+        null,
+        enhanced: enhanced,
+        lookup: (_) async => (network: 'wifi', proxy: 'http://127.0.0.1:$port'),
+        probe: (_, _) async {
+          checks++;
+          return true;
+        },
+      );
+      addTearDown(() => adapter.close(force: true));
+      RequestOptions request(String method) => RequestOptions(
+        method: method,
+        path: 'https://exhentai.org/',
+        connectTimeout: const Duration(seconds: 1),
+      );
+      await expectLater(
+        adapter.fetch(request('POST'), null, null),
+        throwsA(isA<DioException>()),
+      );
+      await expectLater(
+        adapter.fetch(request('GET'), Stream.value(Uint8List(1)), null),
+        throwsA(isA<DioException>()),
+      );
+      expect(enhanced.requests, isEmpty);
+      for (final method in ['GET', 'HEAD']) {
+        final reply = await adapter.fetch(request(method), null, null);
+        expect(await utf8.decodeStream(reply.stream), 'enhanced');
+      }
+      expect(checks, 3);
+      expect(enhanced.requests, [('GET', ''), ('HEAD', '')]);
     },
   );
 

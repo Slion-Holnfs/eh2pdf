@@ -12,7 +12,7 @@ import 'package:test/test.dart';
 class _FixtureEchResolver extends SourceDnsResolver {
   _FixtureEchResolver() : super(DirectDnsProvider.google);
   @override
-  Future<DirectRoute> resolve(Uri uri) async {
+  Future<DirectRoute> resolve(Uri uri, {bool automatic = false}) async {
     const publicName = 'outer.example';
     // RFC 9849 ECHConfig with an X25519 public key. This test needs no
     // server key: the endpoint deliberately closes after the ClientHello.

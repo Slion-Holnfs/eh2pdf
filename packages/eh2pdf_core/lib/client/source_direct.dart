@@ -37,6 +37,7 @@ class SourceDirectAdapter implements HttpClientAdapter {
     DirectDnsProvider provider, {
     SourceDnsResolver? resolver,
     SecurityContext? context,
+    this.automatic = false,
   }) : _customProvider = resolver == null && provider.isCustom
            ? provider
            : null,
@@ -78,6 +79,7 @@ class SourceDirectAdapter implements HttpClientAdapter {
   // Do not retain private endpoint tokens after their last client closes.
   static final _users = <DirectDnsProvider, int>{};
   final DirectDnsProvider? _customProvider;
+  final bool automatic;
   final SourceDnsResolver _dns;
   final SourceDnsResolver? _ownedDns;
   final _lookups = <Completer<void>>{};
@@ -142,7 +144,7 @@ class SourceDirectAdapter implements HttpClientAdapter {
       if (target != null && !target.isCompleted) target.complete();
     });
     try {
-      final lookup = _dns.resolve(uri);
+      final lookup = _dns.resolve(uri, automatic: automatic);
       final route = await Future.any<DirectRoute?>([
         timeout != null && timeout > Duration.zero
             ? lookup.timeout(timeout, onTimeout: () {

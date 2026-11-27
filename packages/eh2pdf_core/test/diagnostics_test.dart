@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -41,6 +42,40 @@ void main() {
     expect(
         diagnosticText('Response body: private12'), isNot(contains('private')));
   });
+
+  test(
+    'reports underlying socket failures without copying private request or native messages',
+    () {
+      for (final (socket, reason) in [
+        (
+          const SocketException(
+            'HTTP connection timed out after 8 seconds: fixture-private',
+          ),
+          'timeout',
+        ),
+        (
+          const SocketException(
+            'fixture-private',
+            osError: OSError('Connection refused fixture-private', 111),
+          ),
+          'connection refused (OS 111)',
+        ),
+      ]) {
+        final error = DioException.connectionError(
+          requestOptions: RequestOptions(
+            method: 'GET',
+            path: 'https://exhentai.org/fixture-private',
+          ),
+          reason: 'fixture-private',
+          error: socket,
+        );
+        expect(
+          diagnosticError(error),
+          'connectionError GET exhentai.org · $reason',
+        );
+      }
+    },
+  );
 
   test('async task IDs stay isolated and handled exceptions are recorded once',
       () async {

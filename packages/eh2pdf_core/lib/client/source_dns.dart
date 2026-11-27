@@ -234,8 +234,7 @@ class SourceDnsResolver {
       final reason = switch (error) {
         TimeoutException() => 'timeout',
         TlsException() => 'TLS handshake or certificate failure',
-        SocketException() =>
-          'socket error ${error.osError?.errorCode ?? ''}'.trim(),
+        SocketException() => diagnosticSocketError(error),
         FormatException() => error.message,
         HttpException() =>
           error.message.startsWith('HTTP ') &&
@@ -282,9 +281,9 @@ class SourceDnsResolver {
     throw const FormatException('DNS alias loop');
   }
 
-  Future<DirectRoute> resolve(Uri uri) {
+  Future<DirectRoute> resolve(Uri uri, {bool automatic = false}) {
     if (_closed) throw const HttpException('DNS client closed');
-    if (GalleryDirectRoutes.applies(_provider, uri)) {
+    if (GalleryDirectRoutes.applies(_provider, uri, automatic: automatic)) {
       final selector = _gallery ??= GalleryDirectRoutes(_provider, (
         provider,
         origin,
@@ -297,7 +296,7 @@ class SourceDnsResolver {
               );
         return resolver._fromProvider(origin);
       });
-      return selector.resolve(uri);
+      return selector.resolve(uri, automatic: automatic);
     }
     return _fromProvider(uri);
   }

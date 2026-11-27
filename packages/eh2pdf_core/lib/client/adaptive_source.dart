@@ -88,7 +88,9 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
     SystemRouteLookup? lookup,
     HttpClientAdapter? enhanced,
     Future<bool> Function(Uri, String?)? probe,
-  }) : _enhanced = enhanced ?? (dns == null ? null : SourceDirectAdapter(dns)),
+  }) : _enhanced =
+           enhanced ??
+           (dns == null ? null : SourceDirectAdapter(dns, automatic: true)),
        _lookup = lookup ?? SystemRoutes.lookup,
        _probeOverride = probe;
 
@@ -200,18 +202,20 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
       );
     }
     check();
-    final fallback = _enhanced;
-    if (fallback != null &&
-        isDirectSourceHost(uri) &&
-        !await _reachable(origin, route)) {
+    final fallback = isDirectSourceHost(uri) ? _enhanced : null;
+    Future<ResponseBody> viaDns(HttpClientAdapter adapter) async {
       check();
       _recordRoute(origin, route.network, 'DoH');
       try {
-        return await fallback.fetch(options, stream, cancel);
+        return await adapter.fetch(options, stream, cancel);
       } catch (_) {
         _checks.remove((origin.origin, route));
         rethrow;
       }
+    }
+
+    if (fallback != null && !await _reachable(origin, route)) {
+      return viaDns(fallback);
     }
     check();
     if (!_io.containsKey(route) && _io.length >= 8) {
@@ -228,10 +232,26 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
     );
     try {
       return await adapter.fetch(options, stream, cancel);
-    } catch (_) {
+    } catch (error) {
       _checks.remove((origin.origin, route));
-      // Bytes may already have reached the origin. Re-evaluate for the next
-      // request without resending an upload or login on another route.
+      // A successful probe can go stale before openUrl connects. Retry a
+      // bodyless read only for a connection failure, never an HTTP response.
+      final openingFailed =
+          error is HandshakeException ||
+          (error is DioException &&
+              (error.type == DioExceptionType.connectionError ||
+                  error.type == DioExceptionType.connectionTimeout));
+      if (fallback != null &&
+          openingFailed &&
+          stream == null &&
+          const {'GET', 'HEAD'}.contains(options.method.toUpperCase())) {
+        check();
+        _checks[(origin.origin, route)] = (
+          usable: Future.value(false),
+          expires: DateTime.now().add(const Duration(seconds: 30)),
+        );
+        return viaDns(fallback);
+      }
       rethrow;
     }
   }

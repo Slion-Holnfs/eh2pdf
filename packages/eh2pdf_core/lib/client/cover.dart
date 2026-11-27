@@ -23,12 +23,14 @@ class CoverFetcher {
     String? userAgent,
     bool domainFronting = false,
     DirectDnsProvider? directDns,
+    bool ehViewerDirect = false,
   })  : _cookie = cookie,
         _createDio = (() => EhClient.buildDio(
               proxy: proxy,
               userAgent: userAgent,
               domainFronting: domainFronting,
               directDns: directDns,
+              ehViewerDirect: ehViewerDirect,
             ));
 
   final Dio Function() _createDio;

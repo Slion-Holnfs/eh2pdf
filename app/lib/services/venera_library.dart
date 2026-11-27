@@ -354,6 +354,7 @@ Uri repositoryIndex(String value) {
 typedef _NetworkSettings = ({
   String? proxy,
   DirectDnsProvider? directDns,
+  bool ehViewerDirect,
   String? userAgent,
   int pageConcurrency,
 });
@@ -361,11 +362,12 @@ typedef _NetworkSettings = ({
 _NetworkSettings _networkSettings([String? proxy, VeneraSource? source]) {
   final s = Config.load().settings;
   final route = source == null
-      ? (proxy: proxy ?? s.effectiveGlobalProxy, directDns: null)
+      ? (proxy: proxy ?? s.effectiveGlobalProxy, directDns: null, ehViewerDirect: false)
       : s.sourceNetwork(source.identityUrl, proxy);
   return (
     proxy: route.proxy,
     directDns: route.directDns,
+    ehViewerDirect: route.ehViewerDirect,
     userAgent: s.userAgent,
     pageConcurrency: s.directConcurrency.clamp(1, 16),
   );
@@ -571,7 +573,9 @@ class VeneraLibrary {
     final cache = _catalogFile(url);
     final settings = _networkSettings();
     final http = _client(settings);
-    final transport = sourceRouteAdapter(settings.proxy, settings.directDns);
+    final transport = sourceRouteAdapter(
+      settings.proxy, settings.directDns, ehViewerDirect: settings.ehViewerDirect,
+    );
     try {
       final raw = await _fetch(http, url, transport);
       final result = _parseCatalog(url, utf8.decode(raw));

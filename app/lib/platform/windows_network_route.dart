@@ -193,5 +193,5 @@ Future<SystemNetworkRoute> windowsNetworkRoute(Uri origin) async {
       ...nic.addresses.map((a) => a.address),
     ],
   ]);
-  return (network: '$network', proxy: proxy);
+  return (network: '$network', proxy: proxy, vpn: false);
 }

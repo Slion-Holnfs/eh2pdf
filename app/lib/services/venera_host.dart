@@ -55,8 +55,9 @@ class _Host {
     this.source,
     this.proxy,
     DirectDnsProvider? directDns,
+    bool ehViewerDirect = false,
   }) : direct = sourceRouteAdapter(
-         proxy, directDns, picacg: source?.isOfficialPicacg ?? false,
+         proxy, directDns, ehViewerDirect: ehViewerDirect, picacg: source?.isOfficialPicacg ?? false,
        ),
        cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
   final _GalleryDocuments? gallery;

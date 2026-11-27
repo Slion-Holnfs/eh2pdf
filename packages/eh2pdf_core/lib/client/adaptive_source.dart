@@ -8,12 +8,13 @@ import 'package:dio/io.dart';
 
 import '../diagnostics.dart';
 import '../models.dart';
+import 'ehviewer_route.dart';
 import 'source_direct.dart';
 import 'source_dns.dart';
 import 'source_redirects.dart';
 import 'source_transport.dart';
 
-typedef SystemNetworkRoute = ({String network, String? proxy});
+typedef SystemNetworkRoute = ({String network, String? proxy, bool vpn});
 typedef SystemRouteLookup = Future<SystemNetworkRoute> Function(Uri origin);
 
 class SystemRoutes {
@@ -24,7 +25,11 @@ class SystemRoutes {
   static Future<SystemNetworkRoute> lookup(Uri origin) async {
     final root = broker;
     if (root == null) {
-      return (network: 'environment', proxy: environmentProxy(origin));
+      return (
+        network: 'environment',
+        proxy: environmentProxy(origin),
+        vpn: false,
+      );
     }
     final reply = ReceivePort();
     try {
@@ -74,17 +79,40 @@ HttpClientAdapter? sourceRouteAdapter(
   String? proxy,
   DirectDnsProvider? dns, {
   bool picacg = false,
+  bool ehViewerDirect = false,
 }) {
-  if (proxy == automaticProxySetting) {
-    return AdaptiveSourceAdapter(dns, picacg: picacg);
+  final automatic = proxy == automaticProxySetting;
+  final direct = dns == null
+      ? null
+      : SourceDirectAdapter(dns, automatic: automatic);
+  final viewer =
+      ehViewerDirect &&
+          (proxy == null || proxy.isEmpty || proxy == 'direct' || automatic)
+      ? EhViewerAdapter(
+          direct ??
+              IOHttpClientAdapter(
+                createHttpClient: () =>
+                    HttpClient()..findProxy = (_) => 'DIRECT',
+              ),
+          doh: direct,
+        )
+      : null;
+  if (automatic) {
+    return AdaptiveSourceAdapter(
+      dns,
+      picacg: picacg,
+      enhanced: direct,
+      gallery: viewer,
+    );
   }
-  return dns == null ? null : SourceDirectAdapter(dns);
+  return viewer ?? direct;
 }
 
 class AdaptiveSourceAdapter implements HttpClientAdapter {
   AdaptiveSourceAdapter(
     DirectDnsProvider? dns, {
     this.picacg = false,
+    this.gallery,
     SystemRouteLookup? lookup,
     HttpClientAdapter? enhanced,
     Future<bool> Function(Uri, String?)? probe,
@@ -95,6 +123,7 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
        _probeOverride = probe;
 
   final bool picacg;
+  final EhViewerAdapter? gallery;
   final HttpClientAdapter? _enhanced;
   final SystemRouteLookup _lookup;
   final Future<bool> Function(Uri, String?)? _probeOverride;
@@ -198,11 +227,21 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
     } on Exception {
       route = (
         network: 'environment',
+        vpn: false,
         proxy: SystemRoutes.environmentProxy(origin),
       );
     }
     check();
-    final fallback = isDirectSourceHost(uri) ? _enhanced : null;
+    // Re-evaluate each origin and each redirect. An active proxy or Android
+    // VPN owns the official route, including its HTTP errors and challenges.
+    final viewer = isEhViewerOrigin(uri) ? gallery : null;
+    if (viewer != null && route.proxy == null && !route.vpn) {
+      _recordRoute(origin, route.network, 'EhViewer');
+      return viewer.fetch(options, stream, cancel);
+    }
+    final fallback = viewer == null && isDirectSourceHost(uri)
+        ? _enhanced
+        : null;
     Future<ResponseBody> viaDns(HttpClientAdapter adapter) async {
       check();
       _recordRoute(origin, route.network, 'DoH');
@@ -228,7 +267,9 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
     _recordRoute(
       origin,
       route.network,
-      route.proxy == null ? 'system network' : 'system proxy',
+      route.proxy != null
+          ? 'system proxy'
+          : (route.vpn ? 'system VPN' : 'system network'),
     );
     try {
       return await adapter.fetch(options, stream, cancel);
@@ -260,7 +301,8 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
   void close({bool force = false}) {
     if (_closed) return;
     _closed = true;
-    _enhanced?.close(force: force);
+    gallery?.close(force: force);
+    if (!identical(gallery?.doh, _enhanced)) _enhanced?.close(force: force);
     for (final client in _probing) {
       client.close(force: true);
     }

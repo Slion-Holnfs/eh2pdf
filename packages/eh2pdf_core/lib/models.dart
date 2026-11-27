@@ -438,6 +438,7 @@ class AppSettings {
     this.userAgent,
     this.globalProxy,
     this.autoRoute = false,
+    this.ehViewerDirect = false,
     this.sourceDirectEnabled = false,
     this.directSourceUrls = const [],
     this.directDns = DirectDnsProvider.alidns,
@@ -488,34 +489,43 @@ class AppSettings {
   final List<String> directSourceUrls;
   final DirectDnsProvider directDns;
   final bool autoRoute;
+  final bool ehViewerDirect;
   String? get effectiveGlobalProxy =>
       autoRoute && (globalProxy?.trim().isEmpty ?? true)
           ? automaticProxySetting
           : globalProxy;
   final DirectDnsProvider? savedCustomDns;
 
-  ({String? proxy, DirectDnsProvider? directDns}) sourceNetwork(
+  ({String? proxy, DirectDnsProvider? directDns, bool ehViewerDirect}) sourceNetwork(
       String scriptUrl, String? accountProxy) {
     final override = accountProxy?.trim();
     if (override != null && override.isNotEmpty && override != 'direct') {
-      return (proxy: override, directDns: null);
+      return (proxy: override, directDns: null, ehViewerDirect: false);
     }
     final identity = veneraStorageUrl(scriptUrl);
+    final viewer = ehViewerDirect && identity == veneraStorageUrl(officialGalleryScript);
+    final global = globalProxy?.trim();
+    if (viewer && override != 'direct' && global != null && global.isNotEmpty &&
+        global != 'direct' && global != automaticProxySetting) {
+      return (proxy: global, directDns: null, ehViewerDirect: false);
+    }
     final selected = sourceDirectEnabled &&
         directSourceUrls.any((url) => veneraStorageUrl(url) == identity);
     if (autoRoute && (override == null || override.isEmpty)) {
       final setting = effectiveGlobalProxy;
       return (
         proxy: setting,
+        ehViewerDirect: viewer,
         directDns: selected && setting == automaticProxySetting ? directDns : null,
       );
     }
     if (selected) {
-      return (proxy: 'direct', directDns: directDns);
+      return (proxy: 'direct', directDns: directDns, ehViewerDirect: viewer);
     }
     return (
       proxy: override == 'direct' ? override : globalProxy,
-      directDns: null
+      directDns: null,
+      ehViewerDirect: viewer,
     );
   }
 
@@ -605,6 +615,7 @@ class AppSettings {
           'user_agent': userAgent,
           'proxy': globalProxy,
           'auto_route': autoRoute,
+          'ehviewer_direct': ehViewerDirect,
           'source_direct_enabled': sourceDirectEnabled,
           'direct_sources':
               directSourceUrls.map(veneraStorageUrl).toSet().toList(),
@@ -673,6 +684,7 @@ class AppSettings {
       userAgent: http['user_agent'] as String?,
       globalProxy: http['proxy'] as String?,
       autoRoute: http['auto_route'] == true,
+      ehViewerDirect: http['ehviewer_direct'] == true,
       sourceDirectEnabled: http['source_direct_enabled'] == true &&
           (!useCustom || customDns != null),
       directSourceUrls: http['direct_sources'] is List

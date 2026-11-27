@@ -932,6 +932,7 @@ class Coordinator {
       receiveTimeout: timeout,
       retryAttempts: config.settings.retryAttempts,
       directDns: route.directDns,
+      ehViewerDirect: route.ehViewerDirect,
       domainFronting: config.settings.domainFronting,
     );
   }
@@ -1197,6 +1198,7 @@ class Coordinator {
         retryAttempts: config.settings.retryAttempts,
         cancelToken: token,
         directDns: route.directDns,
+        ehViewerDirect: route.ehViewerDirect,
         domainFronting: config.settings.domainFronting,
       );
       ownedClient = client;

@@ -52,7 +52,7 @@ class MainActivity : FlutterActivity() {
                     URI(if (route.type() == Proxy.Type.SOCKS) "socks5h" else "http", null,
                         address.hostString, address.port, null, null, null).toASCIIString()
                 } else null
-                result.success(mapOf("network" to "${network?.networkHandle}:$vpn", "proxy" to proxy))
+                result.success(mapOf("network" to "${network?.networkHandle}", "vpn" to vpn, "proxy" to proxy))
             } catch (_: Exception) {
                 result.error("network_unavailable", "System route unavailable", null)
             }

@@ -188,6 +188,7 @@ class ConvertCommand extends Command<void> {
       receiveTimeout: timeout,
       retryAttempts: config.settings.retryAttempts,
       directDns: route.directDns,
+      ehViewerDirect: route.ehViewerDirect,
       domainFronting: config.settings.domainFronting,
     );
     final concurrency =
@@ -412,6 +413,7 @@ class AccountsTestCommand extends Command<void> {
     final dio = EhClient.buildDio(
         proxy: route.proxy,
         directDns: route.directDns,
+        ehViewerDirect: route.ehViewerDirect,
         userAgent: config.settings.userAgent);
     late final AccountCheckResult result;
     try {

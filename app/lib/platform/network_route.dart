@@ -53,17 +53,20 @@ void startNetworkRouteService() {
             : raw;
         reply.send((
           network: '${native?['network'] ?? 'system'}',
+          vpn: native?['vpn'] == true,
           proxy: proxy == null || proxy.startsWith('direct:') ? null : proxy,
         ));
       } else {
         reply.send((
           network: 'environment',
+          vpn: false,
           proxy: SystemRoutes.environmentProxy(origin),
         ));
       }
     } catch (_) {
       reply.send((
         network: 'environment',
+        vpn: false,
         proxy: SystemRoutes.environmentProxy(origin),
       ));
     }

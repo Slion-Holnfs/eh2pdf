@@ -25,6 +25,7 @@ class _Runtime {
          gallery: source.isEhGallery ? _GalleryDocuments() : null,
          source: source,
          directDns: settings.directDns,
+         ehViewerDirect: settings.ehViewerDirect,
          proxy: settings.proxy,
        );
   final Directory root;

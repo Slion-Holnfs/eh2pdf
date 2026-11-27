@@ -1706,6 +1706,7 @@ class Fixture extends ComicSource {
       lookups.add(msg[1] as String);
       (msg[0] as SendPort).send((
         network: usingProxy ? 'wifi' : 'mobile',
+        vpn: false,
         proxy: usingProxy ? 'http://127.0.0.1:${proxy.port}' : null,
       ));
     });

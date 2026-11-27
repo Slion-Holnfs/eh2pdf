@@ -71,6 +71,7 @@ extension VeneraGallery on VeneraLibrary {
     final route = settings.sourceNetwork(source.identityUrl, account.proxy);
     final client = EhClient(
       directDns: route.directDns,
+      ehViewerDirect: route.ehViewerDirect,
       session: EhSession(
         account: account,
         proxy: route.proxy,

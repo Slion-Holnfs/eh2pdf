@@ -99,6 +99,7 @@ extension VeneraDiagnostics on VeneraLibrary {
       proxy: net.proxy,
       userAgent: net.userAgent,
       directDns: net.directDns,
+      ehViewerDirect: net.ehViewerDirect,
     );
     try {
       final result = await call(dio, session);

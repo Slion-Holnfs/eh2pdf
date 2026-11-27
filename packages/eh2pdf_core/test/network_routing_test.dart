@@ -328,14 +328,17 @@ void main() {
     expect(restored.savedCustomDns, custom);
     expect(restored.sourceNetwork('a', null), (
       proxy: automaticProxySetting,
+      ehViewerDirect: false,
       directDns: custom,
     ));
     expect(restored.sourceNetwork('b', null), (
       proxy: automaticProxySetting,
+      ehViewerDirect: false,
       directDns: null,
     ));
     expect(restored.sourceNetwork('a', 'http://account:9000'), (
       proxy: 'http://account:9000',
+      ehViewerDirect: false,
       directDns: null,
     ));
     final inactive = AppSettings.fromJson(
@@ -355,6 +358,7 @@ void main() {
     expect(inactive.savedCustomDns, custom);
     expect(inactive.sourceNetwork('a', null), (
       proxy: 'http://manual:9000',
+      ehViewerDirect: false,
       directDns: null,
     ));
     expect(
@@ -508,7 +512,7 @@ void main() {
     final auto = AdaptiveSourceAdapter(
       null,
       enhanced: enhanced,
-      lookup: (_) async => (network: 'local', proxy: null),
+      lookup: (_) async => (network: 'local', vpn: false, proxy: null),
     );
     addTearDown(() => auto.close(force: true));
     await HttpOverrides.runWithHttpOverrides(() async {
@@ -545,6 +549,7 @@ void main() {
         null,
         lookup: (origin) async => (
           network: useProxy ? 'wifi' : 'cell',
+          vpn: false,
           proxy: useProxy ? 'http://127.0.0.1:${proxied.port}' : null,
         ),
       );
@@ -577,7 +582,7 @@ void main() {
       final adapter = AdaptiveSourceAdapter(
         null,
         enhanced: enhanced,
-        lookup: (_) async => (network: 'wifi', proxy: 'http://127.0.0.1:$port'),
+        lookup: (_) async => (network: 'wifi', vpn: false, proxy: 'http://127.0.0.1:$port'),
         probe: (_, _) async {
           checks++;
           return true;
@@ -616,7 +621,7 @@ void main() {
         null,
         enhanced: enhanced,
         lookup: (origin) async =>
-            (network: network, proxy: 'http://127.0.0.1:1'),
+            (network: network, vpn: false, proxy: 'http://127.0.0.1:1'),
         probe: (origin, proxy) async {
           checks++;
           return reachable;

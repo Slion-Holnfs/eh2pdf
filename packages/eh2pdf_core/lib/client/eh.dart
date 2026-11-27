@@ -82,6 +82,7 @@ class EhClient {
     this.cancelToken,
     this.domainFronting = false,
     this.directDns,
+    this.ehViewerDirect = false,
     HostIpProvider? ipProvider,
     Dio? dio,
   }) : ipProvider = ipProvider ?? HostIpProvider(ehHostIps) {
@@ -91,10 +92,13 @@ class EhClient {
           receiveTimeout: receiveTimeout,
         ));
     if (dio == null) {
-      _dio.httpClientAdapter = sourceRouteAdapter(session.proxy, directDns) ??
+      _dio.httpClientAdapter = sourceRouteAdapter(session.proxy, directDns, ehViewerDirect: ehViewerDirect) ??
           IOHttpClientAdapter(createHttpClient: _createHttpClient);
     }
-    if (domainFronting && directDns == null && session.proxy != automaticProxySetting) {
+    if (domainFronting &&
+        !ehViewerDirect &&
+        directDns == null &&
+        session.proxy != automaticProxySetting) {
       _dio.interceptors.add(InterceptorsWrapper(
         onRequest: _frontingOnRequest,
         onError: _frontingOnError,
@@ -110,6 +114,7 @@ class EhClient {
   /// 域名前置开关(设置项 domain_fronting)。
   final bool domainFronting;
   final DirectDnsProvider? directDns;
+  final bool ehViewerDirect;
   final HostIpProvider ipProvider;
   final Duration connectTimeout;
   final Duration receiveTimeout;
@@ -132,7 +137,7 @@ class EhClient {
     c.connectionTimeout = connectTimeout;
     configureSourceTransport(c, session.proxy ?? 'direct');
     final ips = ipProvider.allIps;
-    if (domainFronting && ips.isNotEmpty) {
+    if (domainFronting && !ehViewerDirect && ips.isNotEmpty) {
       // 与 JHenTai 一致:仅当连接目标是前置 IP 池时跳过证书校验
       c.badCertificateCallback = (_, String host, __) => ips.contains(host);
     }
@@ -155,6 +160,7 @@ class EhClient {
     String? userAgent,
     bool domainFronting = false,
     DirectDnsProvider? directDns,
+    bool ehViewerDirect = false,
     Duration connectTimeout = const Duration(seconds: 10),
     Duration receiveTimeout = const Duration(seconds: 15),
   }) {
@@ -165,7 +171,7 @@ class EhClient {
         'User-Agent': userAgent ?? EhSession.defaultUserAgent,
       },
     ));
-    final routed = sourceRouteAdapter(proxy, directDns);
+    final routed = sourceRouteAdapter(proxy, directDns, ehViewerDirect: ehViewerDirect);
     if (routed != null) {
       dio.httpClientAdapter = routed;
       return dio;
@@ -177,14 +183,14 @@ class EhClient {
         c.connectionTimeout = connectTimeout;
         configureSourceTransport(c, proxy ?? 'direct');
         final ips = provider.allIps;
-        if (domainFronting && ips.isNotEmpty) {
+        if (domainFronting && !ehViewerDirect && ips.isNotEmpty) {
           // 与 EhClient 一致:仅当目标是前置 IP 池时跳过证书校验
           c.badCertificateCallback = (_, String host, __) => ips.contains(host);
         }
         return c;
       },
     );
-    if (domainFronting) {
+    if (domainFronting && !ehViewerDirect) {
       dio.interceptors.add(InterceptorsWrapper(
         onRequest: (options, handler) {
           final host = options.uri.host;

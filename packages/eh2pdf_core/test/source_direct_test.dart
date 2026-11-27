@@ -97,14 +97,17 @@ void main() {
       expect(saved.directSourceUrls, [canonical]);
       expect(saved.sourceNetwork(canonical, null), (
         proxy: 'direct',
+        ehViewerDirect: false,
         directDns: DirectDnsProvider.google,
       ));
       expect(saved.sourceNetwork(officialGalleryScript, account), (
         proxy: account,
+        ehViewerDirect: false,
         directDns: null,
       ));
       expect(saved.sourceNetwork('https://other.example/ehentai.js', null), (
         proxy: global,
+        ehViewerDirect: false,
         directDns: null,
       ));
       final disabled = AppSettings.fromJson({
@@ -117,6 +120,7 @@ void main() {
       expect(disabled.directSourceUrls, [canonical]);
       expect(disabled.sourceNetwork(canonical, null), (
         proxy: global,
+        ehViewerDirect: false,
         directDns: null,
       ));
     },

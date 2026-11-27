@@ -188,7 +188,8 @@ class _PageOrderPageState extends State<PageOrderPage>
         ),
       );
       if (mounted) Navigator.of(context).pop();
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('page_order', '提交校序结果', e, stackTrace);
       if (!mounted) return;
       setState(() => _submitting = false);
       ScaffoldMessenger.of(context)

@@ -23,7 +23,15 @@ class SearchHistoryStore {
           .where((e) => e.isNotEmpty)
           .take(10)
           .toList(growable: false);
-    } catch (_) {
+    } catch (e, st) {
+      Diagnostics.handled(
+        'storage',
+        '读取搜索历史失败',
+        e,
+        st,
+        sensitive: true,
+        level: 'warning',
+      );
       return const [];
     }
   }
@@ -44,7 +52,9 @@ class SearchHistoryStore {
   Future<void> clear() async {
     try {
       if (await _file.exists()) await _file.delete();
-    } catch (_) {}
+    } catch (e, st) {
+      Diagnostics.handled('storage', '清除搜索历史失败', e, st, level: 'warning');
+    }
   }
 
   Future<void> _save(List<String> values) async {

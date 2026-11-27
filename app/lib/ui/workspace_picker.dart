@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:eh2pdf_core/eh2pdf_core.dart' show Diagnostics;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -293,7 +294,8 @@ class _WorkspacePickerState extends State<_WorkspacePicker> {
         if (mounted && _persistError != null) {
           setState(() => _persistError = null);
         }
-      } catch (e) {
+      } catch (e, stackTrace) {
+        Diagnostics.handled('workspace', '保存仓库列表', e, stackTrace);
         if (mounted) {
           setState(() => _persistError = '保存仓库列表失败：${_formatError(e)}');
         }

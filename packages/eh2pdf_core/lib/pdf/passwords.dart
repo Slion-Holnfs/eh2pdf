@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:saslprep/saslprep.dart';
 
 import '../config.dart';
+import '../diagnostics.dart';
 import '../storage/credential_vault.dart';
 
 Uint8List pdfPasswordBytes(String value) {
@@ -82,12 +83,26 @@ String generatePdfPassword(
 class PdfPasswordStore {
   const PdfPasswordStore();
   File get _file => File(p.join(Config.dataDirPath, 'pdf_passwords.json'));
-  Map<String, dynamic> _read() => _file.existsSync()
-      ? Map<String, dynamic>.from(
-          CredentialVault.readJson(_file, 'pdf-passwords') as Map)
-      : {};
-  void _write(Map data) =>
+  Map<String, dynamic> _read() {
+    try {
+      return _file.existsSync()
+          ? Map<String, dynamic>.from(
+              CredentialVault.readJson(_file, 'pdf-passwords') as Map)
+          : {};
+    } catch (e, st) {
+      Diagnostics.handled('pdf', '读取 PDF 密码库失败', e, st, sensitive: true);
+      rethrow;
+    }
+  }
+
+  void _write(Map data) {
+    try {
       CredentialVault.writeJson(_file, data, 'pdf-passwords');
+    } catch (e, st) {
+      Diagnostics.handled('pdf', '保存 PDF 密码库失败', e, st, sensitive: true);
+      rethrow;
+    }
+  }
 
   bool get rememberLast => _read()['remember'] == true;
   String? get last {

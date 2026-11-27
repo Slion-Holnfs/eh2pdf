@@ -45,11 +45,28 @@ void main() {
       ),
     );
     expect(dispatcher.onError!(StateError('async failed'), trace), isTrue);
+    final login = StateError('private fixture credential');
+    Diagnostics.handled(
+      'account',
+      'login failed',
+      login,
+      trace,
+      sensitive: true,
+    );
+    expect(dispatcher.onError!(login, trace), isTrue);
     await log.flush();
-    expect(forwarded, 2);
+    expect(forwarded, 3);
     final reopened = AppLog.forTesting();
     await reopened.init(file: file);
-    expect(reopened.entries.map((e) => e.scope), ['runtime', 'flutter']);
+    expect(reopened.entries.map((e) => e.scope), [
+      'account',
+      'runtime',
+      'flutter',
+    ]);
+    expect(
+      reopened.entries.first.text,
+      isNot(contains('private fixture credential')),
+    );
     expect(
       reopened.entries.every(
         (e) => e.stackTrace == 'frame.dart:42' && e.level == 'error',

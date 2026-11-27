@@ -105,24 +105,17 @@ void installAppErrorHandlers(AppLog log, PlatformDispatcher dispatcher) {
   Diagnostics.accepts = log.accepts;
   final previousFlutter = FlutterError.onError;
   FlutterError.onError = (details) {
-    Diagnostics.log(
-      'error',
+    Diagnostics.handled(
       'flutter',
       details.library ?? 'Flutter framework',
-      error: details.exception,
-      stackTrace: details.stack,
+      details.exception,
+      details.stack ?? StackTrace.current,
     );
     previousFlutter?.call(details);
   };
   final previousAsync = dispatcher.onError;
   dispatcher.onError = (error, stack) {
-    Diagnostics.log(
-      'error',
-      'runtime',
-      '未处理的异步异常',
-      error: error,
-      stackTrace: stack,
-    );
+    Diagnostics.handled('runtime', '未处理的异步异常', error, stack);
     unawaited(log.flush());
     return previousAsync?.call(error, stack) ?? false;
   };

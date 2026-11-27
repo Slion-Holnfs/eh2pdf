@@ -822,7 +822,8 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
         );
       }
       return !stoppedMidway;
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('source_batch', '批量提交章节任务', e, stackTrace);
       if (!alive()) return false;
       _mutate(() {
         run.running = false;

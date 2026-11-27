@@ -47,7 +47,14 @@ class _BrowserImportSheetState extends State<BrowserImportSheet> {
         Uri.parse(_loginUrl),
         mode: LaunchMode.externalApplication,
       );
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled(
+        'browser_import',
+        '打开外部登录浏览器',
+        e,
+        stackTrace,
+        sensitive: true,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('无法打开浏览器:$e')));

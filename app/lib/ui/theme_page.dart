@@ -86,7 +86,8 @@ class _ThemePageState extends State<ThemePage> {
             .showSnackBar(const SnackBar(content: Text('主题已保存')));
       }
       return true;
-    } catch (error) {
+    } catch (error, stackTrace) {
+      Diagnostics.handled('theme', '保存主题设置', error, stackTrace);
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('保存主题失败：$error')));

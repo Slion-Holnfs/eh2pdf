@@ -97,7 +97,14 @@ class _SourceProbeButtonState extends State<_SourceProbeButton> {
         _status = status;
         _error = null;
       });
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled(
+        'diagnostics',
+        '检测图源连通性',
+        e,
+        stackTrace,
+        level: 'warning',
+      );
       if (!mounted || gen != _probeGen) return;
       setState(() {
         _probing = false;

@@ -198,7 +198,8 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
       if (!mounted) return;
       _urlController.clear();
       _snack('已将 ${parsed.urls.length} 个画廊加入下载队列');
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('download', '提交画廊下载任务', e, stackTrace);
       if (!mounted) return;
       _snack('提交下载任务失败：$e');
     } finally {

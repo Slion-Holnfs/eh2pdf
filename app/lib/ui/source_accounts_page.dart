@@ -467,7 +467,8 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       } else {
         _showSnack('已删除「$name」');
       }
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('accounts', '删除图源账号', e, stackTrace, sensitive: true);
       if (!mounted) return;
       _syncAccounts();
       _showSnack(_errorText(e), isError: true);
@@ -536,7 +537,8 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       _clearProfileEhCache(account.id);
       _syncAccounts();
       _showSnack('「$name」已退出登录');
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('accounts', '退出图源账号', e, stackTrace, sensitive: true);
       if (!mounted) return;
       _syncAccounts();
       _showSnack(_errorText(e), isError: true);
@@ -652,7 +654,14 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
       _showSnack(
         issued ? '「$name」刷新 igneous：已获取站点签发值' : '「$name」刷新 igneous：站点未签发',
       );
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled(
+        'accounts',
+        '刷新 igneous 状态',
+        e,
+        stackTrace,
+        sensitive: true,
+      );
       if (!mounted ||
           widget.source != sourceSnapshot ||
           _igneousTokens[profileId] != token) {
@@ -694,7 +703,8 @@ class _VeneraAccountsPageState extends State<VeneraAccountsPage> {
         _loadCapabilities();
       }
       _showSnack('已导入旧版账号「$label」并创建独立档案');
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('accounts', '导入旧版账号', e, stackTrace, sensitive: true);
       if (!mounted) return;
       _syncAccounts();
       _showSnack('导入「$label」失败：${_safeEhErrorText(e)}', isError: true);
@@ -2833,7 +2843,14 @@ class _AccountProxyDialogState extends State<_AccountProxyDialog> {
             ? _AccountProxyDialogResult.cleared
             : _AccountProxyDialogResult.saved,
       );
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled(
+        'accounts',
+        '保存账号代理配置',
+        e,
+        stackTrace,
+        sensitive: true,
+      );
       if (!mounted) return;
       setState(() {
         _saving = false;

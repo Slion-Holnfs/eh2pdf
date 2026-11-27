@@ -383,7 +383,8 @@ class _LoginSheetState extends State<LoginSheet> {
           _browserError = null;
         });
       }
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('login', '启动内置浏览器登录', e, stackTrace, sensitive: true);
       if (!_isSessionActive(sessionId)) {
         attempt?.cancel();
         if (browser != null) {
@@ -849,7 +850,8 @@ class _LoginSheetState extends State<LoginSheet> {
       );
       if (!mounted || _disposed || _completed) return;
       await _completeWith<bool>(true);
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('login', '提交外部登录会话', e, stackTrace, sensitive: true);
       if (!mounted || _disposed || _completed) return;
       setState(() {
         _externalSubmitting = false;

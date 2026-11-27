@@ -321,7 +321,8 @@ class _SettingsPageState extends State<SettingsPage> {
         }
       }
       return true;
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('settings', '保存应用设置', e, stackTrace, sensitive: true);
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('保存设置失败: $e')));
@@ -710,7 +711,11 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               ChoiceField<String>(
                 initialValue: _logLevel,
-                decoration: const InputDecoration(labelText: '日志等级'),
+                decoration: const InputDecoration(
+                  labelText: '日志等级',
+                  helperText: '保存后仅对新日志生效，记录所选及更高等级：调试含细节，信息记常规，警告记异常，错误仅记错误。',
+                  helperMaxLines: 3,
+                ),
                 items: const [
                   DropdownMenuItem(value: 'debug', child: Text('调试')),
                   DropdownMenuItem(value: 'info', child: Text('信息')),
@@ -968,7 +973,8 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
       );
-    } catch (error) {
+    } catch (error, stackTrace) {
+      Diagnostics.handled('settings', '清除应用缓存', error, stackTrace);
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('清除缓存失败：$error')));
@@ -990,7 +996,8 @@ class _SettingsPageState extends State<SettingsPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('标签库已更新：${db.version}（${db.tagCount} 个）')),
       );
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('settings', '更新标签翻译库', e, stackTrace);
       if (!mounted) return;
       setState(() => _tagDbLoading = false);
       ScaffoldMessenger.of(context)

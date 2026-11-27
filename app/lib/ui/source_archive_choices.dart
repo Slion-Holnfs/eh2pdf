@@ -1,3 +1,4 @@
+import 'package:eh2pdf_core/eh2pdf_core.dart' show Diagnostics;
 import 'package:flutter/material.dart';
 
 import '../services/venera_library.dart';
@@ -209,7 +210,8 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
       messenger?.showSnackBar(
         SnackBar(content: Text('已提交归档下载任务：$archiveTitle')),
       );
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('source_archive', '提交归档下载任务', e, stackTrace);
       if (!mounted || seq != _scopeSeq) return;
       setState(() {
         _submitting = false;

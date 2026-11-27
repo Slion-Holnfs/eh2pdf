@@ -177,7 +177,8 @@ class _HomePageState extends State<HomePage> {
       if (folder == null || folder.trim().isEmpty) return;
       AppState.instance.submitFolder(folder, _home.toOptions());
       _snack('已加入本地文件夹，等待校序，请在任务卡点击“校对顺序”继续');
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('home', '导入本地文件夹', e, stackTrace);
       if (!mounted) return;
       _snack('导入本地文件夹失败：$e');
     } finally {
@@ -1430,7 +1431,8 @@ class _TaskCard extends StatelessWidget {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('打开文件失败')));
       }
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('home', '打开输出文件', e, stackTrace);
       if (context.mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('打开文件失败：$e')));
@@ -1503,7 +1505,8 @@ class _TaskCard extends StatelessWidget {
                     sharePositionOrigin: null,
                   ),
                 );
-              } catch (e) {
+              } catch (e, stackTrace) {
+                Diagnostics.handled('home', '分享输出文件', e, stackTrace);
                 if (context.mounted) {
                   ScaffoldMessenger.of(context)
                       .showSnackBar(SnackBar(content: Text('分享文件失败：$e')));

@@ -63,10 +63,20 @@ class LoginBrowser {
         }
       }
       await marker.create();
-    } on FileSystemException {
-      /* May belong to another running window. */
-    } on PlatformException {
-      /* The login entry point retries the reset. */
+    } on FileSystemException catch (e, st) {
+      // A different window can legitimately hold the session lock.
+      if (lock != null) {
+        Diagnostics.handled('browser', '清理旧登录会话失败', e, st, level: 'warning');
+      }
+    } on PlatformException catch (e, st) {
+      Diagnostics.handled(
+        'browser',
+        '重置内置浏览器失败',
+        e,
+        st,
+        level: 'warning',
+        safeReason: e.code,
+      );
     } on MissingPluginException {
       /* Host has no embedded browser. */
     } finally {
@@ -473,7 +483,17 @@ class LoginBrowser {
       try {
         if (await profile.exists()) await profile.delete(recursive: true);
         return true;
-      } on FileSystemException {
+      } on FileSystemException catch (e, st) {
+        if (i == 5) {
+          Diagnostics.handled(
+            'browser',
+            '关闭登录窗口后清理会话目录失败',
+            e,
+            st,
+            level: 'warning',
+          );
+          return false;
+        }
         await Future<void>.delayed(Duration(milliseconds: 200 << i));
       }
     }

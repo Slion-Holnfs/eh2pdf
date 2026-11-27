@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:eh2pdf_core/eh2pdf_core.dart' show Diagnostics;
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -360,7 +361,8 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
       setState(() {
         _accessError = _formatAccessError(images: widget.images);
       });
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('folder_picker', '校验目录访问权限', e, stackTrace);
       if (!mounted ||
           _popped ||
           loadGen != _loadGeneration ||
@@ -444,7 +446,14 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
         }
         return;
       }
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled(
+        'folder_picker',
+        '调用系统目录选择器',
+        e,
+        stackTrace,
+        level: 'warning',
+      );
       if (!mounted || _popped || accessGen != _accessGeneration) return;
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: Text('系统目录选择器不可用：$e')));

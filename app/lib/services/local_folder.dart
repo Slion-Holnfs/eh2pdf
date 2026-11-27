@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show FlutterView;
 
-import 'package:eh2pdf_core/eh2pdf_core.dart' show localImageFiles;
+import 'package:eh2pdf_core/eh2pdf_core.dart' show Diagnostics, localImageFiles;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -39,12 +39,18 @@ Future<List<DeviceFolder>> androidFolderLocations() async {
   ];
 }
 
-Future<List<String>> directoryChildren(String directory) =>
-    Directory(directory)
+Future<List<String>> directoryChildren(String directory) async {
+  try {
+    return await Directory(directory)
         .list(followLinks: false)
         .where((entry) => entry is Directory)
         .map((entry) => entry.path)
         .toList();
+  } on FileSystemException catch (e, st) {
+    Diagnostics.handled('folder_picker', '读取子目录失败', e, st);
+    rethrow;
+  }
+}
 
 /// Test the same filesystem access the queue will use. A listed Android
 /// directory can still be read-only, or hide media owned by another app.

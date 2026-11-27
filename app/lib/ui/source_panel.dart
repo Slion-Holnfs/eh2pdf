@@ -925,7 +925,8 @@ class _SourcePanelState extends State<SourcePanel> {
         );
         if (!mounted || sGen != _sessionGen) return;
         _showSnack('已加入任务：$bookTitle');
-      } catch (e) {
+      } catch (e, stackTrace) {
+        Diagnostics.handled('source_panel', '提交单本下载任务', e, stackTrace);
         if (!mounted || sGen != _sessionGen) return;
         _showSnack('加入任务失败：${_errorText(e)}');
       } finally {
@@ -962,7 +963,8 @@ class _SourcePanelState extends State<SourcePanel> {
       }
       if (!mounted || sGen != _sessionGen) return;
       _showSnack('已加入 $count 个章节任务');
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('source_panel', '提交章节下载任务', e, stackTrace);
       if (!mounted || sGen != _sessionGen) return;
       _showSnack(
         count > 0
@@ -2662,7 +2664,14 @@ class _LoginDialogState extends State<_LoginDialog> {
       if (!mounted) return false;
       Navigator.of(context).pop(true);
       return true;
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled(
+        'source_login',
+        '导入图源 Cookie',
+        e,
+        stackTrace,
+        sensitive: true,
+      );
       if (!mounted) return false;
       setState(() {
         _errorCanRetryLoad = false;
@@ -2740,7 +2749,14 @@ class _LoginDialogState extends State<_LoginDialog> {
       );
       if (!mounted || cookie == null) return;
       succeeded = await _applyImportedCookie(cookie, sourceLabel: '桌面浏览器');
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled(
+        'source_login',
+        '浏览器导入 Cookie',
+        e,
+        stackTrace,
+        sensitive: true,
+      );
       if (!mounted) return;
       setState(() {
         _errorCanRetryLoad = false;
@@ -3337,7 +3353,8 @@ class _SettingsDialogState extends State<_SettingsDialog> {
       await VeneraLibrary.instance.saveSettings(widget.source, payload);
       if (!mounted) return;
       Navigator.of(context).pop(true);
-    } catch (e) {
+    } catch (e, stackTrace) {
+      Diagnostics.handled('source_settings', '保存图源设置', e, stackTrace);
       if (!mounted) return;
       setState(() {
         _saving = false;

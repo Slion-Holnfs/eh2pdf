@@ -196,23 +196,59 @@ class _ChoiceFieldState<T> extends FormFieldState<T> {
           !triggerObject.hasSize) {
         return null;
       }
-      final BuildContext? rowContext = _triggerRowKey.currentContext;
-      final RenderBox? containerBox = rowContext == null
+      final bool hasOwnDecorator =
+          currentTriggerContext?.widget is InputDecorator;
+      final BuildContext? rowContext = hasOwnDecorator
+          ? _triggerRowKey.currentContext
+          : null;
+      final RenderBox? rawContainerBox = rowContext == null
           ? null
           : InputDecorator.containerOf(rowContext);
-      final RenderBox anchorBox =
-          (containerBox != null &&
-              containerBox.attached &&
-              containerBox.hasSize)
-          ? containerBox
-          : triggerObject;
+      final RenderBox? containerBox =
+          (rawContainerBox != null &&
+              rawContainerBox.attached &&
+              rawContainerBox.hasSize)
+          ? rawContainerBox
+          : null;
+      final RenderBox anchorBox = containerBox ?? triggerObject;
       final RenderObject? overlayObject = navigator.overlay?.context
           .findRenderObject();
       if (overlayObject is! RenderBox || !overlayObject.attached) {
         return null;
       }
-      return anchorBox.localToGlobal(Offset.zero, ancestor: overlayObject) &
-          anchorBox.size;
+      final Rect anchorRect = MatrixUtils.transformRect(
+        anchorBox.getTransformTo(overlayObject),
+        anchorBox.paintBounds,
+      );
+      final RenderObject? decoratorObject = containerBox?.parent;
+      if (decoratorObject == null || !decoratorObject.attached) {
+        return anchorRect;
+      }
+      double top = anchorRect.top;
+      decoratorObject.visitChildren((RenderObject child) {
+        if (child == containerBox ||
+            child is! RenderBox ||
+            !child.attached ||
+            !child.hasSize ||
+            child.paintBounds.isEmpty) {
+          return;
+        }
+        final Rect childBounds = MatrixUtils.transformRect(
+          child.getTransformTo(overlayObject),
+          child.paintBounds,
+        );
+        if (!childBounds.isEmpty &&
+            childBounds.top.isFinite &&
+            childBounds.top < top) {
+          top = childBounds.top;
+        }
+      });
+      return Rect.fromLTRB(
+        anchorRect.left,
+        top,
+        anchorRect.right,
+        anchorRect.bottom,
+      );
     }
 
     final Rect initialAnchorRect =
@@ -407,6 +443,7 @@ class _ChoiceFieldState<T> extends FormFieldState<T> {
             child: Align(
               alignment: selectedAlignment,
               widthFactor: widget.isExpanded ? null : 1.0,
+              heightFactor: 1.0,
               child: displayChild,
             ),
           ),
@@ -849,10 +886,9 @@ class _ChoiceMenuPopup<T> extends StatefulWidget {
 class _ChoiceMenuPopupState<T> extends State<_ChoiceMenuPopup<T>> {
   late Rect _anchorRect = widget.initialAnchorRect;
   bool _anchorSyncScheduled = false;
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_anchorSyncScheduled) {
+
+  void _scheduleAnchorProbe() {
+    if (_anchorSyncScheduled || !mounted) {
       return;
     }
     _anchorSyncScheduled = true;
@@ -865,7 +901,14 @@ class _ChoiceMenuPopupState<T> extends State<_ChoiceMenuPopup<T>> {
       if (nextRect != null && nextRect != _anchorRect) {
         setState(() => _anchorRect = nextRect);
       }
+      _scheduleAnchorProbe();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scheduleAnchorProbe();
   }
 
   EdgeInsets _safeInsetsFrom(MediaQueryData data) {
@@ -976,7 +1019,6 @@ class _ChoiceMenuLayoutDelegate extends SingleChildLayoutDelegate {
   );
   static const double _compactMinWidth = 168.0;
   static const double _compactMaxWidth = 280.0;
-  static const double _minSideMenuHeight = 52.0;
 
   final Rect anchorRect;
   final EdgeInsets safeInsets;
@@ -1018,12 +1060,14 @@ class _ChoiceMenuLayoutDelegate extends SingleChildLayoutDelegate {
       math.min(anchorRect.top, safeBottom) - safeTop,
     );
     final double bestSideSpace = math.max(spaceBelow, spaceAbove);
-    final double heightLimit = bestSideSpace >= _minSideMenuHeight
-        ? bestSideSpace
-        : availableHeight;
     final double maxHeight = math.max(
       0.0,
-      math.min(maxMenuHeight, math.min(availableHeight, heightLimit)),
+      math.min(
+        maxMenuHeight,
+        bestSideSpace > 0.0
+            ? math.min(availableHeight, bestSideSpace)
+            : availableHeight,
+      ),
     );
 
     return BoxConstraints(

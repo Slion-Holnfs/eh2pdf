@@ -15,6 +15,7 @@ void main() {
     required List<DropdownMenuItem<String>> items,
     ValueChanged<String?>? onChanged,
     double textScale = 1.0,
+    String? labelText,
   }) {
     String selected = 'a';
     return MaterialApp(
@@ -40,8 +41,9 @@ void main() {
                 }
                 onChanged?.call(value);
               },
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                labelText: labelText,
+                border: const OutlineInputBorder(),
                 helperText: 'Help 1\nHelp 2\nHelp 3',
                 helperMaxLines: 3,
               ),
@@ -123,6 +125,32 @@ void main() {
     });
 
     testWidgets(
+      'anchors above protruding floating label with large text scale',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          buildHarness(
+            alignment: Alignment.bottomCenter,
+            items: standardItems,
+            labelText: '日志等级',
+            textScale: 1.8,
+          ),
+        );
+
+        final Rect outline = getOutlineRect(tester);
+
+        await tester.tap(find.text('Value A'));
+        await tester.pumpAndSettle();
+
+        final Rect labelRect = tester.getRect(find.text('日志等级'));
+        expect(labelRect.top, lessThan(outline.top));
+
+        final Rect popup = getPopupRect(tester);
+        expect(popup.bottom, lessThanOrEqualTo(labelRect.top + 0.5));
+        expect(popup.bottom, closeTo(labelRect.top, 1.0));
+      },
+    );
+
+    testWidgets(
       'keeps the open menu against the field when the keyboard resizes the page',
       (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -142,6 +170,60 @@ void main() {
           expect(popup.bottom, closeTo(getOutlineRect(tester).top, 1.0));
           expect(popup.bottom, lessThanOrEqualTo(720 - bottom));
         }
+      },
+    );
+
+    testWidgets(
+      'keeps trigger compact and avoids overlap under finite loose height',
+      (tester) async {
+        const windowSize = Size(360, 140);
+        const tolerance = 1.0;
+        tester.view.physicalSize = windowSize;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.center,
+                child: ChoiceField<String>(
+                  value: 'a',
+                  items: standardItems,
+                  onChanged: (_) {},
+                  decoration: const InputDecoration(
+                    labelText: '日志等级',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Value A'));
+        await tester.pumpAndSettle();
+
+        final outlineRect = getOutlineRect(tester);
+        final popupRect = getPopupRect(tester);
+        final labelTop = tester.getRect(find.text('日志等级')).top;
+        final visibleTriggerTop =
+            labelTop < outlineRect.top ? labelTop : outlineRect.top;
+
+        expect(outlineRect.height, greaterThan(0));
+        expect(outlineRect.height, lessThan(windowSize.height - 50));
+        expect(popupRect.height, greaterThan(0));
+        expect(popupRect.top, greaterThanOrEqualTo(-tolerance));
+        expect(
+          popupRect.bottom,
+          lessThanOrEqualTo(windowSize.height + tolerance),
+        );
+        expect(
+          popupRect.bottom <= visibleTriggerTop + tolerance ||
+              popupRect.top >= outlineRect.bottom - tolerance,
+          isTrue,
+        );
       },
     );
 

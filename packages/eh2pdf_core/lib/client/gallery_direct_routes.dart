@@ -18,6 +18,38 @@ class GalleryDirectRoutes {
     DirectDnsProvider.dns360,
   ];
 
+  // DNS-independent bootstrap for these exact public origins. Keep EX on
+  // its published CDN endpoints, which differ from the legacy EX origin
+  // pool. Every bootstrap goes through the same hostname-verified TLS probe.
+  static final _bootstrapRoutes = <String, DirectRoute>{
+    for (final entry in {
+      for (final host in [
+        'e-hentai.org',
+        'forums.e-hentai.org',
+        'api.e-hentai.org',
+      ])
+        host: ehHostIps[host]!,
+      'exhentai.org': [
+        '104.21.56.202',
+        '2606:4700:3034::6815:38ca',
+        '172.67.187.219',
+        '2606:4700:3035::ac43:bbdb',
+      ],
+      's.exhentai.org': [
+        '178.175.129.254',
+        '178.175.128.254',
+        '178.175.132.22',
+      ],
+      'ehgt.org': ['185.132.132.79', '62.112.8.152', '185.132.132.76'],
+    }.entries)
+      entry.key: (
+        addresses: List<InternetAddress>.unmodifiable(
+          entry.value.map(InternetAddress.new),
+        ),
+        ech: null,
+      ),
+  };
+
   static bool applies(
     DirectDnsProvider provider,
     Uri uri, {
@@ -26,13 +58,7 @@ class GalleryDirectRoutes {
       uri.isScheme('https') &&
       uri.port == 443 &&
       (automatic || _regional.contains(provider)) &&
-      const {
-        'exhentai.org',
-        's.exhentai.org',
-        'e-hentai.org',
-        'forums.e-hentai.org',
-        'api.e-hentai.org',
-      }.contains(uri.host);
+      _bootstrapRoutes.containsKey(uri.host);
 
   final DirectDnsProvider primary;
   final Future<DirectRoute> Function(DirectDnsProvider, Uri) lookup;
@@ -43,7 +69,7 @@ class GalleryDirectRoutes {
   final _last =
       <
         String,
-        ({DirectDnsProvider provider, DirectRoute route, DateTime until})
+        ({DirectDnsProvider? provider, DirectRoute route, DateTime until})
       >{};
   final _cancel = <void Function()>{};
   bool _closed = false;
@@ -64,11 +90,12 @@ class GalleryDirectRoutes {
   Future<DirectRoute> _choose(Uri origin) async {
     final previous = _last[origin.origin];
     final fresh = previous != null && DateTime.now().isBefore(previous.until);
-    final candidates = <DirectDnsProvider>{
+    final candidates = <DirectDnsProvider?>{
       if (fresh) previous.provider,
       primary,
       DirectDnsProvider.cloudflare,
       DirectDnsProvider.controlD,
+      null, // Built-in addresses, after the encrypted resolver candidates.
     }.iterator;
     final winner = Completer<DirectRoute>();
     final handshakes = <ConnectionTask<Socket>>{};
@@ -95,7 +122,9 @@ class GalleryDirectRoutes {
       );
       Future<void> attempt() async {
         try {
-          final route = await lookup(candidate, origin);
+          final route = candidate == null
+              ? _bootstrapRoutes[origin.host]!
+              : await lookup(candidate, origin);
           if (winner.isCompleted) return;
           final addresses = route.addresses
               .where(isPublicNetworkAddress)
@@ -129,14 +158,18 @@ class GalleryDirectRoutes {
             route: route,
             until: fresh && previous.provider == candidate
                 ? previous.until
-                : DateTime.now().add(const Duration(minutes: 2)),
+                : DateTime.now().add(
+                    candidate == null
+                        ? const Duration(seconds: 20)
+                        : const Duration(minutes: 2),
+                  ),
           );
           if (candidate != primary &&
               (!fresh || previous.provider != candidate)) {
             Diagnostics.log(
               'info',
               'network/direct',
-              '${origin.host} · ${primary.name} → ${candidate.name}',
+              '${origin.host} · ${primary.name} → ${candidate?.name ?? 'built-in hosts'}',
             );
           }
           winner.complete(usable);

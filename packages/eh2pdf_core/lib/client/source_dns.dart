@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import '../models.dart';
 import '../diagnostics.dart';
 import 'direct_dns_wire.dart';
+import 'fronting.dart' show ehHostIps;
 import 'url_policy.dart' show isPublicNetworkAddress;
 
 part 'gallery_direct_routes.dart';

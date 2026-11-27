@@ -179,6 +179,76 @@ void main() {
     },
   );
 
+  test(
+    'gallery bootstrap authenticates the exact origin when every resolver stalls',
+    () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((socket) => socket.destroy());
+      final stalled = Completer<DirectRoute>();
+      addTearDown(
+        () => stalled.complete((addresses: <InternetAddress>[], ech: null)),
+      );
+      final origins = <Uri>[];
+      final providers = <DirectDnsProvider>[];
+      final custom = DirectDnsProvider.custom('https://resolver.invalid');
+      final routes = GalleryDirectRoutes(
+        custom,
+        (provider, uri) {
+          providers.add(provider);
+          return stalled.future;
+        },
+        hedge: const Duration(milliseconds: 5),
+        primaryGrace: const Duration(milliseconds: 5),
+        connect: (origin, addresses) {
+          origins.add(origin);
+          expect(addresses.every(isPublicNetworkAddress), isTrue);
+          return Socket.startConnect(InternetAddress.loopbackIPv4, server.port);
+        },
+      );
+      addTearDown(routes.close);
+      for (final host in [
+        'e-hentai.org',
+        'exhentai.org',
+        'forums.e-hentai.org',
+        'api.e-hentai.org',
+        's.exhentai.org',
+        'ehgt.org',
+      ]) {
+        final target = Uri.https(host, '/private', {'query': 'fixture'});
+        final route = await routes.resolve(target, automatic: true);
+        expect(route.addresses, isNotEmpty);
+        expect(providers, [
+          custom,
+          DirectDnsProvider.cloudflare,
+          DirectDnsProvider.controlD,
+        ]);
+        expect(origins, [Uri.parse(target.origin)]);
+        providers.clear();
+        origins.clear();
+        await routes.resolve(target, automatic: true);
+        expect(origins, isEmpty);
+        expect(providers, isEmpty);
+      }
+    },
+  );
+
+  test(
+    'a bootstrap address with an invalid origin certificate is unusable',
+    () async {
+      final routes = GalleryDirectRoutes(
+        DirectDnsProvider.google,
+        (_, _) async => throw const SocketException('Resolver offline'),
+        connect: (_, _) async => throw const HandshakeException('Wrong origin'),
+      );
+      addTearDown(routes.close);
+      await expectLater(
+        routes.resolve(Uri.https('exhentai.org'), automatic: true),
+        throwsA(isA<HandshakeException>()),
+      );
+    },
+  );
+
   test('built-in DNS choices have distinct persisted IDs and valid bootstrap addresses', () {
     expect(
       DirectDnsProvider.values.map((p) => p.name).toSet().length,

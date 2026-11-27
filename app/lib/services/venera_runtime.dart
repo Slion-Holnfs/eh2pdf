@@ -353,7 +353,17 @@ function preserveHcomicCounts(source) {
   };
 }
 
+class GalleryAccessError extends Error {}
+
 function installGalleryFallback(source) {
+  // The catalog's empty-page handler deletes EX cookies and copies EH's jar
+  // over them. Login and the HTTP handoff already establish the profile's
+  // session. A failed list request must not discard its site-issued igneous.
+  if (typeof source.onLoadFailed === 'function') {
+    source.onLoadFailed = async () => {
+      throw new GalleryAccessError('请检查当前账号和画廊访问权限');
+    };
+  }
   const comic = source.comic;
   if (typeof comic?.loadInfo !== 'function') return;
   const load = comic.loadInfo.bind(comic);
@@ -776,6 +786,10 @@ async function probeSource(source, accountOnly) {
     await sdkSendMessage({method:'probe_page',url});
     return outcome(true);
   } catch (error) {
+    if (officialGallery && !accountOnly && error instanceof GalleryAccessError &&
+        source.loadSetting('domain') === 'exhentai.org' && responses().includes(200)) {
+      return source.isLogged ? 'inconclusive' : 'signedOut';
+    }
     if (accountOnly && (/login expired|not logged in|未登录|登入已過期/i.test(String(error)) || responses().includes(401))) return 'signedOut';
     return accountOnly ? 'inconclusive' : 'unavailable';
   }

@@ -580,6 +580,38 @@ class Fixture extends ComicSource {
     skip: sdk == null,
   );
 
+  test(
+    'ExHentai access checks and failed searches preserve the signed-in profile',
+    () async {
+      await seedSdk();
+      final source = seedSource('ehentai', '''
+      settings={domain:{type:'select',default:'exhentai.org',options:[{value:'exhentai.org'}]}};
+      account={login:async()=>{
+        Network.setCookies('https://exhentai.org',[{name:'igneous',value:'fixture-ex',path:'/'}]);
+      }};
+      async onLoadFailed(){
+        Network.deleteCookies('https://exhentai.org');
+        throw Error('failed to load page');
+      }
+      search={load:async()=>{
+        await Network.get('$root/profile');
+        await this.onLoadFailed();
+      }};
+    ''', official: true);
+      await library.saveSettings(source, {'domain': 'exhentai.org'});
+      expect(await library.testSource(source), VeneraProbeStatus.signedOut);
+      await library.login(source, ['fixture', 'fixture']);
+      Account account() =>
+          library.galleryAccount(source, site: EhSite.exhentai);
+      expect(account().igneous, 'fixture-ex');
+      expect(await library.testSource(source), VeneraProbeStatus.inconclusive);
+      await expectLater(library.search(source, 'a', 1), throwsStateError);
+      expect(library.isSignedIn(source), isTrue);
+      expect(account().igneous, 'fixture-ex');
+    },
+    skip: sdk == null,
+  );
+
   test('SDK diagnostics and remote search failures reach the caller with the correct task', () async {
     await seedSdk();
     final source = seedSource('journal', '''

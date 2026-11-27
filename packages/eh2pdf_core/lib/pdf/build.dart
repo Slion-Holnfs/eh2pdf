@@ -22,6 +22,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../download/cbz.dart';
 import '../magic.dart';
+import '../diagnostics.dart';
 import '../models.dart';
 import '../staged_files.dart';
 import '../tags/db.dart';
@@ -398,10 +399,16 @@ class PdfBuilder {
     final workers = pagePool ??
         IsolatePool(
             size: limits.pageWorkers, lifecyclePort: options.resourcePort);
+    Diagnostics.log('debug', 'pdf',
+        '开始封装 ${options.imagePaths.length} 页 · 转码并发 ${workers.size} · 窗口 ${limits.pageWindow}${options.cbzPath == null ? '' : ' · CBZ'}');
+    final watch = Stopwatch()..start();
     final jobs = _ArchivePageJobs(workers);
     final progressPort = ReceivePort();
     progressPort.listen((message) {
-      if (!(cancelToken?.isCancelled ?? false) && message is List) {
+      if (cancelToken?.isCancelled ?? false) return;
+      if (message is String) {
+        Diagnostics.log('warning', 'pdf', message);
+      } else if (message is List) {
         onProgress?.call(message[0] as int, message[1] as int);
       }
     });
@@ -442,6 +449,8 @@ class PdfBuilder {
         if (options.cbzPath != null) (workerOptions.cbzPath!, options.cbzPath!),
       ]);
       onProgress?.call(options.imagePaths.length, options.imagePaths.length);
+      Diagnostics.log(
+          'debug', 'pdf', '文件已写入 · ${watch.elapsedMilliseconds} ms');
       return File(options.outPath);
     } finally {
       await jobs.close();
@@ -564,6 +573,8 @@ Future<File> _packWorker(
             pageFormat: format,
             pageCount: o.imagePaths.length,
           );
+    } else {
+      o.progressPort?.send('未能载入正文字体，已跳过 PDF 扉页');
     }
   }
 

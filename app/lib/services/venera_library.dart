@@ -6,7 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:dio/dio.dart' show CancelToken, Dio;
+import 'package:dio/dio.dart' show CancelToken, Dio, DioException;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:enough_convert/enough_convert.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
@@ -563,7 +563,14 @@ class VeneraLibrary {
         CredentialVault.encrypt(utf8.decode(raw), _fileLabel(cache)),
       );
       return result;
-    } catch (_) {
+    } catch (e, st) {
+      Diagnostics.handled(
+        'repository',
+        '加载图源目录 · ${url.host}',
+        e,
+        st,
+        level: cache.existsSync() ? 'warning' : 'error',
+      );
       if (cache.existsSync()) {
         return _parseCatalog(
           url,
@@ -812,6 +819,7 @@ class VeneraLibrary {
       checkAccount();
       if (s.isEhGallery) _completeGalleryCookies(next);
       _publishSession(profile, next);
+      Diagnostics.log('info', 'venera/${s.key}', '已建立登录会话');
     } catch (_) {
       await _discardSession(profile, next);
       rethrow;
@@ -826,6 +834,7 @@ class VeneraLibrary {
     final profile = _profile(_dir, s);
     final previous = _activeSession(profile);
     _publishSession(profile, _newSession(profile));
+    Diagnostics.log('info', 'venera/${s.key}', '已退出本地会话');
     try {
       await _runSource(_dir.path, s, 'logout', [], session: previous);
     } finally {
@@ -932,6 +941,86 @@ Future<dynamic> _runSource(
   void Function(int, int)? progress,
   void Function(int)? onBytes,
 }) async {
+  final scope = 'venera/${s.key}';
+  final timer = Stopwatch()..start();
+  Diagnostics.log('debug', scope, '$op · 开始');
+  try {
+    final result = await _invokeSource(
+      root,
+      s,
+      op,
+      args,
+      cancel: cancel,
+      session: session,
+      taskSettings: taskSettings,
+      progress: progress,
+      onBytes: onBytes,
+    );
+    Diagnostics.log('debug', scope, '$op · 完成 ${timer.elapsedMilliseconds} ms');
+    if ((op == 'probeSource' || op == 'probeAccount') &&
+        const {'signedOut', 'inconclusive', 'unavailable'}.contains(result)) {
+      Diagnostics.log('warning', scope, '$op · $result');
+    }
+    return result;
+  } catch (e, st) {
+    // The terminal task event owns download failures. It includes the original
+    // isolate stack and task ID. A cancelled thumbnail or page count is expected.
+    if (cancel?.isCancelled != true &&
+        e is! DownloadInterrupt &&
+        !(op == 'download' && Diagnostics.taskId != null)) {
+      Diagnostics.handled(
+        scope,
+        '$op · 失败 (${timer.elapsedMilliseconds} ms)',
+        e,
+        st,
+        sensitive: _privateOperation(op),
+        safeReason: _privateOperation(op) ? _loginDiagnosticReason(e) : null,
+      );
+    }
+    rethrow;
+  }
+}
+
+String? _loginDiagnosticReason(Object error) {
+  if (error is PicacgLoginException ||
+      error is VeneraLoginConnectionException) {
+    return error.toString();
+  }
+  if (error is! StateError) return null;
+  final name = error.message
+      .toLowerCase()
+      .replaceFirst(RegExp(r'^error:\s*'), '')
+      .trim();
+  return switch (name) {
+    'failed to login' || 'invalid credentials' || '图源未接受登录信息' => '图源拒绝了登录凭据',
+    '图源没有提供表单登录' => '图源没有提供表单登录',
+    '图源账号状态已改变' => '图源账号状态已改变',
+    _ => null,
+  };
+}
+
+bool _privateOperation(String op) => const {
+  'login',
+  'webLogin',
+  'browserLogin',
+  'webUrl',
+  'webFields',
+  'fields',
+  'logout',
+  'probeAccount',
+}.contains(op);
+
+Future<dynamic> _invokeSource(
+  String root,
+  VeneraSource s,
+  String op,
+  List args, {
+  CancelToken? cancel,
+  Directory? session,
+  Map<String, Object?> taskSettings = const {},
+  void Function(int, int)? progress,
+  void Function(int)? onBytes,
+}) async {
   final base = Directory(root);
   final generation = _accountGeneration(base, s, allowDisabled: op == 'logout');
   final sessionDir = session ?? _activeSession(_profile(base, s));
@@ -972,6 +1061,16 @@ Future<dynamic> _runSource(
         if (interrupted == null) onBytes?.call(event[1]);
       case 'heartbeat':
         break;
+      case 'diagnostic':
+        final data = event[1] as Map;
+        if (Diagnostics.accepts?.call(data['level'] as String) != false) {
+          Diagnostics.sink?.call(
+            DiagnosticEntry.fromJson({
+              ...data,
+              if (Diagnostics.taskId != null) 'task_id': Diagnostics.taskId,
+            }),
+          );
+        }
       case 'result':
         if (interrupted != null) {
           result.completeError(interrupted!);
@@ -979,7 +1078,10 @@ Future<dynamic> _runSource(
           result.complete(event[1]);
         }
       case 'error':
-        result.completeError(interrupted ?? StateError(event[1]));
+        result.completeError(
+          interrupted ?? StateError(event[1]),
+          event.length > 2 ? StackTrace.fromString(event[2] as String) : null,
+        );
       case 'loginConnection':
         result.completeError(
           interrupted ??
@@ -987,6 +1089,7 @@ Future<dynamic> _runSource(
                 event[1] as String,
                 certificateFailure: event[2] == true,
               ),
+          event.length > 3 ? StackTrace.fromString(event[3] as String) : null,
         );
       case 'picacgLogin':
         result.completeError(
@@ -996,9 +1099,13 @@ Future<dynamic> _runSource(
                 event[2] as String?,
                 PicacgLoginFailure.values.byName(event[3] as String),
               ),
+          event.length > 4 ? StackTrace.fromString(event[4] as String) : null,
         );
       default:
-        result.completeError(StateError(event.first.toString()));
+        result.completeError(
+          StateError(event.first.toString()),
+          StackTrace.fromString(event[1].toString()),
+        );
     }
   });
   Isolate? worker;
@@ -1018,6 +1125,7 @@ Future<dynamic> _runSource(
         generation,
         CredentialVault.isolateKey,
         onBytes != null,
+        Diagnostics.sink != null,
       ],
       onError: port.sendPort,
       onExit: port.sendPort,
@@ -1043,6 +1151,9 @@ Future<void> _sourceWorker(List request) async {
   CredentialVault.attach(request[10]);
   final port = request[4] as SendPort;
   final network = request[5] as _NetworkSettings;
+  if (request[12] == true) {
+    Diagnostics.sink = (entry) => port.send(['diagnostic', entry.toJson()]);
+  }
   final runtime = _Runtime(
     Directory(request[0]),
     request[1],
@@ -1053,6 +1164,7 @@ Future<void> _sourceWorker(List request) async {
     request[9] as int,
     allowDisabled: request[2] == 'logout',
   );
+  runtime.host.operation = request[2] as String;
   final control = ReceivePort();
   if (request[2] == 'pageCount') {
     runtime.host.onCountProgress = () => port.send(['heartbeat', null]);
@@ -1129,32 +1241,56 @@ Future<void> _sourceWorker(List request) async {
         interrupted.future.then((_) => throw StateError('已取消')),
       ]),
     ];
-  } catch (e) {
+  } catch (e, st) {
     final failure = runtime.host.loginConnectionError;
     final rejection = runtime.host.picacgLoginError;
+    // QuickJS rejects a Dart Future with an empty Dart trace. The original
+    // script frames are carried separately by JSError.
+    final scriptStack = e is JSError ? e.stack : '';
+    final stack = scriptStack.isNotEmpty
+        ? scriptStack
+        : (st == StackTrace.empty ? StackTrace.current : st).toString();
+    final message = e is JSError ? e.message : e.toString();
     if (request[2] == 'login' && rejection != null) {
       response = [
         'picacgLogin',
         rejection.status,
         rejection.code,
         rejection.reason.name,
+        stack,
       ];
     } else if (request[2] == 'login' && failure != null) {
-      response = ['loginConnection', failure.host, failure.certificateFailure];
+      response = [
+        'loginConnection',
+        failure.host,
+        failure.certificateFailure,
+        stack,
+      ];
     } else {
       final webLogin =
           runtime.source.isOfficialWnacg &&
           (request[2] == 'browserLogin' || request[2] == 'webLogin');
       response = [
         'error',
-        webLogin ? e.toString().split('\n').first : e.toString(),
+        webLogin ? message.split('\n').first : message,
+        stack,
       ];
     }
   }
   try {
     await runtime.close();
-  } catch (e) {
-    response = ['error', e.toString()];
+  } catch (e, st) {
+    if (response.first == 'result') {
+      response = ['error', e.toString(), st.toString()];
+    } else {
+      Diagnostics.log(
+        'warning',
+        'venera/${runtime.source.key}',
+        '关闭图源引擎失败',
+        error: e.runtimeType,
+        stackTrace: st,
+      );
+    }
   }
   byteTimer?.cancel();
   reportBytes();

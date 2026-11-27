@@ -25,6 +25,7 @@ import '../client/limiter.dart';
 import '../client/mytags.dart';
 import '../client/session.dart';
 import '../exceptions.dart';
+import '../diagnostics.dart';
 import '../config.dart';
 import '../download/direct.dart';
 import '../download/interrupt.dart';
@@ -514,7 +515,9 @@ class Coordinator {
         task.stage = 'failed';
         task.error = '无法识别的 URL: $url';
         task.message = task.error;
-        _emit(task, type: 'failed');
+        _emit(task,
+            type: 'failed',
+            details: {'stage': 'parsing', 'reason': '无法识别输入地址'});
       } else {
         active[task._inputKey!] = task;
         _emit(task);
@@ -964,7 +967,8 @@ class Coordinator {
       if (next == null) break;
       final task = next;
       _active++;
-      _runDownload(task).then((imagePaths) async {
+      Diagnostics.forTask(task.id, () => _runDownload(task))
+          .then((imagePaths) async {
         _active--;
         if (_disposed) return;
         if (imagePaths != null && _tasks.contains(task)) {
@@ -998,7 +1002,8 @@ class Coordinator {
     // 封装段:下载完成的画廊逐个组装 PDF/(CBZ),与下载并行
     while (_builds.length < _buildConcurrency && _buildQueue.isNotEmpty) {
       final item = _buildQueue.removeFirst();
-      final build = _postProcess(item.task, item.imagePaths)
+      final build = Diagnostics.forTask(
+              item.task.id, () => _postProcess(item.task, item.imagePaths))
           .whenComplete(() => _removeTaskAfterFinish(item.task));
       _builds.add(build);
       build.whenComplete(() {
@@ -1385,10 +1390,12 @@ class Coordinator {
       } else {
         _finishCancelled(t);
       }
-    } on ArchiveResumeException catch (e) {
+    } on ArchiveResumeException catch (e, st) {
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
       } else {
+        Diagnostics.log('warning', 'download', '归档下载暂停，等待续传',
+            error: e, stackTrace: st);
         _setPaused(t);
         t.message = '$e';
         t.progressText = '$e';
@@ -1404,46 +1411,26 @@ class Coordinator {
       } else {
         _finishCancelled(t);
       }
-    } on EHSiteException catch (e) {
+    } on EHSiteException catch (e, st) {
       // 站点级错误(移植自 JHenTai _pauseOnSiteError 语义)
       if (e.shouldPauseAllDownloadTasks) _pauseOthers(t.id);
-      t.state = TaskState.failed;
-      t.stage = 'failed';
-      t.error = e.message;
-      t.message = '失败: ${e.message}';
-      _emit(t, type: 'failed');
-      _persist(force: true);
-    } on EHParseException catch (e) {
+      _fail(t, e.message, st);
+    } on EHParseException catch (e, st) {
       if (e.shouldPauseAllDownloadTasks) _pauseOthers(t.id);
-      t.state = TaskState.failed;
-      t.stage = 'failed';
-      t.error = e.message;
-      t.message = '失败: ${e.message}';
-      _emit(t, type: 'failed');
-      _persist(force: true);
-    } on EHImageException catch (e) {
+      _fail(t, e.message, st);
+    } on EHImageException catch (e, st) {
       // 图片错误页(peakHours/exceedLimit 等),按 operation 建议处理
       if (e.operation == EHImageExceptionAfterOperation.pauseAll) {
         _pauseOthers(t.id);
       }
-      t.state = TaskState.failed;
-      t.stage = 'failed';
-      t.error = e.message;
-      t.message = '失败: ${e.message}';
-      _emit(t, type: 'failed');
-      _persist(force: true);
-    } catch (e) {
+      _fail(t, e.message, st);
+    } catch (e, st) {
       if (_cancelRequested.remove(t.id)) {
         _finishCancelled(t);
       } else if (_pauseRequested.remove(t.id)) {
         _setPaused(t);
       } else {
-        t.state = TaskState.failed;
-        t.stage = 'failed';
-        t.error = '$e';
-        t.message = '失败: $e';
-        _emit(t, type: 'failed');
-        _persist(force: true);
+        _fail(t, '$e', st, cause: e);
       }
     } finally {
       ownedClient?.dio.close(force: true);
@@ -1461,12 +1448,8 @@ class Coordinator {
     t._pdfPassword = null;
     final meta = t.meta;
     if (meta == null) {
-      t.state = TaskState.failed;
-      t.stage = 'failed';
-      t.error = '缺少元数据,无法组装 PDF';
-      t.message = t.error;
-      _emit(t, type: 'failed');
-      _persist(force: true);
+      t.stage = 'building';
+      _fail(t, '缺少元数据,无法组装 PDF', StackTrace.current);
       return;
     }
     String? reservation;
@@ -1601,24 +1584,21 @@ class Coordinator {
             (cbzFile == null || !p.isWithin(cache.path, cbzFile))) {
           try {
             await clearGalleryCache(cache);
-          } catch (error) {
+          } catch (error, st) {
+            Diagnostics.log('warning', 'cache', '完成任务后清理缓存失败',
+                error: error, stackTrace: st);
             t.message = '完成（缓存清理失败：$error）';
           }
         }
       }
       _emit(t, type: 'done');
       _persist(force: true);
-    } catch (e) {
+    } catch (e, st) {
       if (packToken.isCancelled || e is IsolateTaskCancelled) {
         _finishCancelled(t);
         return;
       }
-      t.state = TaskState.failed;
-      t.stage = 'failed';
-      t.error = '$e';
-      t.message = '失败: $e';
-      _emit(t, type: 'failed');
-      _persist(force: true);
+      _fail(t, '$e', st, cause: e);
     } finally {
       _reservedOutputs.remove(reservation);
       _packTokens.remove(t.id);
@@ -1835,7 +1815,10 @@ class Coordinator {
         final file = File(f);
         if (await file.exists()) await file.delete();
       }
-    } catch (_) {}
+    } catch (e, st) {
+      Diagnostics.log('warning', 'storage', '清理任务文件失败',
+          error: e, stackTrace: st, task: t.id);
+    }
   }
 
   Future<TagDb?> _tagDb() {
@@ -1845,17 +1828,35 @@ class Coordinator {
         return await TagDb.loadOrFetch(Config.dataDirPath,
             proxy: config.settings.globalProxy,
             userAgent: config.settings.userAgent);
-      } catch (_) {
+      } catch (e, st) {
+        Diagnostics.log('warning', 'tags', '获取封装用标签库失败',
+            error: e, stackTrace: st);
         return null;
       }
     }();
   }
 
-  void _emit(ConvertTask t, {String type = 'task'}) {
+  void _fail(ConvertTask t, String message, StackTrace stack, {Object? cause}) {
+    final stage = t.stage;
+    t.state = TaskState.failed;
+    t.stage = 'failed';
+    t.error = message;
+    t.message = '失败: $message';
+    _emit(t, type: 'failed', details: {
+      'stage': stage,
+      'stack': diagnosticText(stack.toString(), limit: 8192),
+      'reason':
+          diagnosticText(cause == null ? message : diagnosticError(cause)),
+    });
+    _persist(force: true);
+  }
+
+  void _emit(ConvertTask t,
+      {String type = 'task', Map<String, dynamic>? details}) {
     if (_disposed) return;
     t.updatedAt = DateTime.now();
-    _events
-        .add(CoordinatorEvent(type, taskId: t.id, data: {'task': t.toJson()}));
+    _events.add(CoordinatorEvent(type,
+        taskId: t.id, data: {'task': t.toJson(), ...?details}));
   }
 
   void _emitRemoved(String taskId) {
@@ -1881,8 +1882,8 @@ class Coordinator {
           'jobs');
     } on VaultException {
       rethrow;
-    } catch (_) {
-      // 持久化失败不致命
+    } catch (e, st) {
+      Diagnostics.log('error', 'storage', '任务队列保存失败', error: e, stackTrace: st);
     }
   }
 
@@ -1905,7 +1906,9 @@ class Coordinator {
         final ConvertTask t;
         try {
           t = ConvertTask.fromJson(m, resetActive: active);
-        } on TypeError {
+        } on TypeError catch (e, st) {
+          Diagnostics.log('warning', 'storage', '跳过无效的任务记录',
+              error: e, stackTrace: st);
           continue;
         }
         if (t.parsed == null &&
@@ -1915,6 +1918,7 @@ class Coordinator {
           t.state = TaskState.failed;
           t.stage = 'failed';
           t.error = '无法识别的 URL: ${t.url}';
+          Diagnostics.log('error', 'storage', '恢复任务时无法识别原输入地址', task: t.id);
         }
         if (t.state == TaskState.queued) {
           t.message = '已恢复排队';
@@ -1933,8 +1937,8 @@ class Coordinator {
       }
     } on VaultException {
       rethrow;
-    } catch (_) {
-      // 损坏的 jobs.json 忽略
+    } catch (e, st) {
+      Diagnostics.log('error', 'storage', '任务队列恢复失败', error: e, stackTrace: st);
     }
   }
 
@@ -1983,10 +1987,15 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
   final externalDir = init['android_external_dir'] as String?;
   if (externalDir != null) Config.androidExternalDir = externalDir;
   if (init['vault_key'] != null) CredentialVault.attach(init['vault_key']);
+  Diagnostics.sink =
+      (entry) => replyTo.send({'type': 'log', 'data': entry.toJson()});
   final coord = Coordinator(
       sourceDownload: sourceDownload,
       galleryAccount: galleryAccount,
       pdfConcurrency: init['pdf_concurrency'] as PdfConcurrency?);
+  Diagnostics.accepts = (level) =>
+      diagnosticLevels.indexOf(level) >=
+      diagnosticLevels.indexOf(coord.config.settings.logLevel);
   final cmdPort = ReceivePort();
   replyTo.send({
     'type': 'ready',
@@ -1997,99 +2006,109 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
   coord.events.listen((e) => replyTo.send(e.toJson()));
   cmdPort.listen((msg) async {
     if (msg is! Map) return;
-    switch (msg['cmd'] as String?) {
-      case 'submit':
-      case 'submit_batch':
-        try {
+    try {
+      switch (msg['cmd'] as String?) {
+        case 'submit':
+        case 'submit_batch':
           final options =
               (msg['options'] as Map?)?.cast<String, dynamic>() ?? const {};
           final urls = msg['cmd'] == 'submit_batch'
               ? (msg['urls'] as List).cast<String>()
               : [msg['url'] as String];
           coord.submitBatch(urls, ConvertOptions.fromJson(options));
-        } catch (e) {
-          replyTo.send({'type': 'error', 'message': '$e'});
-        }
-      case 'submit_folder':
-        coord.submitFolder(msg['folder'] as String,
-            ConvertOptions.fromJson((msg['options'] as Map).cast()));
-      case 'submit_source':
-        coord.submitSource(SourceRequest.fromJson(msg['source'] as Map),
-            ConvertOptions.fromJson((msg['options'] as Map).cast()));
-      case 'pdf_password':
-        (msg['reply'] as SendPort).send(coord.setPdfPassword(
-            msg['task_id'] as String, msg['password'] as String));
-      case 'page_order':
-        final approved = coord.confirmPageOrder(
-            msg['task_id'] as String, (msg['order'] as List).cast<int>());
-        final reply = msg['reply'] as SendPort?;
-        if (reply != null) {
-          reply.send(approved);
-        } else if (!approved) {
-          replyTo.send({'type': 'error', 'message': '页序已发生变化，请重新打开预览'});
-        }
-      case 'cancel':
-        coord.cancel(msg['task_id'] as String);
-      case 'confirm':
-        coord.confirm(msg['task_id'] as String);
-      case 'pause':
-        coord.pause(msg['task_id'] as String);
-      case 'resume':
-        coord.resume(msg['task_id'] as String);
-      case 'retry':
-        coord.retryTask(msg['task_id'] as String);
-      case 'retry_failed':
-        coord.retryAllFailed();
-      case 'pause_all':
-        coord.pauseAll();
-      case 'resume_all':
-        coord.resumeAll();
-      case 'remove':
-        coord.removeTask(msg['task_id'] as String,
-            deleteFiles: msg['delete_files'] as bool? ?? false);
-      case 'clear_finished':
-        coord.clearFinished();
-      case 'clear_all':
-        coord.clearAll();
-      case 'reload_config':
-        coord.reloadConfig();
-      case 'browse':
-        try {
-          final kind = msg['kind'] as String? ?? 'favorites';
-          final page = (msg['page'] as num?)?.toInt() ?? 0;
-          final cursor = msg['cursor'] as String?;
-          final accountName = msg['account_name'] as String?;
-          final siteName = msg['site'] as String?;
-          final site = siteName == null
-              ? null
-              : EhSite.values.firstWhere((s) => s.name == siteName);
-          final entries = kind == 'search'
-              ? await coord.browseSearch(msg['term'] as String? ?? '',
-                  site: site, cursor: cursor, accountName: accountName)
-              : await coord.browseFavorites(
-                  site: site, cursor: cursor, accountName: accountName);
-          replyTo.send({
-            'type': 'browse_result',
-            'request_id': msg['request_id'],
-            'kind': kind,
-            'term': msg['term'] as String? ?? '',
-            'page': page,
-            'entries': [for (final e in entries.entries) e.toJson()],
-            'next_cursor': entries.nextCursor,
-          });
-        } catch (e) {
-          replyTo.send({
-            'type': 'browse_error',
-            'request_id': msg['request_id'],
-            'kind': msg['kind'] as String? ?? 'favorites',
-            'term': msg['term'] as String? ?? '',
-            'page': (msg['page'] as num?)?.toInt() ?? 0,
-            'message': '$e',
-          });
-        }
-      case 'shutdown':
-        await coord.dispose();
-        Isolate.exit(replyTo);
+        case 'submit_folder':
+          coord.submitFolder(msg['folder'] as String,
+              ConvertOptions.fromJson((msg['options'] as Map).cast()));
+        case 'submit_source':
+          coord.submitSource(SourceRequest.fromJson(msg['source'] as Map),
+              ConvertOptions.fromJson((msg['options'] as Map).cast()));
+        case 'pdf_password':
+          (msg['reply'] as SendPort).send(coord.setPdfPassword(
+              msg['task_id'] as String, msg['password'] as String));
+        case 'page_order':
+          final approved = coord.confirmPageOrder(
+              msg['task_id'] as String, (msg['order'] as List).cast<int>());
+          final reply = msg['reply'] as SendPort?;
+          if (reply != null) {
+            reply.send(approved);
+          } else if (!approved) {
+            replyTo.send({'type': 'error', 'message': '页序已发生变化，请重新打开预览'});
+          }
+        case 'cancel':
+          coord.cancel(msg['task_id'] as String);
+        case 'confirm':
+          coord.confirm(msg['task_id'] as String);
+        case 'pause':
+          coord.pause(msg['task_id'] as String);
+        case 'resume':
+          coord.resume(msg['task_id'] as String);
+        case 'retry':
+          coord.retryTask(msg['task_id'] as String);
+        case 'retry_failed':
+          coord.retryAllFailed();
+        case 'pause_all':
+          coord.pauseAll();
+        case 'resume_all':
+          coord.resumeAll();
+        case 'remove':
+          coord.removeTask(msg['task_id'] as String,
+              deleteFiles: msg['delete_files'] as bool? ?? false);
+        case 'clear_finished':
+          coord.clearFinished();
+        case 'clear_all':
+          coord.clearAll();
+        case 'reload_config':
+          coord.reloadConfig();
+        case 'browse':
+          try {
+            final kind = msg['kind'] as String? ?? 'favorites';
+            final page = (msg['page'] as num?)?.toInt() ?? 0;
+            final cursor = msg['cursor'] as String?;
+            final accountName = msg['account_name'] as String?;
+            final siteName = msg['site'] as String?;
+            final site = siteName == null
+                ? null
+                : EhSite.values.firstWhere((s) => s.name == siteName);
+            final entries = kind == 'search'
+                ? await coord.browseSearch(msg['term'] as String? ?? '',
+                    site: site, cursor: cursor, accountName: accountName)
+                : await coord.browseFavorites(
+                    site: site, cursor: cursor, accountName: accountName);
+            replyTo.send({
+              'type': 'browse_result',
+              'request_id': msg['request_id'],
+              'kind': kind,
+              'term': msg['term'] as String? ?? '',
+              'page': page,
+              'entries': [for (final e in entries.entries) e.toJson()],
+              'next_cursor': entries.nextCursor,
+            });
+          } catch (e, st) {
+            replyTo.send({
+              'type': 'browse_error',
+              'operation': 'browse/${msg['kind']}',
+              'stack': st.toString(),
+              'request_id': msg['request_id'],
+              'kind': msg['kind'] as String? ?? 'favorites',
+              'term': msg['term'] as String? ?? '',
+              'page': (msg['page'] as num?)?.toInt() ?? 0,
+              'message': '$e',
+            });
+          }
+        case 'shutdown':
+          await coord.dispose();
+          Isolate.exit(replyTo);
+      }
+    } catch (e, st) {
+      final reply = msg['reply'];
+      if (reply is SendPort) reply.send(false);
+      replyTo.send({
+        'type': 'error',
+        'operation': 'tasks/${msg['cmd']}',
+        'task_id': msg['task_id'],
+        'message': diagnosticError(e),
+        'stack': st.toString()
+      });
     }
   });
 }

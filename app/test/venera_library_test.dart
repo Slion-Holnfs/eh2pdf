@@ -492,6 +492,37 @@ class Fixture extends ComicSource {
     skip: sdk == null,
   );
 
+  test('SDK diagnostics and remote search failures reach the caller with the correct task', () async {
+    await seedSdk();
+    final source = seedSource('journal', '''
+      search={load:async()=>{
+        console.warn('cached fixture index');
+        await Network.get('$root/missing?access_token=fixture-private-query');
+        throw Error('fixture search rejected');
+      }};
+      account={login:async(user,pass)=>{console.error(pass); throw Error(user==='known'?'failed to login':pass);}};
+    ''');
+    final entries = <DiagnosticEntry>[];
+    final previous = Diagnostics.sink;
+    Diagnostics.sink = entries.add;
+    addTearDown(() => Diagnostics.sink = previous);
+    await Diagnostics.forTask('search-fixture', () => expectLater(
+      library.search(source, 'title', 1), throwsStateError));
+    expect(entries.any((e) => e.level == 'warning' && e.message.contains('cached fixture index')), isTrue);
+    expect(entries.any((e) => e.level == 'warning' && e.message.contains('404')), isTrue);
+    final failure = entries.singleWhere((e) => e.level == 'error');
+    expect(failure.scope, 'venera/journal');
+    expect(failure.taskId, 'search-fixture');
+    expect(failure.message, contains('fixture search rejected'));
+    expect(failure.stackTrace, contains('journal.js:'));
+    expect(entries.any((e) => e.level == 'debug'), isTrue);
+    await expectLater(library.login(source, ['fixture-user', 'fixture-private-password']), throwsStateError);
+    expect(entries.any((e) => e.level == 'error' && e.message.startsWith('login')), isTrue);
+    await expectLater(library.login(source, ['known', 'fixture-private-password']), throwsStateError);
+    expect(entries.any((e) => e.level == 'error' && e.message.contains('图源拒绝了登录凭据')), isTrue);
+    expect(entries.map((e) => e.text).join('\n'), isNot(contains('fixture-private')));
+  }, skip: sdk == null);
+
   test('official Picacg login reports the failed TLS host without exposing credentials', () async {
     await seedSdk();
     final closed = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);

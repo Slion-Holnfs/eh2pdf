@@ -153,6 +153,7 @@ void main() {
     test('有效 URL 但无账号 → failed 并提示账号错误', () async {
       final c = Coordinator(
           config: const Config(), persistJobs: false, jobsDir: tmp.path);
+      final terminal = c.events.firstWhere((event) => event.type == 'failed');
       final t = c.submit('https://e-hentai.org/g/123456/abcdef1234/',
           const ConvertOptions(requireConfirm: false));
       for (var i = 0; i < 100 && t.state != TaskState.failed; i++) {
@@ -160,6 +161,11 @@ void main() {
       }
       expect(t.state, TaskState.failed);
       expect(t.error, contains('没有可用于'));
+      final failure = await terminal;
+      expect(failure.taskId, t.id);
+      expect(failure.data!['stage'], isNot('failed'));
+      expect(failure.data!['stack'], contains('coordinator.dart'));
+      expect(failure.data!['reason'], contains('没有可用于'));
       await c.dispose();
     });
 
@@ -605,18 +611,36 @@ void main() {
       final base = await Directory.systemTemp.createTemp('eh2pdf_worker');
       addTearDown(() => base.delete(recursive: true));
       final rp = ReceivePort();
+      final messages = rp.asBroadcastStream();
+      addTearDown(rp.close);
       await Isolate.spawn(coordinatorWorkerEntry, [
         rp.sendPort,
         {'dir_override': base.path},
       ]);
-      final ready = await rp
+      final ready = await messages
           .firstWhere((m) => m is Map && m['type'] == 'ready',
               orElse: () => null)
           .timeout(const Duration(seconds: 10));
       expect(ready, isNotNull);
       final m = ready as Map;
       expect(m['config_dir'], p.join(base.path, 'config'));
-      (m['port'] as SendPort).send({'cmd': 'shutdown'});
+      final commands = m['port'] as SendPort;
+      final errored =
+          messages.firstWhere((e) => e is Map && e['type'] == 'error');
+      commands.send({'cmd': 'submit_folder', 'folder': 5});
+      final event = await errored.timeout(const Duration(seconds: 3)) as Map;
+      expect(event['operation'], 'tasks/submit_folder');
+      expect(event['stack'], contains('coordinator.dart'));
+      final reply = ReceivePort();
+      addTearDown(reply.close);
+      commands.send({
+        'cmd': 'page_order',
+        'task_id': 'missing',
+        'order': <int>[],
+        'reply': reply.sendPort
+      });
+      expect(await reply.first.timeout(const Duration(seconds: 3)), false);
+      commands.send({'cmd': 'shutdown'});
     });
   });
 }

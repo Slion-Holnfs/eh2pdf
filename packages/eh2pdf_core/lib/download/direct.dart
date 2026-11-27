@@ -16,6 +16,7 @@ import 'package:path/path.dart' as p;
 
 import '../client/eh.dart';
 import '../client/retry.dart';
+import '../diagnostics.dart';
 import '../exceptions.dart';
 import '../magic.dart';
 import '../models.dart';
@@ -261,7 +262,8 @@ class DirectDownloader {
     final info = await extractImagePage(pagePath);
     final part = p.join(dir, '${n.toString().padLeft(3, '0')}.part');
     final candidates = pickDownloadCandidates(info, imageSize);
-    var lastError = <Object?>[];
+    final lastError = <Object>[];
+    StackTrace? lastStack;
     for (var attempt = 0; attempt < retries; attempt++) {
       try {
         final cand = candidates.first;
@@ -342,27 +344,30 @@ class DirectDownloader {
         rethrow;
       } on DownloadInterrupt {
         rethrow; // 取消/暂停:立即中止,不重试
-      } on DioException catch (e) {
-        if (e.type == DioExceptionType.cancel) {
-          throw const DownloadInterrupt(); // 取消/暂停:立即中止,不重试
+      } catch (e, st) {
+        if (e is DioException) {
+          if (e.type == DioExceptionType.cancel)
+            throw const DownloadInterrupt();
+          if (!EhClient.isTransientError(e)) rethrow;
         }
-        if (!EhClient.isTransientError(e)) rethrow;
-        lastError.add(e.error ?? e);
-        if (attempt + 1 < retries) {
-          await Future<void>.delayed(_retryDelay(attempt));
-        }
-      } catch (e) {
         lastError.add(e);
+        lastStack = st;
         if (attempt + 1 < retries) {
+          Diagnostics.log(
+              'warning', 'download/direct', '第 $n 页重试 ${attempt + 2}/$retries',
+              error: e, stackTrace: st);
           await Future<void>.delayed(_retryDelay(attempt));
         }
       }
     }
-    if (lastError.isNotEmpty && lastError.any((e) => e is HandshakeException)) {
-      throw StateError('TLS 握手被远端中断，已自动重试 $retries 次；'
-          '下载分片已保留，可稍后继续或降低直下并发数');
-    }
-    throw StateError('下载失败($pagePath): $lastError');
+    final tls = lastError.any((e) =>
+        e is HandshakeException ||
+        e is DioException && e.error is HandshakeException);
+    final message = tls
+        ? 'TLS 握手被远端中断，已自动重试 $retries 次；下载分片已保留，可稍后继续或降低直下并发数'
+        : '第 $n 页下载失败：${lastError.map(diagnosticError).join(' / ')}';
+    Error.throwWithStackTrace(
+        StateError(message), lastStack ?? StackTrace.current);
   }
 
   Duration _retryDelay(int attempt) {

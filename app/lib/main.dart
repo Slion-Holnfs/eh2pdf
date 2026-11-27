@@ -21,6 +21,8 @@ import 'ui/vault_gate.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final log = AppLog.instance;
+  installAppErrorHandlers(log, WidgetsBinding.instance.platformDispatcher);
   if (Platform.isAndroid) {
     // 前台服务 TaskHandler 与 UI 通信端口(必须在 runApp 前初始化)
     FlutterForegroundTask.initCommunicationPort();
@@ -33,7 +35,14 @@ Future<void> main() async {
         memoryMiB: memory?['totalMiB'] as int?,
         lowRam: memory?['lowRam'] == true,
       );
-    } on PlatformException {
+    } on PlatformException catch (e, st) {
+      Diagnostics.log(
+        'warning',
+        'android',
+        '读取设备内存失败，使用默认并发',
+        error: e,
+        stackTrace: st,
+      );
       // Use the default mobile limits if the platform cannot report its memory.
     } on MissingPluginException {
       // A host without this channel uses the same conservative fallback.
@@ -41,31 +50,74 @@ Future<void> main() async {
     // Android 无 XDG/HOME 语义:配置/数据挂到 app 私有目录
     try {
       Config.dirOverride = (await getApplicationSupportDirectory()).path;
-    } catch (_) {}
+    } catch (e, st) {
+      Diagnostics.log(
+        'warning',
+        'android',
+        '读取应用存储目录失败',
+        error: e,
+        stackTrace: st,
+      );
+    }
     // 输出/缓存默认值挂到 /storage/emulated/0/Android/data/<包名>
     // (外部应用目录,可经系统选择器改到任意目录)
     try {
       Config.androidExternalDir = (await getExternalStorageDirectory())?.path;
-    } catch (_) {}
+    } catch (e, st) {
+      Diagnostics.log(
+        'warning',
+        'android',
+        '读取外部存储目录失败',
+        error: e,
+        stackTrace: st,
+      );
+    }
   }
   runApp(
     VaultGate(
-      unlock: (password) => CredentialVault.unlock(
-        Directory(Config.configDirPath),
-        dataDirectory: Directory(Config.dataDirPath),
-        passphrase: password,
-        androidKey: (op, data) async =>
-            (await const MethodChannel('org.slion.eh2pdf/vault')
-                .invokeMethod<Uint8List>(op, data))!,
-      ),
+      unlock: (password) async {
+        try {
+          await CredentialVault.unlock(
+            Directory(Config.configDirPath),
+            dataDirectory: Directory(Config.dataDirPath),
+            passphrase: password,
+            androidKey: (op, data) async =>
+                (await const MethodChannel('org.slion.eh2pdf/vault')
+                    .invokeMethod<Uint8List>(op, data))!,
+          );
+        } on VaultPasswordRequired {
+          rethrow;
+        } catch (e, st) {
+          Diagnostics.log(
+            'error',
+            'vault',
+            '解锁凭据库失败',
+            error: e is VaultException ? e : e.runtimeType,
+            stackTrace: st,
+          );
+          rethrow;
+        }
+      },
       start: () async {
-        await migrateCredentials();
-        await LoginBrowser.cleanupInterrupted();
-        await AppLog.instance.init();
-        AppLog.instance.info('EH To PDF 正在启动');
-        await PlatformServices.init();
-        await AppState.instance.init();
-        unawaited(TagDbAutoUpdater.updateIfDue());
+        await log.init();
+        try {
+          await migrateCredentials();
+          await LoginBrowser.cleanupInterrupted();
+          log.info('EH To PDF 正在启动');
+          await PlatformServices.init();
+          await AppState.instance.init();
+          unawaited(TagDbAutoUpdater.updateIfDue());
+        } catch (e, st) {
+          Diagnostics.log(
+            'error',
+            'startup',
+            '应用启动失败',
+            error: e,
+            stackTrace: st,
+          );
+          await log.flush();
+          rethrow;
+        }
       },
       child: const Eh2pdfApp(),
     ),
@@ -90,6 +142,15 @@ class _Eh2pdfAppState extends State<Eh2pdfApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      unawaited(AppLog.instance.flush());
+    }
   }
 
   @override

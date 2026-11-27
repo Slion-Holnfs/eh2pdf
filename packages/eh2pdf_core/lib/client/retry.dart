@@ -2,6 +2,8 @@
 /// retry(() => ..., retryIf: ..., onRetry: ..., maxAttempts: n))。
 library;
 
+import '../diagnostics.dart';
+
 Future<T> retry<T>(
   Future<T> Function() fn, {
   int maxAttempts = 3,
@@ -12,9 +14,12 @@ Future<T> retry<T>(
   for (var attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await fn();
-    } catch (e) {
+    } catch (e, st) {
       final canRetry = attempt < maxAttempts && (retryIf?.call(e) ?? true);
       if (!canRetry) rethrow;
+      Diagnostics.log(
+          'warning', 'network', '请求失败，重试 ${attempt + 1}/$maxAttempts',
+          error: e, stackTrace: st);
       onRetry?.call(e, attempt);
       final backoff = delay?.call(attempt) ??
           Duration(milliseconds: 500 * (1 << (attempt - 1)));

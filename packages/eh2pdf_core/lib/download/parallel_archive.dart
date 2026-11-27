@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 
+import '../diagnostics.dart';
 import 'interrupt.dart';
 import 'archive_http.dart';
 import 'unpack.dart';
@@ -102,7 +103,7 @@ Future<Uint8List> downloadParallelArchive({
   cancelToken?.whenCancel.then((_) {
     if (!finished) groupToken.cancel();
   });
-  Object? failure;
+  ({Object error, StackTrace stack})? failure;
   var next = 0;
   Future<void> worker() async {
     while (true) {
@@ -116,7 +117,6 @@ Future<Uint8List> downloadParallelArchive({
       final expected = segmentEnd - segmentStart + 1;
       var local = await segment.exists() ? await segment.length() : 0;
       if (local >= expected) continue;
-      Object? lastError;
       for (var attempt = 0; attempt < 4; attempt++) {
         try {
           final start = segmentStart + local;
@@ -167,15 +167,18 @@ Future<Uint8List> downloadParallelArchive({
           rethrow;
         } on ParallelArchiveUnsupported {
           rethrow;
-        } on DioException catch (error) {
-          if (error.type == DioExceptionType.cancel) {
+        } catch (error, st) {
+          if (error is DioException && error.type == DioExceptionType.cancel) {
             throw const DownloadInterrupt();
           }
-          lastError = error;
-        } catch (error) {
-          lastError = error;
+          if (attempt == 3) {
+            Error.throwWithStackTrace(
+                StateError('归档分段下载失败：${diagnosticError(error)}'), st);
+          }
+          Diagnostics.log('warning', 'download/archive',
+              '分段 ${index + 1} 重试 ${attempt + 2}/4',
+              error: error, stackTrace: st);
         }
-        if (attempt == 3) throw StateError('归档分段下载失败：$lastError');
         await Future<void>.delayed(Duration(seconds: 1 << attempt));
         local = await segment.exists() ? await segment.length() : 0;
       }
@@ -186,12 +189,13 @@ Future<Uint8List> downloadParallelArchive({
     await Future.wait(List.generate(concurrency.clamp(1, 16), (_) async {
       try {
         await worker();
-      } catch (error) {
-        failure ??= error;
+      } catch (error, stack) {
+        failure ??= (error: error, stack: stack);
         groupToken.cancel();
       }
     }));
-    if (failure != null) throw failure!;
+    final first = failure;
+    if (first != null) Error.throwWithStackTrace(first.error, first.stack);
   } finally {
     finished = true;
   }

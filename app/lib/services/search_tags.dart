@@ -129,7 +129,14 @@ class SearchTags {
       _names.value = index;
       _retryAfter = null;
       return index.database;
-    } catch (_) {
+    } catch (e, st) {
+      Diagnostics.handled(
+        'tags',
+        refresh ? '更新标签库失败' : '加载标签库失败',
+        e,
+        st,
+        level: refresh ? 'error' : 'warning',
+      );
       _retryAfter = DateTime.now().add(const Duration(minutes: 1));
       rethrow;
     }

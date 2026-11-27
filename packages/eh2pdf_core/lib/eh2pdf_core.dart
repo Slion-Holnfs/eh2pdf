@@ -2,6 +2,7 @@
 library;
 
 export 'models.dart';
+export 'diagnostics.dart';
 export 'exceptions.dart';
 export 'config.dart';
 export 'parser.dart';

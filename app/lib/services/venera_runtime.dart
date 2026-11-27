@@ -29,10 +29,23 @@ class _Runtime {
   final Directory root;
   final VeneraSource source;
   final _Host host;
-  final vm = FlutterQjs(
+  late final vm = FlutterQjs(
     timeout: 5000,
     memoryLimit: 96 << 20,
     stackSize: 1 << 20,
+    hostPromiseRejectionHandler: (reason) {
+      if (host.stopped) return;
+      final trace = reason is JSError ? reason.stack : '';
+      Diagnostics.log(
+        'warning',
+        'venera/${source.key}',
+        '${host.operation} · JS Promise 拒绝',
+        error: reason is JSError && !_privateOperation(host.operation)
+            ? reason.message
+            : reason.runtimeType,
+        stackTrace: trace.isEmpty ? null : StackTrace.fromString(trace),
+      );
+    },
   );
 
   Future<String> _script(String url, String version, {String? digest}) async {

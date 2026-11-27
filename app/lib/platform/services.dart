@@ -3,6 +3,10 @@ library;
 
 import 'dart:io';
 
+import 'package:eh2pdf_core/eh2pdf_core.dart' show Diagnostics;
+
+import '../services/app_log.dart';
+
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
@@ -92,7 +96,8 @@ class PlatformServices {
           windows: const WindowsNotificationDetails(),
         ),
       );
-    } catch (_) {
+    } catch (e, st) {
+      Diagnostics.handled('platform', '系统通知发送失败', e, st, level: 'warning');
       // 通知失败不影响主流程
     }
   }
@@ -173,7 +178,8 @@ class PlatformServices {
           _appliedForeground = next;
         }
       }
-    } catch (_) {
+    } catch (e, st) {
+      Diagnostics.handled('platform', '同步安卓前台服务失败', e, st, level: 'warning');
       // 插件不可用时由下次状态更新重试。
     } finally {
       _foregroundOperation = null;
@@ -213,7 +219,8 @@ class PlatformServices {
       await trayManager.setContextMenu(menu);
       trayManager.addListener(_TrayListener());
       _trayAvailable = true;
-    } catch (_) {
+    } catch (e, st) {
+      Diagnostics.handled('platform', '系统托盘初始化失败', e, st, level: 'warning');
       // 托盘不可用(如无桌面环境)时窗口仍可正常使用;
       // _trayAvailable 保持 false → 关闭窗口直接退出而非隐藏
     }
@@ -222,7 +229,10 @@ class PlatformServices {
   static Future<void> shutdown() async {
     try {
       await beforeShutdown?.call();
-    } catch (_) {}
+    } catch (e, st) {
+      Diagnostics.handled('storage', '退出前清理失败', e, st, level: 'warning');
+    }
+    await AppLog.instance.flush();
     try {
       await windowManager.destroy();
     } catch (_) {

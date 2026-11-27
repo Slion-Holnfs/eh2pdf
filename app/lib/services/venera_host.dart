@@ -66,6 +66,8 @@ class _Host {
     }
   }
 
+  String operation = 'thumbnail';
+  String get _logScope => source == null ? 'venera' : 'venera/${source!.key}';
   bool stopped = false;
   // Non-null only while a user-initiated availability probe runs.
   List<int>? probeResponses;
@@ -228,6 +230,23 @@ class _Host {
       case 'delay':
         return delay((m['time'] as num).toInt());
       case 'log':
+        if (Diagnostics.sink != null) {
+          final level = diagnosticLevel(
+            m['level'] is String ? m['level'] : 'info',
+          );
+          final content = m['content'];
+          // Source consoles sometimes dump cookie jars, login bodies or all settings.
+          // Object payloads and credential-handling operations get a marker only.
+          final plain =
+              content is String &&
+              !_privateOperation(operation) &&
+              !RegExp(r'^\s*[\[{<]').hasMatch(content);
+          Diagnostics.log(
+            level,
+            _logScope,
+            plain ? '$operation · JS · $content' : '$operation · JS $level',
+          );
+        }
         return null;
       case 'random':
         final min = m['min'] as num, max = m['max'] as num;
@@ -526,6 +545,46 @@ class _Host {
     int maxBytes = 64 << 20,
     bool sameOrigin = false,
   }) async {
+    final watch = Stopwatch()..start();
+    final method = m['http_method'];
+    final host = Uri.tryParse(m['url'] is String ? m['url'] : '')?.host ?? '';
+    try {
+      final response = await _networkRequest(
+        m,
+        streamTo: streamTo,
+        maxBytes: maxBytes,
+        sameOrigin: sameOrigin,
+      );
+      Diagnostics.log(
+        'debug',
+        _logScope,
+        '$operation · $method $host · HTTP ${response['status']} · ${watch.elapsedMilliseconds} ms',
+      );
+      return response;
+    } catch (e, st) {
+      if (!stopped && e is! DownloadInterrupt) {
+        // Request headers, request/response bodies and login form values never enter this event.
+        Diagnostics.log(
+          'warning',
+          _logScope,
+          '$operation · $method $host · ${watch.elapsedMilliseconds} ms',
+          error:
+              e is SocketException || e is TlsException || e is TimeoutException
+              ? e
+              : e.runtimeType,
+          stackTrace: st,
+        );
+      }
+      rethrow;
+    }
+  }
+
+  Future<Map> _networkRequest(
+    Map m, {
+    required Future<void> Function(HttpClientResponse)? streamTo,
+    required int maxBytes,
+    required bool sameOrigin,
+  }) async {
     var uri = _networkUri(m['url']),
         method = (m['http_method'] as String).toUpperCase();
     var data = m['data'];
@@ -653,6 +712,13 @@ class _Host {
       }
       final res = await req.close().timeout(const Duration(seconds: 40));
       checkSession();
+      if (res.statusCode >= 400) {
+        Diagnostics.log(
+          'warning',
+          _logScope,
+          '$operation · $method ${uri.host} · HTTP ${res.statusCode}',
+        );
+      }
       for (final value
           in res.headers[HttpHeaders.setCookieHeader] ?? const <String>[]) {
         late final Cookie cookie;

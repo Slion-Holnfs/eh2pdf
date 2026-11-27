@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'diagnostics.dart';
 import 'models.dart';
 import 'storage/credential_vault.dart';
 
@@ -191,19 +192,28 @@ class Config {
       try {
         settings = AppSettings.fromJson(
             (json['settings'] as Map?)?.cast<String, dynamic>() ?? const {});
-      } catch (_) {
+      } catch (e, st) {
+        Diagnostics.handled('config', '设置文件无效，已载入默认设置', e, st,
+            sensitive: true, level: 'warning');
         settings = const AppSettings();
       }
       if (accountWarn > 0 || keyWarn > 0) {
-        stderr.writeln('[警告] config.json 中 $accountWarn 条账号、'
-            '$keyWarn 条密钥数据损坏,已跳过(可在界面重新编辑保存)');
+        Diagnostics.log(
+            'warning', 'config', '跳过 $accountWarn 条无效账号和 $keyWarn 条无效密钥');
+        if (Diagnostics.sink == null) {
+          stderr.writeln('[警告] config.json 中 $accountWarn 条账号、'
+              '$keyWarn 条密钥数据损坏,已跳过(可在界面重新编辑保存)');
+        }
       }
       return Config(accounts: accounts, aahKeys: aahKeys, settings: settings);
     } on VaultException {
       rethrow;
-    } catch (_) {
-      stderr.writeln('[警告] config.json 无法解析(可能被其他进程写坏),'
-          '已按空配置处理;重新保存前请检查文件内容');
+    } catch (e, st) {
+      Diagnostics.handled('config', '读取应用配置失败', e, st, sensitive: true);
+      if (Diagnostics.sink == null) {
+        stderr.writeln('[警告] config.json 无法解析(可能被其他进程写坏),'
+            '已按空配置处理;重新保存前请检查文件内容');
+      }
       return const Config();
     }
   }
@@ -213,6 +223,17 @@ class Config {
   /// 原子写:先写临时文件(写入前已设 600)再 rename,避免
   /// 「先以 umask 0644 创建再 chmod」的窗口期与写入中断损坏。
   Future<void> save() async {
+    try {
+      await _save();
+      Diagnostics.log('debug', 'config', '应用配置已保存');
+    } catch (e, st) {
+      Diagnostics.handled('config', '保存应用配置失败', e, st,
+          sensitive: e is! FileSystemException);
+      rethrow;
+    }
+  }
+
+  Future<void> _save() async {
     final dir = Directory(configDirPath);
     await dir.create(recursive: true);
     final f = File(p.join(dir.path, 'config.json'));

@@ -117,7 +117,14 @@ class _GalleryDocuments {
                 continue;
               }
             }
-          } on Exception {
+          } on Exception catch (e, st) {
+            Diagnostics.log(
+              'warning',
+              'venera/ehentai',
+              '获取画廊扩展信息失败，使用列表数据',
+              error: e,
+              stackTrace: st,
+            );
             break;
           }
         }
@@ -181,7 +188,14 @@ class _GalleryDocuments {
         result = MyTags.parse(response['body'] as String).watchedColors;
         ttl = const Duration(minutes: 10);
       }
-    } on Exception {
+    } on Exception catch (e, st) {
+      Diagnostics.log(
+        'warning',
+        'venera/ehentai',
+        '获取关注标签样式失败',
+        error: e,
+        stackTrace: st,
+      );
       // Row styles and available metadata can still be shown offline.
     }
     host.checkSession();

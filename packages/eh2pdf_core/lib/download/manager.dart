@@ -6,6 +6,7 @@
 /// aah=仅密钥池,official=官方归档(需显式选择)。
 library;
 
+import '../diagnostics.dart';
 import '../storage/credential_vault.dart';
 import 'dart:io';
 import 'dart:typed_data';
@@ -257,11 +258,15 @@ class DownloadManager {
             onArchiveProgress: onArchiveProgress,
             cancelToken: cancelToken,
             resumeId: resumeId);
-      } on PoolExhaustedException catch (e) {
+      } on PoolExhaustedException catch (e, st) {
+        Diagnostics.log('warning', 'download', 'AAH失败，尝试下一种下载方式',
+            error: e, stackTrace: st);
         errors.add(e);
       } on DownloadInterrupt {
         rethrow; // 取消/暂停:立即中止,不做回退降级
-      } catch (e) {
+      } catch (e, st) {
+        Diagnostics.log('warning', 'download', 'AAH失败，尝试下一种下载方式',
+            error: e, stackTrace: st);
         errors.add(e);
       }
     }
@@ -271,7 +276,9 @@ class DownloadManager {
           onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
     } on DownloadInterrupt {
       rethrow;
-    } catch (e) {
+    } catch (e, st) {
+      Diagnostics.log('warning', 'download', '官方归档失败，尝试下一种下载方式',
+          error: e, stackTrace: st);
       errors.add(e);
     }
     // 3. 直下(最终兜底)

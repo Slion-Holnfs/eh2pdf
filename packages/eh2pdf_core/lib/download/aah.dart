@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../client/url_policy.dart';
+import '../diagnostics.dart';
 import 'interrupt.dart';
 import 'archive_http.dart';
 import 'parallel_archive.dart';
@@ -218,9 +219,12 @@ class AahClient {
           // 过期链接不是瞬时断流；立即交给上层重新 parse，避免对同一
           // 404/410 地址进行 2/4/8 秒的无意义重试。
           rethrow;
-        } catch (e) {
+        } catch (e, st) {
           lastError = e;
           if (attempt >= _maxDownloadRetries) rethrow;
+          Diagnostics.log('warning', 'download/aah',
+              '重试归档下载 ${attempt + 1}/$_maxDownloadRetries',
+              error: e, stackTrace: st);
           // 退避后继续:已下载字节保留在 tmp,下轮带 Range 续传
           await Future<void>.delayed(
               Duration(seconds: (2 << (attempt - 1)).clamp(2, 16)));

@@ -1,6 +1,7 @@
 /// UI 侧应用状态:订阅 coordinator 事件,维护任务列表/预览/浏览结果。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -41,8 +42,14 @@ class AppState extends ChangeNotifier {
     homeSettings = s;
     try {
       s.save();
-    } catch (error) {
-      AppLog.instance.warning('下载配置保存失败：$error');
+    } catch (error, st) {
+      Diagnostics.log(
+        'error',
+        'config',
+        '下载配置保存失败',
+        error: error,
+        stackTrace: st,
+      );
     }
     notifyListeners();
   }
@@ -85,11 +92,21 @@ class AppState extends ChangeNotifier {
       )
       .length;
 
+  StreamSubscription<Map<String, dynamic>>? _workerEvents;
+
   Future<void> init() async {
     try {
       homeSettings = HomeSettings.load();
-    } catch (_) {}
-    CoordinatorHost.instance.events.listen(_onEvent);
+    } catch (e, st) {
+      Diagnostics.log(
+        'warning',
+        'config',
+        '读取下载选项失败',
+        error: e,
+        stackTrace: st,
+      );
+    }
+    _workerEvents ??= CoordinatorHost.instance.events.listen(_onEvent);
     PlatformServices.onCancelAll = () async {
       for (final t in tasks) {
         if (t.state == TaskState.queued ||
@@ -100,7 +117,6 @@ class AppState extends ChangeNotifier {
       }
     };
     await CoordinatorHost.instance.start();
-    await CoordinatorHost.instance.ready;
     ready = true;
     notifyListeners();
   }

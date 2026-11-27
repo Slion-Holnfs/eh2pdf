@@ -9,6 +9,10 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:path/path.dart' as p;
 
 Future<void> main(List<String> args) async {
+  var minimumLevel = 'info';
+  Diagnostics.accepts = (level) =>
+      diagnosticLevels.indexOf(level) >= diagnosticLevels.indexOf(minimumLevel);
+  Diagnostics.sink = (entry) => stderr.writeln(entry.text);
   final runner = Eh2pdfRunner(
     'eh2pdf',
     'E-Hentai 图廊转 PDF 工具',
@@ -21,17 +25,15 @@ Future<void> main(List<String> args) async {
     if (args.isNotEmpty &&
         !args.any((v) => v == '--help' || v == '-h' || v == 'help')) {
       await _unlockCredentials();
+      minimumLevel = Config.load().settings.logLevel;
       await migrateCredentials();
     }
     await runner.run(args);
   } on UsageException catch (e) {
-    stderr.writeln(e);
+    stderr.writeln('${diagnosticText(e.message)}\n\n${e.usage}');
     exit(64);
   } catch (e, st) {
-    stderr.writeln('错误: $e');
-    if (const String.fromEnvironment('DEBUG').isNotEmpty) {
-      stderr.writeln(st);
-    }
+    Diagnostics.handled('cli', '命令执行失败', e, st);
     exit(1);
   }
 }
@@ -100,7 +102,7 @@ List<String> applyDefaultSubcommands(List<String> args) {
   return [cmd, sub, ...args.skip(1)];
 }
 
-void _log(String msg) => stderr.writeln(msg);
+void _log(String msg) => Diagnostics.log('info', 'cli', msg);
 
 String? _readSecret(String prompt) {
   if (!stdin.hasTerminal) return stdin.readLineSync()?.trim();
@@ -154,8 +156,8 @@ class ConvertCommand extends Command<void> {
     final rest = argResults!.rest;
     if (rest.isEmpty) usageException('缺少 URL 参数:eh2pdf convert <url>');
     if (rest.length > 1) {
-      _log('[警告] 一次仅转换一个图廊,多余参数已忽略: '
-          '${rest.skip(1).take(3).join(' ')}${rest.length > 4 ? ' ...' : ''}');
+      Diagnostics.log(
+          'warning', 'cli', '一次仅转换一个图廊，已忽略 ${rest.length - 1} 个多余参数');
     }
     final parsed = parseUrl(rest.first);
     if (parsed == null) usageException('无法识别的 URL: ${rest.first}');

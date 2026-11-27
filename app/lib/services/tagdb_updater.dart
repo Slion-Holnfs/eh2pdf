@@ -28,8 +28,8 @@ class TagDbAutoUpdater {
         return; // 未到间隔
       }
       await SearchTags.refresh();
-    } catch (_) {
-      // 自动更新失败不打扰用户(设置页可手动重试)
+    } catch (e, st) {
+      Diagnostics.handled('tags', '后台检查标签库更新失败', e, st, level: 'warning');
     } finally {
       _running = false;
     }

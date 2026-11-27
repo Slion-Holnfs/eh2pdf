@@ -19,6 +19,11 @@ extension VeneraDiagnostics on VeneraLibrary {
     try {
       final check = await checkGallerySites(s);
       if (check.loggedIn) return VeneraProbeStatus.available;
+      Diagnostics.log(
+        'warning',
+        'venera/${s.key}',
+        check.loginDetermined ? '账号会话已过期' : '无法确定账号状态',
+      );
       return check.loginDetermined
           ? VeneraProbeStatus.signedOut
           : VeneraProbeStatus.inconclusive;
@@ -32,7 +37,14 @@ extension VeneraDiagnostics on VeneraLibrary {
     required bool account,
   }) async {
     final cancel = CancelToken();
-    final timer = Timer(const Duration(seconds: 18), () => cancel.cancel());
+    final timer = Timer(const Duration(seconds: 18), () {
+      Diagnostics.log(
+        'warning',
+        'venera/${s.key}',
+        account ? '账号测试超时' : '图源测试超时',
+      );
+      cancel.cancel();
+    });
     try {
       final result = await _runSource(
         _dir.path,
@@ -52,6 +64,25 @@ extension VeneraDiagnostics on VeneraLibrary {
   }
 
   Future<T> _withGalleryClient<T>(
+    VeneraSource s,
+    String operation,
+    Future<T> Function(Dio, Directory) call,
+  ) async {
+    try {
+      return await _gallerySession(s, call);
+    } catch (e, st) {
+      Diagnostics.handled(
+        'venera/${s.key}',
+        operation,
+        e,
+        st,
+        sensitive: e is! DioException,
+      );
+      rethrow;
+    }
+  }
+
+  Future<T> _gallerySession<T>(
     VeneraSource s,
     Future<T> Function(Dio, Directory) call,
   ) async {
@@ -82,6 +113,7 @@ extension VeneraDiagnostics on VeneraLibrary {
     }
     return _withGalleryClient(
       s,
+      '站点校验',
       (dio, _) => AccountChecker(dio: dio).check(
         galleryAccount(s),
         exAccount: galleryAccount(s, site: EhSite.exhentai),
@@ -91,6 +123,7 @@ extension VeneraDiagnostics on VeneraLibrary {
 
   Future<AccountBalance> galleryBalance(VeneraSource s) => _withGalleryClient(
     s,
+    '查询余额',
     (dio, _) => AccountBalanceChecker(dio: dio).check(galleryAccount(s)),
   );
 
@@ -109,13 +142,17 @@ extension VeneraDiagnostics on VeneraLibrary {
   Future<bool> _refreshIgneous(VeneraSource s, int generation) async {
     final (cookie, session) = await _withGalleryClient(
       s,
+      '刷新 igneous',
       (dio, session) async => (
         await AccountChecker(dio: dio)
             .requestIgneous(galleryAccount(s, site: EhSite.exhentai)),
         session,
       ),
     );
-    if (cookie == null) return false;
+    if (cookie == null) {
+      Diagnostics.log('warning', 'venera/${s.key}', '站点未签发 igneous');
+      return false;
+    }
     if (_accountGeneration(_dir, s) != generation ||
         _activeSession(_profileLocation(_dir, s)).path != session.path ||
         !isSignedIn(s)) {

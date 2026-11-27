@@ -507,28 +507,49 @@ void main() {
         ),
       ),
     );
-    // A real TLS route probe must not send HEAD, cookies or a login body to the origin.
+    // A reachable origin does not override the selected source's route.
+    // Toggling whether the VPN covers this UID takes effect on the same Wi-Fi.
     final enhanced = _Enhanced();
+    SystemNetworkRoute route = (network: 'wifi', vpn: false, proxy: null);
+    var probes = 0;
     final auto = AdaptiveSourceAdapter(
       null,
       enhanced: enhanced,
-      lookup: (_) async => (network: 'local', vpn: false, proxy: null),
+      lookup: (_) async => route,
+      probe: (_, proxy) async {
+        expect(proxy, isNotNull);
+        probes++;
+        return false;
+      },
     );
     addTearDown(() => auto.close(force: true));
     await HttpOverrides.runWithHttpOverrides(() async {
-      final response = await auto.fetch(
-        RequestOptions(
-          method: 'POST',
-          path: 'https://resolver.invalid/login',
-          headers: {'Authorization': 'Bearer fixture'},
-        ),
-        Stream.value(utf8.encode('once')),
-        null,
-      );
-      expect(await utf8.decodeStream(response.stream), 'ok');
+      Future<String> submit() async {
+        final response = await auto.fetch(
+          RequestOptions(
+            method: 'POST',
+            path: 'https://resolver.invalid/login',
+            headers: {'Authorization': 'Bearer fixture'},
+          ),
+          Stream.value(utf8.encode('once')),
+          null,
+        );
+        return utf8.decodeStream(response.stream);
+      }
+      expect(await submit(), 'enhanced'); // VPN covers only other apps
+      expect(probes, 0);
+      route = (network: 'wifi', vpn: true, proxy: null);
+      expect(await submit(), 'ok');
+      route = (network: 'wifi', vpn: true, proxy: 'http://127.0.0.1:1');
+      expect(await submit(), 'ok'); // proxy unusable, app still uses the VPN
+      route = (network: 'wifi', vpn: false, proxy: 'http://127.0.0.1:1');
+      expect(await submit(), 'enhanced');
+      route = (network: 'wifi', vpn: false, proxy: null);
+      expect(await submit(), 'enhanced');
     }, _LocalTls(good.port, trust));
-    expect(originRequests, [('POST', 'Bearer fixture', 'once')]);
-    expect(enhanced.requests, isEmpty);
+    expect(probes, 2);
+    expect(originRequests, List.filled(2, ('POST', 'Bearer fixture', 'once')));
+    expect(enhanced.requests, List.filled(3, ('POST', 'once')));
   }, skip: Platform.isWindows ? 'requires OpenSSL and loopback aliases' : false);
 
   test(
@@ -572,7 +593,50 @@ void main() {
   );
 
   test(
-    'a system connection that fails after probing retries only a bodyless read',
+    'concurrent requests share the proxy check and a cancelled login never reaches the fallback',
+    () async {
+      final started = Completer<void>();
+      final result = Completer<bool>();
+      final cancelLogin = Completer<void>();
+      final enhanced = _Enhanced();
+      var probes = 0;
+      final adapter = AdaptiveSourceAdapter(
+        null,
+        enhanced: enhanced,
+        lookup: (_) async =>
+            (network: 'wifi', vpn: false, proxy: 'http://proxy.test'),
+        probe: (_, _) {
+          probes++;
+          if (!started.isCompleted) started.complete();
+          return result.future;
+        },
+      );
+      addTearDown(() => adapter.close(force: true));
+      final login = expectLater(
+        adapter.fetch(
+          RequestOptions(method: 'POST', path: 'https://books.example/login'),
+          Stream.value(utf8.encode('single-use')),
+          cancelLogin.future,
+        ),
+        throwsA(isA<HttpException>()),
+      );
+      await started.future;
+      final search = adapter.fetch(
+        RequestOptions(path: 'https://books.example/search'),
+        null,
+        null,
+      );
+      cancelLogin.complete();
+      result.complete(false);
+      await login;
+      expect(await utf8.decodeStream((await search).stream), 'enhanced');
+      expect(probes, 1);
+      expect(enhanced.requests, [('GET', '')]);
+    },
+  );
+
+  test(
+    'a proxy that vanishes before connecting delivers a login body only to the selected source route',
     () async {
       final closed = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final port = closed.port;
@@ -594,21 +658,18 @@ void main() {
         path: 'https://exhentai.org/',
         connectTimeout: const Duration(seconds: 1),
       );
-      await expectLater(
-        adapter.fetch(request('POST'), null, null),
-        throwsA(isA<DioException>()),
+      final login = await adapter.fetch(
+        request('POST'),
+        Stream.value(utf8.encode('once')),
+        null,
       );
-      await expectLater(
-        adapter.fetch(request('GET'), Stream.value(Uint8List(1)), null),
-        throwsA(isA<DioException>()),
-      );
-      expect(enhanced.requests, isEmpty);
+      expect(await utf8.decodeStream(login.stream), 'enhanced');
       for (final method in ['GET', 'HEAD']) {
         final reply = await adapter.fetch(request(method), null, null);
         expect(await utf8.decodeStream(reply.stream), 'enhanced');
       }
-      expect(checks, 3);
-      expect(enhanced.requests, [('GET', ''), ('HEAD', '')]);
+      expect(checks, 1);
+      expect(enhanced.requests, [('POST', 'once'), ('GET', ''), ('HEAD', '')]);
     },
   );
 
@@ -644,11 +705,13 @@ void main() {
       expect(checks, 1);
       network = 'cell';
       reachable = true;
-      await expectLater(
-        adapter.fetch(post, Stream.value(utf8.encode('private')), null),
-        throwsA(anything),
+      final r = await adapter.fetch(
+        post,
+        Stream.value(utf8.encode('private')),
+        null,
       );
-      expect(enhanced.requests, [('POST', 'private'), ('POST', 'private')]);
+      expect(await utf8.decodeStream(r.stream), 'enhanced');
+      expect(enhanced.requests, List.filled(3, ('POST', 'private')));
       expect(checks, 2);
     },
   );

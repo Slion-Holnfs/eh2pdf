@@ -196,7 +196,7 @@ void main() {
       '-subj',
       '/CN=e-hentai.org',
       '-addext',
-      'subjectAltName=DNS:e-hentai.org',
+      'subjectAltName=DNS:e-hentai.org,DNS:exhentai.org',
       '-keyout',
       key.path,
       '-out',
@@ -222,6 +222,9 @@ void main() {
         await r.response.redirect(Uri.parse('https://third.example/end'));
       } else if (r.uri.path == '/disconnect') {
         (await r.response.detachSocket(writeHeaders: false)).destroy();
+      } else if (r.uri.path == '/forbidden') {
+        r.response.statusCode = 403;
+        await r.response.close();
       } else {
         r.response.headers.add('set-cookie', 'a=1');
         r.response.headers.add('set-cookie', 'b=2');
@@ -314,7 +317,7 @@ void main() {
     // Same trusted chain, wrong DNS name. Only the fallback receives this POST.
     final before = bodies.length;
     final fallback = await client.post<String>(
-      'https://exhentai.org/selected',
+      'https://s.exhentai.org/selected',
       data: 'one body',
       options: Options(contentType: 'text/plain'),
     );
@@ -367,44 +370,93 @@ void main() {
           resolved.add(u);
           return system;
         },
-        probe: (_, _) async => throw StateError(
-          'A gallery with an explicit route must not be probed',
-        ),
       );
     addTearDown(() => adaptive.close(force: true));
     await HttpOverrides.runWithHttpOverrides(
       () async {
-        Future<void> checkHello(bool sni) async {
+        Future<void> checkHello(
+          bool sni, {
+          int handshakes = 1,
+          String host = 'e-hentai.org',
+        }) async {
           final n = hellos.length;
+          final received = bodies.length;
           final r = await adaptive.get<String>(
-            'https://e-hentai.org/gallery?fixture',
+            'https://$host/gallery?fixture',
             options: Options(persistentConnection: false),
           );
           expect(r.data == payload, isTrue);
-          expect(hellos.length, n + 1);
-          expect(_extensionTypes(hellos.last).contains(0), sni);
+          expect(hellos.skip(n), hasLength(handshakes));
+          expect(
+            hellos.skip(n).map((h) => _extensionTypes(h).contains(0)),
+            everyElement(sni),
+          );
+          expect(bodies.length, received + 1); // a proxy probe never sends HTTP
         }
 
         await checkHello(false);
+        await checkHello(false, host: 'exhentai.org');
         system = (network: 'wifi', proxy: configured, vpn: false);
-        await checkHello(true); // same adapter, proxy now enabled
-        expect(tunnels, ['CONNECT e-hentai.org:443']);
-        refuse = true;
+        await checkHello(true, handshakes: 2); // probe, then official request
+        expect(tunnels, List.filled(2, 'CONNECT e-hentai.org:443'));
+        final beforeForbidden = bodies.length;
+        final forbidden = await adaptive.get<String>(
+          'https://e-hentai.org/forbidden',
+          options: Options(
+            persistentConnection: false,
+            validateStatus: (_) => true,
+          ),
+        );
+        expect(forbidden.statusCode, 403);
+        expect(bodies.length, beforeForbidden + 1);
+        expect(_extensionTypes(hellos.last), contains(0));
+        final beforeDisconnect = bodies.length;
         await expectLater(
-          adaptive.get('https://e-hentai.org/'),
+          adaptive.post<String>(
+            'https://e-hentai.org/disconnect',
+            data: 'received before disconnect',
+            options: Options(
+              contentType: 'text/plain',
+              persistentConnection: false,
+            ),
+          ),
           throwsA(isA<DioException>()),
         );
+        expect(bodies.skip(beforeDisconnect), ['received before disconnect']);
+        expect(_extensionTypes(hellos.last), contains(0));
+        refuse = true;
+        final submitted = bodies.length;
+        await adaptive.post<String>(
+          'https://e-hentai.org/submit',
+          data: 'once after CONNECT refusal',
+          options: Options(
+            contentType: 'text/plain',
+            persistentConnection: false,
+          ),
+        );
+        expect(bodies.skip(submitted), ['once after CONNECT refusal']);
+        expect(_extensionTypes(hellos.last), isNot(contains(0)));
+        final attempts = tunnels.length;
+        await checkHello(false); // dead proxy cached for this network
+        expect(tunnels, hasLength(attempts));
         expect(extraDns.requests, isEmpty);
+        system = (network: 'wifi', proxy: configured, vpn: true);
+        await checkHello(true); // dead proxy, but VPN covers this app
+        expect(tunnels, hasLength(attempts + 1)); // fresh probe on VPN change
+        system = (network: 'wifi', proxy: null, vpn: true);
+        await checkHello(true);
         system = (network: 'wifi', proxy: null, vpn: false);
-        await checkHello(false); // proxy removed
-        system = (network: 'mobile', proxy: null, vpn: true);
-        await checkHello(true); // active Android VPN without an HTTP proxy
+        await checkHello(false); // this app is excluded again on the same Wi-Fi
       },
       _LocalOfficial(
         wire.port,
         SecurityContext()..setTrustedCertificates(cert.path),
       ),
     );
-    expect(resolved, everyElement(Uri.parse('https://e-hentai.org')));
+    expect(resolved.map((u) => u.host).toSet(), {
+      'e-hentai.org',
+      'exhentai.org',
+    });
+    expect(resolved.every((u) => u.toString() == u.origin), isTrue);
   }, skip: Platform.isWindows ? 'requires openssl CLI' : false);
 }

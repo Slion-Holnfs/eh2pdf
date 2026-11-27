@@ -14,6 +14,7 @@ import 'source_dns.dart';
 import 'source_redirects.dart';
 import 'source_transport.dart';
 
+/// The network used by this application and the system proxy for one origin.
 typedef SystemNetworkRoute = ({String network, String? proxy, bool vpn});
 typedef SystemRouteLookup = Future<SystemNetworkRoute> Function(Uri origin);
 
@@ -182,7 +183,7 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
     }
   }
 
-  Future<bool> _reachable(Uri origin, SystemNetworkRoute route) {
+  Future<bool> _proxyReachable(Uri origin, SystemNetworkRoute route) {
     final key = (origin.origin, route);
     final now = DateTime.now();
     final hit = _checks[key];
@@ -232,31 +233,66 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
       );
     }
     check();
-    // Re-evaluate each origin and each redirect. An active proxy or Android
-    // VPN owns the official route, including its HTTP errors and challenges.
+    // The platform reports the network used by this app and the proxy for
+    // this origin. A VPN that only covers another app is not a route here.
     final viewer = isEhViewerOrigin(uri) ? gallery : null;
-    if (viewer != null && route.proxy == null && !route.vpn) {
-      _recordRoute(origin, route.network, 'EhViewer');
-      return viewer.fetch(options, stream, cancel);
-    }
-    final fallback = viewer == null && isDirectSourceHost(uri)
-        ? _enhanced
-        : null;
-    Future<ResponseBody> viaDns(HttpClientAdapter adapter) async {
+    final special = viewer ?? (isDirectSourceHost(uri) ? _enhanced : null);
+    if (special == null) return _official(route, options, stream, cancel);
+
+    Future<ResponseBody> withoutProxy() {
       check();
-      _recordRoute(origin, route.network, 'DoH');
-      try {
-        return await adapter.fetch(options, stream, cancel);
-      } catch (_) {
-        _checks.remove((origin.origin, route));
-        rethrow;
+      if (route.vpn) {
+        return _official(
+          (network: route.network, vpn: true, proxy: null),
+          options,
+          stream,
+          cancel,
+        );
       }
+      _recordRoute(origin, route.network, viewer == null ? 'DoH' : 'EhViewer');
+      return special.fetch(options, stream, cancel);
     }
 
-    if (fallback != null && !await _reachable(origin, route)) {
-      return viaDns(fallback);
+    if (route.proxy == null || !await _proxyReachable(origin, route)) {
+      return withoutProxy();
     }
     check();
+    try {
+      return await _official(route, options, stream, cancel);
+    } catch (error) {
+      // IOHttpClientAdapter reports SocketException from openUrl and its
+      // connect timeout before setting headers or subscribing to the body.
+      // An EOF while waiting for the response can also be a connectionError.
+      final tunnelDenied =
+          error is HttpException &&
+          error.message.startsWith('Proxy failed to establish tunnel ');
+      final failedBeforeRequest =
+          tunnelDenied ||
+          (error is DioException &&
+              (error.type == DioExceptionType.connectionTimeout ||
+                  (error.type == DioExceptionType.connectionError &&
+                      error.error is SocketException)));
+      final canRetryRead =
+          stream == null &&
+          const {'GET', 'HEAD'}.contains(options.method.toUpperCase()) &&
+          (error is HandshakeException ||
+              (error is DioException &&
+                  error.type == DioExceptionType.connectionError));
+      if (!failedBeforeRequest && !canRetryRead) rethrow;
+      _checks[(origin.origin, route)] = (
+        usable: Future.value(false),
+        expires: DateTime.now().add(const Duration(seconds: 30)),
+      );
+      return withoutProxy();
+    }
+  }
+
+  Future<ResponseBody> _official(
+    SystemNetworkRoute route,
+    RequestOptions options,
+    Stream<Uint8List>? stream,
+    Future<void>? cancel,
+  ) {
     if (!_io.containsKey(route) && _io.length >= 8) {
       _io.remove(_io.keys.first)?.close(force: false);
     }
@@ -265,36 +301,13 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
       () => IOHttpClientAdapter(createHttpClient: () => _client(route.proxy)),
     );
     _recordRoute(
-      origin,
+      options.uri,
       route.network,
       route.proxy != null
           ? 'system proxy'
           : (route.vpn ? 'system VPN' : 'system network'),
     );
-    try {
-      return await adapter.fetch(options, stream, cancel);
-    } catch (error) {
-      _checks.remove((origin.origin, route));
-      // A successful probe can go stale before openUrl connects. Retry a
-      // bodyless read only for a connection failure, never an HTTP response.
-      final openingFailed =
-          error is HandshakeException ||
-          (error is DioException &&
-              (error.type == DioExceptionType.connectionError ||
-                  error.type == DioExceptionType.connectionTimeout));
-      if (fallback != null &&
-          openingFailed &&
-          stream == null &&
-          const {'GET', 'HEAD'}.contains(options.method.toUpperCase())) {
-        check();
-        _checks[(origin.origin, route)] = (
-          usable: Future.value(false),
-          expires: DateTime.now().add(const Duration(seconds: 30)),
-        );
-        return viaDns(fallback);
-      }
-      rethrow;
-    }
+    return adapter.fetch(options, stream, cancel);
   }
 
   @override

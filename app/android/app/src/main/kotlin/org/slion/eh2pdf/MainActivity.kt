@@ -43,15 +43,21 @@ class MainActivity : FlutterActivity() {
             try {
                 val origin = URI(call.arguments as String)
                 val manager = applicationContext.getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
-                val network = manager.activeNetwork
+                // A process binding takes precedence over the default network
+                // for this UID. Other apps may be on a different VPN.
+                val network = manager.boundNetworkForProcess ?: manager.activeNetwork
                 val vpn = manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-                // ProxySelector applies Android's PAC and per-network exclusion rules.
-                val route = ProxySelector.getDefault()?.select(origin)?.firstOrNull()
-                val address = route?.address() as? InetSocketAddress
-                val proxy = if (route != null && address != null && route.type() != Proxy.Type.DIRECT) {
-                    URI(if (route.type() == Proxy.Type.SOCKS) "socks5h" else "http", null,
-                        address.hostString, address.port, null, null, null).toASCIIString()
-                } else null
+                // A failing PAC lookup must not discard this app's VPN route.
+                val proxy = try {
+                    val route = ProxySelector.getDefault()?.select(origin)?.firstOrNull()
+                    val address = route?.address() as? InetSocketAddress
+                    if (route != null && address != null && route.type() != Proxy.Type.DIRECT) {
+                        URI(if (route.type() == Proxy.Type.SOCKS) "socks5h" else "http", null,
+                            address.hostString, address.port, null, null, null).toASCIIString()
+                    } else null
+                } catch (_: Exception) {
+                    null
+                }
                 result.success(mapOf("network" to "${network?.networkHandle}", "vpn" to vpn, "proxy" to proxy))
             } catch (_: Exception) {
                 result.error("network_unavailable", "System route unavailable", null)

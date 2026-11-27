@@ -138,6 +138,20 @@ Future<TransferableTypedData> _convertToJpeg(
 
 typedef _PreparedPdfPage = ({Uint8List bytes, PdfPageFormat pageFormat});
 
+class _CoverArtwork extends pw.ImageProxy {
+  _CoverArtwork(this.image, this.format) : super(image);
+
+  final PdfImage image;
+  final PdfPageFormat format;
+
+  // PdfImage dimensions already include EXIF rotation. ImageProxy would swap
+  // these a second time when laying out a photograph rotated by 90 degrees.
+  @override
+  int get width => image.width;
+  @override
+  int get height => image.height;
+}
+
 typedef ImagePixelSize = ({int width, int height});
 
 /// 画廊尺寸规范化计划。基准尺寸采用首次出现的众数，确保并列时结果稳定。
@@ -538,7 +552,7 @@ Future<File> _packWorker(
   final transcoders = _RemotePageWorkers(jobs);
   final originalSizes = await _scanImageSizes(
       o.imagePaths, o.normalizeImageSize, o.maxTotalInputBytes);
-  pw.Page? cover;
+  pw.Page Function(_CoverArtwork?)? buildCover;
   // 封面(worker 内重建;字体解析失败则无封面,与 build 语义一致)
   if (o.coverEnabled && o.meta != null) {
     final resolver = FontResolver(
@@ -548,11 +562,9 @@ Future<File> _packWorker(
     );
     final font = await resolver.resolve(configured: o.cjkFont);
     if (font != null) {
-      final coverPageFormat = o.imagePaths.isEmpty
-          ? PdfPageFormat.a4
-          : originalSizes == null
-              ? imagePageFormat(await File(o.imagePaths.first).readAsBytes())
-              : _coverFormat(originalSizes.map((header) => header.size));
+      final galleryFormat = originalSizes == null || originalSizes.isEmpty
+          ? null
+          : _coverFormat(originalSizes.map((header) => header.size));
       final tagDb = (o.tagNamespaces.isEmpty && o.tagTags.isEmpty)
           ? null
           : TagDb(
@@ -560,13 +572,16 @@ Future<File> _packWorker(
               tags: o.tagTags,
               version: '',
             );
-      cover = CoverBuilder.buildPage(
-        meta: o.meta!,
-        font: font,
-        emojiFont: await resolver.resolveEmoji(),
-        tagDb: tagDb,
-        pageFormat: coverPageFormat,
-      );
+      final emojiFont = await resolver.resolveEmoji();
+      buildCover = (artwork) => CoverBuilder.buildPage(
+            meta: o.meta!,
+            font: font,
+            emojiFont: emojiFont,
+            tagDb: tagDb,
+            pageFormat: galleryFormat ?? artwork?.format ?? PdfPageFormat.a4,
+            artwork: artwork,
+            pageCount: o.imagePaths.length,
+          );
     }
   }
 
@@ -574,7 +589,7 @@ Future<File> _packWorker(
           o.imagePaths, o.outPath, originalSizes, transcoders.run, o.quality,
           meta: o.meta,
           password: o.password,
-          coverPage: cover,
+          buildCover: buildCover,
           window: limits.pageWindow, onProgress: (done, total) {
         if (done < total) o.progressPort?.send([done, total]);
       });
@@ -601,6 +616,7 @@ Future<File> _writePdf(List<String> paths, String outPath,
     {required int window,
     String? password,
     pw.Page? coverPage,
+    pw.Page Function(_CoverArtwork?)? buildCover,
     GalleryMeta? meta,
     bool compress = false,
     void Function(int, int)? onProgress}) async {
@@ -650,6 +666,7 @@ Future<File> _writePdf(List<String> paths, String outPath,
     final file = await temp.open(mode: FileMode.write);
     try {
       final writer = GalleryPdfWriter(doc, file);
+      _CoverArtwork? firstArtwork;
       var next = 0;
       for (var done = 0; done < paths.length; done++) {
         while (next < paths.length && pending.length < window) {
@@ -658,8 +675,16 @@ Future<File> _writePdf(List<String> paths, String outPath,
           pending.add(page);
         }
         final page = await pending.removeFirst();
-        writer.addImage(page.bytes, page.pageFormat);
+        final image = writer.addImage(page.bytes, page.pageFormat);
+        if (done == 0 && buildCover != null) {
+          firstArtwork = _CoverArtwork(image, page.pageFormat);
+        }
         onProgress?.call(done + 1, paths.length);
+      }
+      if (buildCover != null) {
+        // The sheet and the first body page share the JPEG already written to disk.
+        coverPage = buildCover(firstArtwork);
+        doc.addPage(coverPage, index: 0);
       }
       writer.finish(coverPage);
       await file.flush();

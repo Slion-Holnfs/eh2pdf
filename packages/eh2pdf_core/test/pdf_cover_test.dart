@@ -124,8 +124,10 @@ void main() {
       token: 'bbbbbbbbbb',
       site: EhSite.ehentai,
       title: '[Toby (TobyArt)] Shitty Date (你好世界)',
+      authors: ['Inkteam'],
       uploader: 'glamorganking',
       tags: ['artist:toby', 'language:chinese'],
+      tagNames: {'language:chinese': '语种:汉语'},
       filecount: 0,
     );
     final cover = CoverBuilder.buildPage(meta: meta, font: font);
@@ -146,8 +148,84 @@ void main() {
     // 拉丁段必须经由 Helvetica 以字面文本写入,不能消失
     expect(literals, contains('Toby'), reason: '标题拉丁部分不得丢失');
     expect(literals, contains('glamorganking'));
+    expect(literals, contains('Inkteam'));
     // CJK 段必须有对应 Unicode 映射
     expect(uni, contains('4F60'), reason: '标题中文部分(你)不得丢失');
+    expect(uni, contains('6C49'), reason: '图源提供的标签译名应保留');
     await dir.delete(recursive: true);
+  });
+
+  test('the information page shares the first approved image in reading order',
+      () async {
+    if (await FontResolver().resolve() == null) {
+      markTestSkipped('需要 CJK 字体');
+      return;
+    }
+    final dir = await Directory.systemTemp.createTemp('pdf_cover_order');
+    addTearDown(() => dir.delete(recursive: true));
+    final pool = IsolatePool(size: 1);
+    addTearDown(pool.dispose);
+    final last = File('${dir.path}/001.png')..writeAsBytesSync(_png(18, 12));
+    final first = File('${dir.path}/002.png')..writeAsBytesSync(_png(12, 18));
+    const meta =
+        GalleryMeta(gid: 0, token: '', site: EhSite.ehentai, title: 'Local');
+    for (final withCover in [false, true]) {
+      final file = await PdfBuilder.buildInWorker(
+          packPool: pool,
+          options: PdfBuildOptions(
+              imagePaths: [first.path, last.path],
+              meta: meta,
+              coverEnabled: withCover,
+              outPath: '${dir.path}/$withCover.pdf'));
+      final raw = latin1.decode(await file.readAsBytes());
+      final objects = {
+        for (final match in RegExp(r'(\d+) 0 obj\b(.*?)endobj', dotAll: true)
+            .allMatches(raw))
+          match[1]!: match[2]!,
+      };
+      final kids = RegExp(r'/Kids\s*\[([^\]]+)\]').firstMatch(raw)![1]!;
+      final pageImages = RegExp(r'(\d+) 0 R').allMatches(kids).map((ref) {
+        final page = objects[ref[1]]!;
+        return RegExp(r'/I\d+\s+(\d+) 0 R').firstMatch(page)![1]!;
+      }).toList();
+      expect(pageImages.length, withCover ? 3 : 2);
+      expect(pageImages.toSet(), hasLength(2));
+      expect(RegExp(r'/DCTDecode\b').allMatches(raw), hasLength(2));
+      expect(raw, isNot(contains('/URI')));
+      if (withCover) expect(pageImages[0], pageImages[1]);
+      expect(pageImages.last, isNot(pageImages.first));
+    }
+  });
+
+  test('a clipped tag leaves an accurate count of completely omitted tags',
+      () async {
+    final font = await FontResolver().resolve();
+    if (font == null) {
+      markTestSkipped('需要 CJK 字体');
+      return;
+    }
+    final dir = await Directory.systemTemp.createTemp('pdf_cover_tags');
+    addTearDown(() => dir.delete(recursive: true));
+    final meta = GalleryMeta(
+        gid: 0,
+        token: '',
+        site: EhSite.ehentai,
+        title: 'Catalogue',
+        sourceUrl: 'file:///example/archive',
+        tags: [
+          'genre:${'W' * 250}',
+          for (var i = 0; i < 5; i++) 'genre:unlisted$i',
+        ]);
+    final file = await PdfBuilder.build(
+        imagePaths: const [],
+        outPath: '${dir.path}/summary.pdf',
+        meta: meta,
+        coverPage: CoverBuilder.buildPage(meta: meta, font: font));
+    final raw = latin1.decode(await file.readAsBytes());
+    final printed = _extractPdfEvidence(raw)['literals'] as String;
+    expect(printed, contains('WWW'));
+    expect(printed, isNot(contains('unlisted')));
+    expect(printed, contains('5'));
+    expect(raw, isNot(contains('/URI')));
   });
 }

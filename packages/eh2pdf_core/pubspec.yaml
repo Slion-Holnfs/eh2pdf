@@ -7,6 +7,7 @@ environment:
 resolution: workspace
 dependencies:
   archive: ^4.0.0
+  characters: ^1.4.1
   crypto: ^3.0.7
   dio: ^5.7.0
   ffi: ^2.2.0

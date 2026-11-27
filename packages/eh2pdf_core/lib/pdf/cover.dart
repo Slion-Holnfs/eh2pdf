@@ -1,13 +1,19 @@
-/// 封面页：标题、链接、元信息与汉化标签。页面尺寸由调用方决定。
+/// Optional gallery frontispiece. The caller supplies the final page size and artwork.
 library;
 
+import 'dart:math' as math;
+
+import 'package:characters/characters.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../models.dart';
 import '../tags/db.dart';
 import '../tags/translate.dart';
+import '../tasks/book_metadata.dart';
 import 'emoji.dart';
+
+part 'cover_layout.dart';
 
 String humanReadableSize(int bytes) {
   if (bytes < 1024) return '$bytes B';
@@ -18,121 +24,253 @@ String humanReadableSize(int bytes) {
   return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
 }
 
-String _formatDate(int? epochSeconds) {
-  if (epochSeconds == null || epochSeconds <= 0) return '-';
-  final dt =
-      DateTime.fromMillisecondsSinceEpoch(epochSeconds * 1000, isUtc: true)
-          .toLocal();
+double _pageScale(PdfPageFormat page) =>
+    math.min(page.width, page.height) / PdfPageFormat.a4.width;
+
+/// The bounded short-edge scale used by clients sizing cover type.
+double coverTypographyScale(PdfPageFormat pageFormat) =>
+    _pageScale(pageFormat).clamp(0.65, 12.0).toDouble();
+
+final _controls = RegExp(r'[\x00-\x08\x0B-\x1F\x7F-\x9F]');
+final _whitespace = RegExp(r'\s+');
+String _oneLine(String? value) =>
+    (value ?? '').replaceAll(_controls, '').replaceAll(_whitespace, ' ').trim();
+
+String? _coverDate(int? epochSeconds) {
+  if (epochSeconds == null ||
+      epochSeconds <= 0 ||
+      epochSeconds > 8640000000000) {
+    return null;
+  }
+  final dt = DateTime.fromMillisecondsSinceEpoch(epochSeconds * 1000);
   String two(int v) => v.toString().padLeft(2, '0');
   return '${dt.year}-${two(dt.month)}-${two(dt.day)}';
 }
 
-/// 以 A4 短边为排版基准，随目标页面尺寸等比缩放封面字号与间距。
-/// 下限避免极小/异常图片不可读，上限避免病态尺寸生成过大的字体对象。
-double coverTypographyScale(PdfPageFormat pageFormat) {
-  final shortEdge = pageFormat.width < pageFormat.height
-      ? pageFormat.width
-      : pageFormat.height;
-  return (shortEdge / PdfPageFormat.a4.width).clamp(0.65, 12.0).toDouble();
+Uri? _coverLink(String raw) {
+  if (_controls.hasMatch(raw) || _whitespace.hasMatch(raw)) return null;
+  final uri = Uri.tryParse(raw);
+  return uri != null &&
+          (uri.scheme == 'https' || uri.scheme == 'http') &&
+          uri.host.isNotEmpty &&
+          uri.userInfo.isEmpty
+      ? uri
+      : null;
 }
 
-/// 保留 Unicode（包括补充平面 emoji），仅移除不可打印的控制字符。
-String _sanitize(String input) {
-  return input.replaceAll(RegExp(r'[\x00-\x08\x0B-\x1F\x7F-\x9F]'), '');
+typedef _CoverField = ({String label, String value});
+
+class _CoverContent {
+  _CoverContent(this.meta, this.font, this.emoji, this.artwork, this.pageCount,
+      TagDb? db) {
+    const empty = TagDb(namespaces: {}, tags: {}, version: '');
+    for (final raw in meta.tags) {
+      final rawTag = translateTag(raw, db ?? empty);
+      final sourceLabel = _oneLine(meta.tagNames[raw]);
+      final tag =
+          sourceLabel.isEmpty ? rawTag : translateTag(sourceLabel, db ?? empty);
+      final value = _oneLine(tag.tagZh);
+      if (value.isEmpty) continue;
+      tagCount++;
+      final label = _oneLine(tag.nsZh.isEmpty ? rawTag.nsZh : tag.nsZh);
+      if (!tagGroups.containsKey(label) && tagGroups.length == 4) continue;
+      final values = tagGroups.putIfAbsent(label, () => []);
+      if (values.length < 4) values.add(value);
+    }
+  }
+
+  final GalleryMeta meta;
+  final int? pageCount;
+  final pw.ImageProvider? artwork;
+  final pw.Font font;
+  final CoverEmojiFont? emoji;
+  final _latin = pw.Font.helvetica();
+  final _latinBold = pw.Font.helveticaBold();
+
+  String get title => _oneLine(meta.title);
+  late final String authors = (meta.authors.isNotEmpty
+          ? meta.authors
+          : BookMetadata.authorsFromTags(meta.tags))
+      .map(_oneLine)
+      .where((s) => s.isNotEmpty)
+      .toSet()
+      .join('、');
+  late final Uri? _link = _coverLink(meta.galleryUrl);
+  String? get sourceUrl => _link?.toString();
+  late final String sourceName = _oneLine(meta.sourceName).isEmpty
+      ? _link?.host ?? ''
+      : _oneLine(meta.sourceName);
+
+  late final List<_CoverField> facts = [
+    if (_oneLine(meta.category).isNotEmpty)
+      (label: '分类', value: _oneLine(meta.category)),
+    if ((pageCount ?? meta.filecount) case final int pages when pages > 0)
+      (label: '页数', value: '$pages 页'),
+    if (_coverDate(meta.posted) case final date?) (label: '发布日期', value: date),
+    if (_oneLine(meta.uploader).isNotEmpty)
+      (label: '上传者', value: _oneLine(meta.uploader)),
+    if (meta.filesize case final int bytes when bytes > 0)
+      (label: '体积', value: humanReadableSize(bytes)),
+    if (meta.rating case final double score when score.isFinite && score >= 0)
+      (
+        label: '评分',
+        value: score.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '')
+      ),
+  ];
+  final tagGroups = <String, List<String>>{};
+  int tagCount = 0;
+
+  ({List<_CoverField> rows, int hidden}) fitTags(
+      pw.Context context, double width, int lines) {
+    final rows = <_CoverField>[];
+    var hidden = tagCount;
+    for (final group in tagGroups.entries) {
+      var count = group.value.length;
+      var value = group.value.join(' · ');
+      // Prefer complete tag names. A single unusually long tag can still
+      // use the same ellipsis as a long title without concealing later tags.
+      while (count > 1 &&
+          _textLines(context, value, width, 12, lines, PdfColors.black, false)
+              .clipped) {
+        count--;
+        value = group.value.take(count).join(' · ');
+      }
+      rows.add((label: group.key, value: value));
+      hidden -= count;
+    }
+    return (rows: rows, hidden: hidden);
+  }
+
+  pw.Widget text(String value,
+          {required double size,
+          required double width,
+          int lines = 1,
+          double? minSize,
+          PdfColor color = PdfColors.black,
+          bool bold = false}) =>
+      pw.LayoutBuilder(builder: (context, constraints) {
+        final available = math.min(width, constraints!.maxWidth);
+        if (available <= 0 || value.isEmpty) return pw.SizedBox();
+        var fontSize = size;
+        var fitted =
+            _textLines(context, value, available, fontSize, lines, color, bold);
+        while (fitted.clipped && minSize != null && fontSize > minSize) {
+          fontSize = math.max(minSize, fontSize - 2);
+          fitted = _textLines(
+              context, value, available, fontSize, lines, color, bold);
+        }
+        final rows = fitted.rows;
+        if (rows.length == 1) return rows.single;
+        return pw.Column(
+            mainAxisSize: pw.MainAxisSize.min,
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: rows);
+      });
+
+  ({List<pw.Widget> rows, bool clipped}) _textLines(
+      pw.Context ctx,
+      String value,
+      double available,
+      double size,
+      int lines,
+      PdfColor color,
+      bool bold) {
+    final style = pw.TextStyle(
+        font: font,
+        fontSize: size,
+        color: color,
+        fontFallback: [bold ? _latinBold : _latin]);
+    pw.RichText line(String s) => pw.RichText(
+        text: emoji == null
+            ? pw.TextSpan(text: s, style: style)
+            : pw.TextSpan(style: style, children: emoji!.spans(s, style)),
+        softWrap: false,
+        overflow: pw.TextOverflow.clip);
+
+    // Only inspect a bounded prefix of an unusually long title or tag.
+    // Fit with the actual PDF font and emoji metrics before adding an ellipsis.
+    final cap = (available / size * 8).ceil() * lines + 1;
+    final glyphs = value.characters.take(cap + 1).toList();
+    final ellipsis = font.getFont(ctx).isRuneSupported(0x2026) ? '…' : '...';
+    bool fits(String s) =>
+        (line(s)..layout(ctx, const pw.BoxConstraints())).box!.width <=
+        available;
+    final rows = <pw.Widget>[];
+    var start = 0;
+    while (rows.length < lines && start < glyphs.length) {
+      final rest = glyphs.getRange(start, glyphs.length).join();
+      if (glyphs.length <= cap && fits(rest)) {
+        rows.add(line(rest));
+        return (rows: rows, clipped: false);
+      }
+      final last = rows.length + 1 == lines;
+      final suffix = last ? ellipsis : '';
+      String prefix(int end) =>
+          glyphs.getRange(start, end).join().trimRight() + suffix;
+      var end = start, high = math.min(cap, glyphs.length);
+      while (end < high) {
+        final mid = (end + high + 1) ~/ 2;
+        if (fits(prefix(mid))) {
+          end = mid;
+        } else {
+          high = mid - 1;
+        }
+      }
+      if (end == start) {
+        if (fits(ellipsis)) rows.add(line(ellipsis));
+        break;
+      }
+      if (!last &&
+          end < glyphs.length &&
+          _word.hasMatch(glyphs[end - 1]) &&
+          _word.hasMatch(glyphs[end])) {
+        final space = glyphs.lastIndexOf(' ', end - 1);
+        if (space > start) end = space;
+      }
+      rows.add(line(prefix(end)));
+      start = end;
+      while (start < glyphs.length && glyphs[start] == ' ') {
+        start++;
+      }
+    }
+    return (rows: rows, clipped: true);
+  }
+
+  static final _word = RegExp(r'^[a-zA-Z0-9]$');
 }
 
 class CoverBuilder {
   const CoverBuilder._();
 
-  /// 构建封面页。[font] 需支持 CJK;[tagDb] 为空时标签显示原文。
   static pw.Page buildPage({
     required GalleryMeta meta,
     required pw.Font font,
     CoverEmojiFont? emojiFont,
     TagDb? tagDb,
     PdfPageFormat pageFormat = PdfPageFormat.a4,
+    pw.ImageProvider? artwork,
+    int? pageCount,
   }) {
-    final scale = coverTypographyScale(pageFormat);
-    double scaled(double value) => value * scale;
-    // 关键:CJK 回退字体(如 DroidSansFallback)通常不含拉丁字形,
-    // pw.Text 遇到不支持的字符会静默丢弃 → 必须提供 fontFallback。
-    // 拉丁/ASCII 由内建 Helvetica 兜底,CJK 仍走 [font]。
-    final style = (double size, {PdfColor? color}) => pw.TextStyle(
-          font: font,
-          fontFallback: [pw.Font.helvetica()],
-          fontSize: size,
-          color: color ?? PdfColors.black,
-        );
-
-    pw.Widget text(String value, {required pw.TextStyle style}) =>
-        emojiFont == null
-            ? pw.Text(value, style: style)
-            : pw.RichText(
-                text: pw.TextSpan(
-                  style: style,
-                  children: emojiFont.spans(value, style),
-                ),
-              );
-
-    final metaLines = <String>[
-      if (meta.uploader != null && meta.uploader!.isNotEmpty)
-        '上传者: ${_sanitize(meta.uploader!)}',
-      '发布时间: ${_formatDate(meta.posted)}',
-      if (meta.filecount != null) '页数: ${meta.filecount}',
-      if (meta.filesize != null) '体积: ${humanReadableSize(meta.filesize!)}',
-      if (meta.rating != null) '评分: ${meta.rating}',
-      if (meta.category != null) '分类: ${_sanitize(meta.category!)}',
-    ];
-
-    final tagLines = <String>[];
-    if (tagDb != null && meta.tags.isNotEmpty) {
-      for (final (_, items) in groupByNamespace(meta.tags, tagDb)) {
-        final nsZh = items.first.nsZh;
-        final label = items.first.ns.isEmpty ? '(无命名空间)' : nsZh;
-        final joined = items.map((t) => _sanitize(t.tagZh)).join(', ');
-        tagLines.add('${_sanitize(label)}: $joined');
-      }
-    } else if (meta.tags.isNotEmpty) {
-      tagLines.add(_sanitize(meta.tags.join(', ')));
-    }
-
+    final content =
+        _CoverContent(meta, font, emojiFont, artwork, pageCount, tagDb);
+    final scale = _pageScale(pageFormat);
+    final width = math.min(1000.0, pageFormat.width / scale);
+    final height = math.min(940.0, pageFormat.height / scale);
     return pw.Page(
-      pageFormat: pageFormat,
-      margin: pw.EdgeInsets.all(
-        (pageFormat.width < pageFormat.height
-                ? pageFormat.width
-                : pageFormat.height) *
-            0.06,
-      ),
-      build: (ctx) => pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          text(_sanitize(meta.title), style: style(scaled(20))),
-          pw.SizedBox(height: scaled(6)),
-          pw.Text(
-            meta.galleryUrl,
-            style: style(scaled(9), color: PdfColors.grey700),
-          ),
-          pw.SizedBox(height: scaled(10)),
-          pw.Divider(),
-          for (final line in metaLines) ...[
-            pw.SizedBox(height: scaled(2)),
-            text(line, style: style(scaled(9.5))),
-          ],
-          pw.SizedBox(height: scaled(10)),
-          pw.Divider(),
-          pw.SizedBox(height: scaled(6)),
-          pw.Text(
-            '标签 (${meta.tags.length})',
-            style: style(scaled(11)),
-          ),
-          pw.SizedBox(height: scaled(4)),
-          for (final line in tagLines) ...[
-            pw.SizedBox(height: scaled(2)),
-            text(line, style: style(scaled(8.5))),
-          ],
-        ],
-      ),
-    );
+        pageFormat: pageFormat,
+        margin: pw.EdgeInsets.zero,
+        build: (context) => pw.Align(
+            alignment: pageFormat.height > height * scale * 1.5
+                ? pw.Alignment.topCenter
+                : pw.Alignment.center,
+            child: pw.SizedBox(
+                width: width * scale,
+                height: height * scale,
+                child: pw.FittedBox(
+                    child: pw.SizedBox(
+                        width: width,
+                        height: height,
+                        child: _buildCoverLayout(
+                            content, context, width, height))))));
   }
 }

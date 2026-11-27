@@ -141,6 +141,49 @@ void main() {
     expect(normalize.value, isTrue);
   });
 
+  testWidgets('自动切换连接开关默认关闭、独立可见并持久化', (tester) async {
+    final autoSwitch = find.byKey(const ValueKey('autoRouteSwitch'));
+    final saveButton = find.ancestor(
+      of: find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
+      matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+    );
+    Future<void> openPage(Key key) async {
+      await tester.pumpWidget(MaterialApp(key: key, home: const SettingsPage()));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        autoSwitch,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(autoSwitch);
+      await tester.pumpAndSettle();
+    }
+
+    await openPage(const ValueKey('initial'));
+    expect(find.text('自动切换连接'), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(autoSwitch).value, isFalse);
+    expect(tester.widget<ButtonStyleButton>(saveButton).onPressed, isNull);
+    expect(Config.load().settings.sourceDirectEnabled, isFalse);
+
+    await tester.tap(autoSwitch);
+    await tester.pump();
+    expect(tester.widget<SwitchListTile>(autoSwitch).value, isTrue);
+    expect(tester.widget<ButtonStyleButton>(saveButton).onPressed, isNotNull);
+
+    await tester.tap(saveButton);
+    for (var i = 0; i < 60 && !Config.load().settings.autoRoute; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    await tester.pumpAndSettle();
+    expect(Config.load().settings.autoRoute, isTrue);
+    expect(tester.widget<ButtonStyleButton>(saveButton).onPressed, isNull);
+
+    await openPage(const ValueKey('reloaded'));
+    expect(tester.widget<SwitchListTile>(autoSwitch).value, isTrue);
+    expect(tester.widget<ButtonStyleButton>(saveButton).onPressed, isNull);
+  });
+
   testWidgets(
     'request interval bounds retain precision and fixed values and reject invalid drafts',
     (tester) async {
@@ -890,6 +933,111 @@ void main() {
     expect(find.text('已恢复图源'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('自定义加密 DNS 校验、测试与切回保留', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 4200);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final seed = AppSettings(
+      sourceDirectEnabled: false,
+      directSourceUrls: const ['https://repo.example/ehentai.js'],
+    );
+    await tester.runAsync(() => Config(settings: seed).save());
+    final pending = <Completer<Duration>>[];
+    final tested = <DirectDnsProvider>[];
+    await tester.pumpWidget(MaterialApp(
+      home: SettingsPage(
+        directSourceCatalogStream: () => const Stream.empty(),
+        directDnsTester: (p) {
+          tested.add(p);
+          final c = Completer<Duration>();
+          pending.add(c);
+          return c.future;
+        },
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final directSwitch = find.byKey(const ValueKey('sourceDirectSwitch'));
+    final dnsChoice = find.byKey(const ValueKey('directDnsChoice'));
+    final testBtn = find.byKey(const ValueKey('testDirectDnsButton'));
+    final urlField = find.byKey(const ValueKey('directDnsCustomUrl'));
+    final ipField = find.byKey(const ValueKey('directDnsBootstrapIps'));
+    void clearBar() => ScaffoldMessenger.of(
+      tester.element(find.byType(SettingsPage)),
+    ).clearSnackBars();
+    Future<void> act(Finder f, [String? text]) async {
+      await tester.ensureVisible(f);
+      await tester.pump();
+      await (text == null ? tester.tap(f) : tester.enterText(f, text));
+      await tester.pump();
+    }
+    Future<void> pickDns(String from, String to) async {
+      await tester.ensureVisible(dnsChoice);
+      await tester.pump();
+      await tester.tap(find.text(from).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text(to).last);
+      await tester.pumpAndSettle();
+    }
+    Future<void> saveUntil(bool Function(AppSettings s) ok) async {
+      await tester.tap(find.text('保存'));
+      for (var i = 0; i < 60 && !ok(Config.load().settings); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      clearBar();
+      await tester.pumpAndSettle();
+    }
+    await tester.ensureVisible(directSwitch);
+    await tester.pumpAndSettle();
+    expect(testBtn, findsNothing);
+    await act(directSwitch);
+    await tester.pumpAndSettle();
+    expect(testBtn, findsOneWidget);
+    expect(tested, isEmpty);
+    await pickDns('阿里公共 DNS（默认）', '自定义 DoH');
+    await act(urlField, 'https://u:sec@bad.example/dns-query');
+    await act(ipField, 'bad-ip');
+    expect(find.text('DoH 地址不能包含用户名或密码'), findsOneWidget);
+    await act(testBtn);
+    expect(tested, isEmpty);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(Config.load().settings.sourceDirectEnabled, isFalse);
+    clearBar();
+    await act(urlField, 'https://doh.example/resolve?ct=1');
+    await act(ipField, '223.5.5.5, 2400:3200::1');
+    await act(testBtn);
+    expect(tested.single.bootstrapIps, ['223.5.5.5', '2400:3200::1']);
+    expect(Config.load().settings.sourceDirectEnabled, isFalse);
+    pending.removeLast().complete(const Duration(milliseconds: 42));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('42 ms'), findsOneWidget);
+    await saveUntil((s) => s.sourceDirectEnabled && s.directDns.isCustom);
+    await act(urlField, 'http://broken');
+    await pickDns('自定义 DoH', '腾讯 DNSPod');
+    await act(testBtn);
+    await pickDns('腾讯 DNSPod', '360 安全 DNS');
+    pending.removeLast().completeError(Exception('https://u:p@s.example?k=1'));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('directDnsTestStatus')), findsNothing);
+    await act(testBtn);
+    pending.removeLast().completeError(Exception('https://u:p@doh.example/dns-query?token=xyz timeout'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('timeout'), findsOneWidget);
+    expect(find.textContaining('u:p'), findsNothing);
+    expect(find.textContaining('xyz'), findsNothing);
+    await saveUntil((s) => s.directDns == DirectDnsProvider.dns360);
+    expect(Config.load().settings.savedCustomDns?.url, 'https://doh.example/resolve?ct=1');
+    await pickDns('360 安全 DNS', '自定义 DoH');
+    await act(directSwitch);
+    await tester.pumpAndSettle();
+    await saveUntil((s) => !s.sourceDirectEnabled);
+    expect(Config.load().settings.savedCustomDns?.url, 'https://doh.example/resolve?ct=1');
     expect(tester.takeException(), isNull);
   });
 }

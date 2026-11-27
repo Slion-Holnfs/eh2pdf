@@ -24,11 +24,18 @@ import 'theme_page.dart';
 import 'workspace_page.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, this.directSourceCatalogStream});
+  const SettingsPage({
+    super.key,
+    this.directSourceCatalogStream,
+    this.directDnsTester,
+  });
 
   /// 可选的直连图源目录流工厂（供测试注入）；未提供时订阅
   /// [VeneraLibrary.instance.watchCatalogPreview]。
   final Stream<List<DirectSourceOption>> Function()? directSourceCatalogStream;
+
+  /// 可选的直连 DNS 测试函数（供测试注入）；未提供时调用 [testDirectDns]。
+  final Future<Duration> Function(DirectDnsProvider provider)? directDnsTester;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -44,9 +51,31 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _cjkFont;
   late final TextEditingController _userAgent;
   late final TextEditingController _globalProxy;
+  late bool _autoRoute;
+  static const String _customDnsKey = 'custom';
+  static final List<({DirectDnsProvider provider, String label})>
+  _directDnsPresets = [
+    (provider: DirectDnsProvider.alidns, label: '阿里公共 DNS（默认）'),
+    (provider: DirectDnsProvider.dnspod, label: '腾讯 DNSPod'),
+    (provider: DirectDnsProvider.dns360, label: '360 安全 DNS'),
+    (provider: DirectDnsProvider.adguard, label: 'AdGuard DNS（无过滤）'),
+    (provider: DirectDnsProvider.cloudflare, label: 'Cloudflare'),
+    (provider: DirectDnsProvider.google, label: 'Google'),
+  ];
+
   late bool _sourceDirectEnabled;
   late List<String> _directSourceUrls;
-  late DirectDnsProvider _directDns;
+  late String _directDnsKey;
+  late String _persistedDirectDnsKey;
+  DirectDnsProvider? _savedCustomDns;
+  late final TextEditingController _customDnsUrl;
+  late final TextEditingController _customDnsBootstrapIps;
+  bool _customDnsUrlTouched = false;
+  bool _showCustomDnsErrors = false;
+  bool _suppressCustomDnsDraftChange = false;
+  int _dnsTestGeneration = 0;
+  bool _dnsTestInProgress = false;
+  ({bool ok, String message})? _dnsTestResult;
   late final ValueNotifier<DirectSourceCatalogState> _catalogState;
   StreamSubscription<List<DirectSourceOption>>? _catalogSub;
   late bool _preferJapaneseTitle;
@@ -84,9 +113,21 @@ class _SettingsPageState extends State<SettingsPage> {
     _cjkFont = TextEditingController(text: s.cjkFont ?? '');
     _userAgent = TextEditingController(text: s.userAgent ?? '');
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
+    _autoRoute = s.autoRoute;
     _sourceDirectEnabled = s.sourceDirectEnabled;
     _directSourceUrls = normalizeDirectSourceUrls(s.directSourceUrls);
-    _directDns = s.directDns;
+    _directDnsKey = _dnsKeyFor(s.directDns);
+    _persistedDirectDnsKey = _directDnsKey;
+    final initialCustomDns = s.directDns.isCustom
+        ? s.directDns
+        : s.savedCustomDns;
+    _savedCustomDns = initialCustomDns;
+    _customDnsUrl = TextEditingController(text: initialCustomDns?.url ?? '');
+    _customDnsBootstrapIps = TextEditingController(
+      text: initialCustomDns == null
+          ? ''
+          : initialCustomDns.bootstrapIps.join(', '),
+    );
     _catalogState = ValueNotifier<DirectSourceCatalogState>(
       const DirectSourceCatalogState(),
     );
@@ -117,6 +158,8 @@ class _SettingsPageState extends State<SettingsPage> {
     ]) {
       controller.addListener(_onDraftChanged);
     }
+    _customDnsUrl.addListener(_onCustomDnsUrlChanged);
+    _customDnsBootstrapIps.addListener(_onCustomDnsBootstrapIpsChanged);
     // 异步载入本地 EhTagTranslation 版本(设置页展示)
     TagDb.loadOrNull(Config.dataDirPath).then((db) {
       if (!mounted) return;
@@ -129,6 +172,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _dnsTestGeneration++;
     _catalogSub?.cancel();
     _catalogState.dispose();
     _downloadDir.dispose();
@@ -140,11 +184,62 @@ class _SettingsPageState extends State<SettingsPage> {
     _cjkFont.dispose();
     _userAgent.dispose();
     _globalProxy.dispose();
+    _customDnsUrl.dispose();
+    _customDnsBootstrapIps.dispose();
     super.dispose();
   }
 
   void _onDraftChanged() {
     if (mounted) setState(() {});
+  }
+
+  bool get _isCustomDnsSelected => _directDnsKey == _customDnsKey;
+
+  static DirectDnsProvider? _presetByKey(String key) {
+    for (final entry in _directDnsPresets) {
+      if (entry.provider.name == key) return entry.provider;
+    }
+    return null;
+  }
+
+  static String _dnsKeyFor(DirectDnsProvider provider) {
+    if (provider.isCustom) return _customDnsKey;
+    return _presetByKey(provider.name)?.name ?? DirectDnsProvider.alidns.name;
+  }
+
+  void _invalidateDnsTest() {
+    _dnsTestGeneration++;
+    _dnsTestInProgress = false;
+    _dnsTestResult = null;
+  }
+
+  void _onCustomDnsUrlChanged() {
+    if (_suppressCustomDnsDraftChange) return;
+    _customDnsUrlTouched = true;
+    if (_dnsTestInProgress || _dnsTestResult != null) {
+      _invalidateDnsTest();
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _onCustomDnsBootstrapIpsChanged() {
+    if (_suppressCustomDnsDraftChange) return;
+    if (_dnsTestInProgress || _dnsTestResult != null) {
+      _invalidateDnsTest();
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _onDirectDnsChanged(String? value) {
+    final nextKey = value ?? DirectDnsProvider.alidns.name;
+    if (nextKey == _directDnsKey) return;
+    setState(() {
+      _directDnsKey = nextKey;
+      _invalidateDnsTest();
+      if (!_isCustomDnsSelected) {
+        _showCustomDnsErrors = false;
+      }
+    });
   }
 
   static String _trimText(String? raw) => raw?.trim() ?? '';
@@ -229,7 +324,13 @@ class _SettingsPageState extends State<SettingsPage> {
     if (enabled) {
       _ensureCatalogSubscribed();
     }
-    setState(() => _sourceDirectEnabled = enabled);
+    setState(() {
+      _sourceDirectEnabled = enabled;
+      _invalidateDnsTest();
+      if (!enabled) {
+        _showCustomDnsErrors = false;
+      }
+    });
   }
 
   Future<void> _openDirectSourcePicker() async {
@@ -271,30 +372,245 @@ class _SettingsPageState extends State<SettingsPage> {
     return '已选 ${_directSourceUrls.length} 个$offlineNote：$preview';
   }
 
-  String _draftSnapshot({String? jitterMin, String? jitterMax}) => jsonEncode({
-    'downloadDir': _downloadDir.text,
-    'cacheDir': _cacheDir.text,
-    'retry': _retry.text,
-    'timeout': _timeout.text,
-    'jitterMin': jitterMin ?? _jitterMin.text,
-    'jitterMax': jitterMax ?? _jitterMax.text,
-    'cjkFont': _cjkFont.text,
-    'userAgent': _userAgent.text,
-    'globalProxy': _globalProxy.text,
-    'sourceDirectEnabled': _sourceDirectEnabled,
-    'directSourceUrls': List<String>.of(_directSourceUrls)..sort(),
-    'directDns': _directDns.name,
-    'preferJapaneseTitle': _preferJapaneseTitle,
-    'tagDbAutoHours': _tagDbAutoHours,
-    'maxConcurrency': _maxConcurrency,
-    'directConcurrency': _directConcurrency,
-    'packConcurrency': _packConcurrency,
-    'clearCacheOnExit': _clearCacheOnExit,
-    'jpegQuality': _jpegQuality,
-    'normalizeImageSize': _normalizeImageSize,
-    'pdfEncryption': _pdfEncryption,
-    'logLevel': _logLevel,
-  });
+  static List<String> _parseBootstrapIps(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const [];
+    return trimmed
+        .split(RegExp(r'[\s,，]+'))
+        .where((part) => part.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  static String _describeCustomDnsUrlError(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null || uri.scheme.toLowerCase() != 'https') {
+      return '请使用 https:// 开头的 DoH 地址';
+    }
+    if (uri.userInfo.isNotEmpty) {
+      return 'DoH 地址不能包含用户名或密码';
+    }
+    if (uri.host.isEmpty) {
+      return '请输入有效的 DoH 主机地址';
+    }
+    if (uri.hasFragment) {
+      return 'DoH 地址不能包含 # 片段标识';
+    }
+    return '请输入有效的 HTTPS DoH 地址';
+  }
+
+  static String _describeBootstrapIpsError(List<String> ips) {
+    for (final ip in ips) {
+      if (InternetAddress.tryParse(ip) == null) {
+        return '请输入有效的 IPv4 或 IPv6 地址，多个地址用空格或逗号分隔';
+      }
+    }
+    return '引导 IP 无效，请检查所填 IPv4 或 IPv6 地址';
+  }
+
+  ({DirectDnsProvider? provider, String? urlError, String? ipsError})
+  _evaluateCustomDns({
+    bool requireUrl = false,
+    String? rawUrlOverride,
+    String? rawIpsOverride,
+  }) {
+    final rawUrl = (rawUrlOverride ?? _customDnsUrl.text).trim();
+    final rawIps = _parseBootstrapIps(
+      rawIpsOverride ?? _customDnsBootstrapIps.text,
+    );
+    String? urlError;
+    String? ipsError;
+    DirectDnsProvider? urlOnlyProvider;
+
+    if (rawUrl.isEmpty) {
+      if (requireUrl) {
+        urlError = '请输入 HTTPS DoH 地址';
+      }
+    } else {
+      try {
+        urlOnlyProvider = DirectDnsProvider.custom(rawUrl);
+      } on FormatException {
+        urlError = _describeCustomDnsUrlError(rawUrl);
+      }
+    }
+
+    if (rawIps.isNotEmpty) {
+      if (urlOnlyProvider != null) {
+        try {
+          final full = DirectDnsProvider.custom(rawUrl, bootstrapIps: rawIps);
+          return (provider: full, urlError: null, ipsError: null);
+        } on FormatException {
+          ipsError = _describeBootstrapIpsError(rawIps);
+          return (provider: null, urlError: null, ipsError: ipsError);
+        }
+      }
+      try {
+        DirectDnsProvider.custom(
+          'https://dns.example/dns-query',
+          bootstrapIps: rawIps,
+        );
+      } on FormatException {
+        ipsError = _describeBootstrapIpsError(rawIps);
+      }
+      return (provider: null, urlError: urlError, ipsError: ipsError);
+    }
+
+    return (provider: urlOnlyProvider, urlError: urlError, ipsError: null);
+  }
+
+  static String _sanitizeDnsTestError(Object error) {
+    var text = error.toString();
+    text = text
+        .replaceAll(RegExp(r'[\r\n\t]+'), ' ')
+        .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '')
+        .trim();
+    text = text.replaceAllMapped(
+      RegExp(
+        r'([a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^\s/?#]*@)?([^\s/?#]*)([^\s?#]*)(?:\?[^\s#]*)?(?:#[^\s]*)?',
+      ),
+      (match) => '${match.group(1)}${match.group(2)}${match.group(3)}',
+    );
+    text = text.replaceAllMapped(
+      RegExp(
+        r'\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/=]+',
+        caseSensitive: false,
+      ),
+      (match) => '${match.group(1)} [已隐藏]',
+    );
+    text = text.replaceAllMapped(
+      RegExp(
+        r'\b(password|passwd|pwd|secret|token|api[_-]?key|authorization)\s*[:=]\s*[^\s,;]+',
+        caseSensitive: false,
+      ),
+      (match) => '${match.group(1)}=[已隐藏]',
+    );
+    text = text
+        .replaceFirst(
+          RegExp(
+            r'^(?:Exception|StateError|FormatException|HttpException|SocketException|TlsException|HandshakeException|TimeoutException)\s*:\s*',
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
+    if (text.isEmpty) return 'DNS 请求失败';
+    const maxLen = 160;
+    if (text.length > maxLen) {
+      return '${text.substring(0, maxLen)}...';
+    }
+    return text;
+  }
+
+  Future<void> _testDirectDns() async {
+    if (_dnsTestInProgress) return;
+    final DirectDnsProvider? provider;
+    if (_isCustomDnsSelected) {
+      final eval = _evaluateCustomDns(requireUrl: true);
+      provider = eval.provider;
+      if (provider == null) {
+        setState(() {
+          _showCustomDnsErrors = true;
+          _invalidateDnsTest();
+        });
+        return;
+      }
+    } else {
+      provider = _presetByKey(_directDnsKey) ?? DirectDnsProvider.alidns;
+    }
+
+    final generation = ++_dnsTestGeneration;
+    setState(() {
+      _dnsTestInProgress = true;
+      _dnsTestResult = null;
+    });
+
+    try {
+      final tester = widget.directDnsTester ?? testDirectDns;
+      final elapsed = await tester(provider);
+      if (!mounted || generation != _dnsTestGeneration) return;
+      final ms = elapsed.inMilliseconds < 0 ? 0 : elapsed.inMilliseconds;
+      setState(() {
+        _dnsTestInProgress = false;
+        _dnsTestResult = (ok: true, message: '测试通过 · $ms ms');
+      });
+    } catch (error, stackTrace) {
+      if (!mounted || generation != _dnsTestGeneration) return;
+      final reason = _sanitizeDnsTestError(error);
+      Diagnostics.handled(
+        'settings',
+        '测试直连 DNS',
+        reason,
+        stackTrace,
+        sensitive: true,
+      );
+      setState(() {
+        _dnsTestInProgress = false;
+        _dnsTestResult = (ok: false, message: '测试失败 · $reason');
+      });
+    }
+  }
+
+  String _draftSnapshot({
+    String? jitterMin,
+    String? jitterMax,
+    String? customDnsUrl,
+    String? customDnsBootstrapIps,
+    DirectDnsProvider? savedCustomDns,
+    bool overrideSavedCustomDns = false,
+    String? persistedDirectDnsKey,
+  }) {
+    final effectiveUrlText = customDnsUrl ?? _customDnsUrl.text;
+    final effectiveIpsText =
+        customDnsBootstrapIps ?? _customDnsBootstrapIps.text;
+    final effectiveSavedCustomBase = overrideSavedCustomDns
+        ? savedCustomDns
+        : _savedCustomDns;
+    final customEval = _evaluateCustomDns(
+      rawUrlOverride: effectiveUrlText,
+      rawIpsOverride: effectiveIpsText,
+    );
+    final effectiveSavedCustom =
+        customEval.provider ?? effectiveSavedCustomBase;
+    final fallbackPersistedKey =
+        persistedDirectDnsKey ?? _persistedDirectDnsKey;
+    final effectiveDirectDnsKey =
+        !_sourceDirectEnabled &&
+            _isCustomDnsSelected &&
+            customEval.provider == null
+        ? fallbackPersistedKey
+        : _directDnsKey;
+    return jsonEncode({
+      'downloadDir': _downloadDir.text,
+      'cacheDir': _cacheDir.text,
+      'retry': _retry.text,
+      'timeout': _timeout.text,
+      'jitterMin': jitterMin ?? _jitterMin.text,
+      'jitterMax': jitterMax ?? _jitterMax.text,
+      'cjkFont': _cjkFont.text,
+      'userAgent': _userAgent.text,
+      'globalProxy': _globalProxy.text,
+      'autoRoute': _autoRoute,
+      'sourceDirectEnabled': _sourceDirectEnabled,
+      'directSourceUrls': List<String>.of(_directSourceUrls)..sort(),
+      'directDns': effectiveDirectDnsKey,
+      if (_sourceDirectEnabled && _isCustomDnsSelected) ...{
+        'customDnsUrl': effectiveUrlText,
+        'customDnsBootstrapIps': effectiveIpsText,
+      } else ...{
+        'savedCustomDnsUrl': effectiveSavedCustom?.url,
+        'savedCustomDnsBootstrapIps': effectiveSavedCustom?.bootstrapIps,
+      },
+      'preferJapaneseTitle': _preferJapaneseTitle,
+      'tagDbAutoHours': _tagDbAutoHours,
+      'maxConcurrency': _maxConcurrency,
+      'directConcurrency': _directConcurrency,
+      'packConcurrency': _packConcurrency,
+      'clearCacheOnExit': _clearCacheOnExit,
+      'jpegQuality': _jpegQuality,
+      'normalizeImageSize': _normalizeImageSize,
+      'pdfEncryption': _pdfEncryption,
+      'logLevel': _logLevel,
+    });
+  }
 
   bool get _hasUnsavedChanges => _draftSnapshot() != _savedDraft;
 
@@ -399,14 +715,42 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       return false;
     }
+    final customDnsEval = _evaluateCustomDns(
+      requireUrl: _sourceDirectEnabled && _isCustomDnsSelected,
+    );
+    if (_sourceDirectEnabled &&
+        _isCustomDnsSelected &&
+        customDnsEval.provider == null) {
+      if (mounted) {
+        setState(() => _showCustomDnsErrors = true);
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('请先修正自定义 DNS 配置后再保存')),
+          );
+      }
+      return false;
+    }
     final intervalMin = interval.min;
     final intervalMax = interval.max;
     final submittedMinText = _jitterMin.text;
     final submittedMaxText = _jitterMax.text;
+    final submittedCustomUrl = _customDnsUrl.text;
+    final submittedCustomIps = _customDnsBootstrapIps.text;
     final shouldNormalizeInterval = intervalMin == null || intervalMax == null;
     try {
       final cfg = Config.load();
       final s = cfg.settings;
+      final validCustomFromDraft = customDnsEval.provider;
+      final resolvedSavedCustom =
+          validCustomFromDraft ?? _savedCustomDns ?? s.savedCustomDns;
+      final DirectDnsProvider resolvedDirectDns;
+      if (_isCustomDnsSelected) {
+        resolvedDirectDns = validCustomFromDraft ?? s.directDns;
+      } else {
+        resolvedDirectDns =
+            _presetByKey(_directDnsKey) ?? DirectDnsProvider.alidns;
+      }
       final updated = AppSettings(
         processing: s.processing,
         downloadDir: configuredFolderPath(_downloadDir.text),
@@ -441,11 +785,13 @@ class _SettingsPageState extends State<SettingsPage> {
             : _globalProxy.text.trim(),
         sourceDirectEnabled: _sourceDirectEnabled,
         directSourceUrls: List<String>.unmodifiable(_directSourceUrls),
-        directDns: _directDns,
+        directDns: resolvedDirectDns,
+        savedCustomDns: resolvedSavedCustom,
         // 域名前置已从产品设置中移除；保存时关闭历史配置，避免隐藏开关
         // 继续影响网络行为。
         domainFronting: false,
         preferJapaneseTitle: _preferJapaneseTitle,
+        autoRoute: _autoRoute,
         tagDbAutoUpdateHours: _tagDbAutoHours,
         enablePreview: s.enablePreview,
         themeMode: s.themeMode,
@@ -463,9 +809,21 @@ class _SettingsPageState extends State<SettingsPage> {
       final plannedMaxText = savedJitter != null
           ? _formatIntervalSeconds(savedJitter.last)
           : submittedMaxText;
+      final plannedCustomUrl = validCustomFromDraft != null
+          ? validCustomFromDraft.url
+          : submittedCustomUrl;
+      final plannedCustomIps = validCustomFromDraft != null
+          ? validCustomFromDraft.bootstrapIps.join(', ')
+          : submittedCustomIps;
+      final persistedDnsKey = _dnsKeyFor(resolvedDirectDns);
       final submittedDraft = _draftSnapshot(
         jitterMin: plannedMinText,
         jitterMax: plannedMaxText,
+        customDnsUrl: plannedCustomUrl,
+        customDnsBootstrapIps: plannedCustomIps,
+        savedCustomDns: resolvedSavedCustom,
+        overrideSavedCustomDns: true,
+        persistedDirectDnsKey: persistedDnsKey,
       );
       await Config(
         accounts: cfg.accounts,
@@ -485,7 +843,26 @@ class _SettingsPageState extends State<SettingsPage> {
             _jitterMax.text = plannedMaxText;
           }
         }
-        setState(() => _savedDraft = submittedDraft);
+        if (validCustomFromDraft != null &&
+            _customDnsUrl.text == submittedCustomUrl &&
+            _customDnsBootstrapIps.text == submittedCustomIps) {
+          _suppressCustomDnsDraftChange = true;
+          try {
+            if (_customDnsUrl.text != plannedCustomUrl) {
+              _customDnsUrl.text = plannedCustomUrl;
+            }
+            if (_customDnsBootstrapIps.text != plannedCustomIps) {
+              _customDnsBootstrapIps.text = plannedCustomIps;
+            }
+          } finally {
+            _suppressCustomDnsDraftChange = false;
+          }
+        }
+        setState(() {
+          _savedCustomDns = resolvedSavedCustom;
+          _persistedDirectDnsKey = persistedDnsKey;
+          _savedDraft = submittedDraft;
+        });
         if (showSuccess) {
           ScaffoldMessenger.of(context)
               .showSnackBar(const SnackBar(content: Text('设置已保存')));
@@ -818,6 +1195,16 @@ class _SettingsPageState extends State<SettingsPage> {
           WorkspaceSection(
             title: '网络与请求',
             children: [
+              SwitchListTile(
+                key: const ValueKey('autoRouteSwitch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('自动切换连接'),
+                subtitle: const Text(
+                  '先尝试当前系统代理或系统网络（未开启图源直连也生效），不可达时对所选直连图源回退加密 DNS/ECH。手动配置的账号与全局代理优先。',
+                ),
+                value: _autoRoute,
+                onChanged: (value) => setState(() => _autoRoute = value),
+              ),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -850,8 +1237,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: const Text('图源直连'),
                 subtitle: Text(
                   !_sourceDirectEnabled && _directSourceUrls.isNotEmpty
-                      ? '已保留 ${_directSourceUrls.length} 个已选图源，重新开启后恢复；所选源使用加密 DNS，支持 ECH 的域名启用 ECH，绕过全局代理'
-                      : '所选源使用加密 DNS，支持 ECH 的域名启用 ECH，绕过全局代理；账号独立代理优先，浏览器登录使用系统网络',
+                      ? '已保留 ${_directSourceUrls.length} 个已选图源，重新开启后恢复。所选源可使用加密 DNS，支持 ECH 的域名启用 ECH，未开启自动切换连接时固定直连并绕过全局代理。'
+                      : '所选源可使用加密 DNS，支持 ECH 的域名启用 ECH，未开启自动切换连接时固定直连并绕过全局代理。账号独立代理优先，浏览器登录使用系统网络。',
                 ),
                 value: _sourceDirectEnabled,
                 onChanged: _toggleSourceDirect,
@@ -878,32 +1265,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     onTap: _openDirectSourcePicker,
                   ),
                 ),
-                ChoiceField<DirectDnsProvider>(
-                  key: const ValueKey('directDnsChoice'),
-                  initialValue: _directDns,
-                  decoration: const InputDecoration(
-                    labelText: '加密 DNS',
-                    helperText: '仅作用于所选直连图源；账号独立代理优先，浏览器登录使用系统网络。',
-                    helperMaxLines: 3,
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: DirectDnsProvider.alidns,
-                      child: Text('阿里公共 DNS（默认）'),
-                    ),
-                    DropdownMenuItem(
-                      value: DirectDnsProvider.cloudflare,
-                      child: Text('Cloudflare'),
-                    ),
-                    DropdownMenuItem(
-                      value: DirectDnsProvider.google,
-                      child: Text('Google'),
-                    ),
-                  ],
-                  onChanged: (value) => setState(
-                    () => _directDns = value ?? DirectDnsProvider.alidns,
-                  ),
-                ),
+                _buildDirectDnsControls(context),
               ],
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -979,6 +1341,127 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildDirectDnsControls(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final customDnsEval = _isCustomDnsSelected
+        ? _evaluateCustomDns(
+            requireUrl: _showCustomDnsErrors || _customDnsUrlTouched,
+          )
+        : null;
+    final testResult = _dnsTestResult;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ChoiceField<String>(
+          key: const ValueKey('directDnsChoice'),
+          initialValue: _directDnsKey,
+          decoration: const InputDecoration(
+            labelText: '加密 DNS',
+            helperText: '仅作用于所选直连图源，账号独立代理优先，浏览器登录使用系统网络。',
+            helperMaxLines: 3,
+          ),
+          items: [
+            for (final preset in _directDnsPresets)
+              DropdownMenuItem<String>(
+                value: preset.provider.name,
+                child: Text(preset.label),
+              ),
+            const DropdownMenuItem<String>(
+              value: _customDnsKey,
+              child: Text('自定义 DoH'),
+            ),
+          ],
+          onChanged: _onDirectDnsChanged,
+        ),
+        if (_isCustomDnsSelected) ...[
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('directDnsCustomUrl'),
+            controller: _customDnsUrl,
+            autocorrect: false,
+            enableSuggestions: false,
+            keyboardType: TextInputType.url,
+            textInputAction: TextInputAction.next,
+            decoration: InputDecoration(
+              labelText: '自定义 DoH 地址',
+              hintText: 'https://dns.example.com/dns-query',
+              hintMaxLines: 2,
+              helperText: '仅支持 HTTPS，省略路径时默认 /dns-query，可附带查询参数',
+              helperMaxLines: 2,
+              errorText: customDnsEval?.urlError,
+              errorMaxLines: 2,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('directDnsBootstrapIps'),
+            controller: _customDnsBootstrapIps,
+            autocorrect: false,
+            enableSuggestions: false,
+            keyboardType: TextInputType.text,
+            minLines: 1,
+            maxLines: 2,
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              labelText: '引导 IP（可选）',
+              hintText: '223.5.5.5, 2400:3200::1',
+              hintMaxLines: 2,
+              helperText: '填写 DoH 主机对应的 IPv4 或 IPv6，多个地址用空格或逗号分隔',
+              helperMaxLines: 2,
+              errorText: customDnsEval?.ipsError,
+              errorMaxLines: 2,
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton.icon(
+            key: const ValueKey('testDirectDnsButton'),
+            onPressed: _dnsTestInProgress ? null : _testDirectDns,
+            icon: _dnsTestInProgress
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.network_check_outlined, size: 18),
+            label: Text(_dnsTestInProgress ? '测试中...' : '测试 DNS'),
+          ),
+        ),
+        if (testResult != null) ...[
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                testResult.ok
+                    ? Icons.check_circle_outline
+                    : Icons.error_outline,
+                size: 18,
+                color: testResult.ok ? colorScheme.primary : colorScheme.error,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  testResult.message,
+                  key: const ValueKey('directDnsTestStatus'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: testResult.ok
+                        ? colorScheme.onSurfaceVariant
+                        : colorScheme.error,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 

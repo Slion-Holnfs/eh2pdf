@@ -22,6 +22,90 @@ void main() {
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 
+  testWidgets('EhViewer 直连开关独立保存、重建持久且不改动已存直连图源', (tester) async {
+    final savedUrls = [
+      veneraStorageUrl(officialGalleryScript),
+      'https://repo.example/jm.js',
+    ];
+    await tester.runAsync(
+      () async => Config(
+        settings: AppSettings(
+          sourceDirectEnabled: false,
+          ehViewerDirect: false,
+          directSourceUrls: savedUrls,
+          directDns: DirectDnsProvider.google,
+        ),
+      ).save(),
+    );
+
+    Future<Finder> mountAndFindSwitch(String key) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey(key),
+          home: SettingsPage(
+            directSourceCatalogStream: () =>
+                const Stream<List<DirectSourceOption>>.empty(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final switchFinder = find.byKey(const ValueKey('ehViewerDirectSwitch'));
+      await tester.scrollUntilVisible(
+        switchFinder,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(switchFinder);
+      await tester.pumpAndSettle();
+      return find.descendant(
+        of: switchFinder,
+        matching: find.byType(Switch),
+        matchRoot: true,
+      );
+    }
+
+    Future<void> saveAndSettle() async {
+      await tester.tap(
+        find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    var ehSwitch = await mountAndFindSwitch('initial');
+    expect(tester.widget<Switch>(ehSwitch).value, isFalse);
+
+    await tester.tap(ehSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(ehSwitch).value, isTrue);
+
+    await saveAndSettle();
+    final enabled = Config.load().settings;
+    expect(enabled.ehViewerDirect, isTrue);
+    expect(enabled.sourceDirectEnabled, isFalse);
+    expect(enabled.directSourceUrls, savedUrls);
+
+    ehSwitch = await mountAndFindSwitch('rebuilt');
+    expect(tester.widget<Switch>(ehSwitch).value, isTrue);
+
+    await tester.tap(ehSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(ehSwitch).value, isFalse);
+
+    await saveAndSettle();
+    final disabled = Config.load().settings;
+    expect(disabled.ehViewerDirect, isFalse);
+    expect(disabled.sourceDirectEnabled, isFalse);
+    expect(disabled.directSourceUrls, savedUrls);
+
+    ehSwitch = await mountAndFindSwitch('rebuilt_off');
+    expect(tester.widget<Switch>(ehSwitch).value, isFalse);
+  });
+
   testWidgets('设置项分组并保留移动端间距', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     final output = find.widgetWithText(TextField, '输出目录');

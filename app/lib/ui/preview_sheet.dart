@@ -802,6 +802,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
                     userAgent: cover.userAgent,
                     domainFronting: cover.fronting,
                     directDns: cover.directDns,
+                    ehViewerDirect: cover.ehViewerDirect,
                     width: coverWidth,
                     height: coverHeight,
                     fit: BoxFit.contain,

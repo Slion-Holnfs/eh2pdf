@@ -18,6 +18,7 @@ import '../services/venera_library.dart';
   String? userAgent,
   bool fronting,
   DirectDnsProvider? directDns,
+  bool ehViewerDirect,
 })
 ehCoverParams(
   String? accountName, {
@@ -51,6 +52,7 @@ ehCoverParams(
       userAgent: cfg.settings.userAgent ?? EhSession.defaultUserAgent,
       fronting: cfg.settings.domainFronting,
       directDns: network.directDns,
+      ehViewerDirect: network.ehViewerDirect,
     );
   }
   Account? acc;
@@ -77,6 +79,7 @@ ehCoverParams(
     userAgent: cfg.settings.userAgent ?? EhSession.defaultUserAgent,
     fronting: cfg.settings.domainFronting,
     directDns: network.directDns,
+    ehViewerDirect: network.ehViewerDirect,
   );
 }
 
@@ -89,6 +92,7 @@ class EhCoverImage extends StatefulWidget {
     this.userAgent,
     this.domainFronting = false,
     this.directDns,
+    this.ehViewerDirect = false,
     this.width,
     this.height,
     this.fit = BoxFit.cover,
@@ -100,6 +104,7 @@ class EhCoverImage extends StatefulWidget {
   final String? userAgent;
   final bool domainFronting;
   final DirectDnsProvider? directDns;
+  final bool ehViewerDirect;
   final double? width;
   final double? height;
   final BoxFit fit;
@@ -127,7 +132,8 @@ class _EhCoverImageState extends State<EhCoverImage> {
         old.proxy != widget.proxy ||
         old.userAgent != widget.userAgent ||
         old.domainFronting != widget.domainFronting ||
-        old.directDns != widget.directDns) {
+        old.directDns != widget.directDns ||
+        old.ehViewerDirect != widget.ehViewerDirect) {
       _bytes = null;
       _failed = false;
       _load();
@@ -143,6 +149,7 @@ class _EhCoverImageState extends State<EhCoverImage> {
         userAgent: widget.userAgent,
         domainFronting: widget.domainFronting,
         directDns: widget.directDns,
+        ehViewerDirect: widget.ehViewerDirect,
       );
       final bytes = await fetcher.fetch(widget.url);
       if (!mounted || seq != _loadSeq) return;

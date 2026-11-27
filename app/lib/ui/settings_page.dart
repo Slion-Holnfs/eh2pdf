@@ -69,6 +69,7 @@ class _SettingsPageState extends State<SettingsPage> {
   ];
 
   late bool _sourceDirectEnabled;
+  late bool _ehViewerDirect;
   late List<String> _directSourceUrls;
   late String _directDnsKey;
   late String _persistedDirectDnsKey;
@@ -120,6 +121,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
     _autoRoute = s.autoRoute;
     _sourceDirectEnabled = s.sourceDirectEnabled;
+    _ehViewerDirect = s.ehViewerDirect;
     _directSourceUrls = normalizeDirectSourceUrls(s.directSourceUrls);
     _directDnsKey = _dnsKeyFor(s.directDns);
     _persistedDirectDnsKey = _directDnsKey;
@@ -595,6 +597,7 @@ class _SettingsPageState extends State<SettingsPage> {
       'globalProxy': _globalProxy.text,
       'autoRoute': _autoRoute,
       'sourceDirectEnabled': _sourceDirectEnabled,
+      'ehViewerDirect': _ehViewerDirect,
       'directSourceUrls': List<String>.of(_directSourceUrls)..sort(),
       'directDns': effectiveDirectDnsKey,
       if (_sourceDirectEnabled && _isCustomDnsSelected) ...{
@@ -789,6 +792,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ? null
             : _globalProxy.text.trim(),
         sourceDirectEnabled: _sourceDirectEnabled,
+        ehViewerDirect: _ehViewerDirect,
         directSourceUrls: List<String>.unmodifiable(_directSourceUrls),
         directDns: resolvedDirectDns,
         savedCustomDns: resolvedSavedCustom,
@@ -1237,6 +1241,16 @@ class _SettingsPageState extends State<SettingsPage> {
                     decoration: const InputDecoration(labelText: 'User-Agent'),
                   ),
                 ],
+              ),
+              SwitchListTile(
+                key: const ValueKey('ehViewerDirectSwitch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('EhViewer 画廊直连'),
+                subtitle: const Text(
+                  '启用后，自动切换连接关闭时固定走 EhViewer，开启时有系统代理或 Android VPN 走官方，否则走 EhViewer。手动代理优先。',
+                ),
+                value: _ehViewerDirect,
+                onChanged: (value) => setState(() => _ehViewerDirect = value),
               ),
               SwitchListTile(
                 key: const ValueKey('sourceDirectSwitch'),

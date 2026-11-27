@@ -52,6 +52,9 @@ extension VeneraDiagnostics on VeneraLibrary {
         account ? 'probeAccount' : 'probeSource',
         [],
         cancel: cancel,
+        // The official search also launches an optional daily E-Hentai news
+        // request. Its status must not decide the availability of ExHentai.
+        taskSettings: s.isEhGallery ? const {'ehevent': false} : const {},
       );
       return VeneraProbeStatus.values.byName(result as String);
     } catch (_) {

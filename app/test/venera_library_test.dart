@@ -119,6 +119,20 @@ class Fixture extends ComicSource {
           res.write('<title>Member</title>');
         case '/guest':
           res.write('<title>Guest</title>');
+        case '/daily-event':
+          served++;
+          res.statusCode = 503;
+        case '/metadata':
+          served++;
+          final body = await utf8.decodeStream(req);
+          if (req.method == 'POST' &&
+              req.headers.contentType?.mimeType == 'application/json' &&
+              req.headers['x-source-flags']?.join(',').replaceAll(' ', '') == 'first,second' &&
+              jsonDecode(body)['method'] == 'gdata') {
+            res.write('ok');
+          } else {
+            res.statusCode = 400;
+          }
         case '/direct-cover':
           res.add(image);
         case '/archive.zip':
@@ -515,6 +529,53 @@ class Fixture extends ComicSource {
         ),
         isTrue,
       );
+    },
+    skip: sdk == null,
+  );
+
+  test(
+    'Venera JSON metadata POSTs keep Content-Type and repeated fields on fixed and automatic routes',
+    () async {
+      await seedSdk();
+      final source = seedSource('metadata', '''
+      search={load:async()=>{
+        const reply=await Network.post('$root/metadata',{'Content-Type':'application/json','x-source-flags':['first','second']},{method:'gdata'});
+        if(reply.status!==200 || reply.body!=='ok') throw Error('Metadata request failed');
+        return {comics:[],maxPage:1};
+      }};
+    ''');
+      for (final automatic in [false, true]) {
+        await Config(
+          settings: AppSettings(
+            sourceDirectEnabled: true,
+            directSourceUrls: [source.scriptUrl],
+            autoRoute: automatic,
+          ),
+        ).save();
+        expect(await library.search(source, 'a', 1), isEmpty);
+      }
+      expect(served, 2);
+    },
+    skip: sdk == null,
+  );
+
+  test(
+    'gallery availability ignores the optional daily event but ordinary searches retain it',
+    () async {
+      await seedSdk();
+      final source = seedSource('ehentai', '''
+      settings={ehevent:{type:'switch',title:'Daily event',default:true}};
+      search={load:async()=>{
+        if(this.loadSetting('ehevent')) await Network.get('$root/daily-event');
+        await Network.get('$root/profile');
+        return {comics:[],maxPage:1};
+      }};
+    ''', official: true);
+      await library.saveSettings(source, {'ehevent': true});
+      expect(await library.testSource(source), VeneraProbeStatus.available);
+      expect(served, 0);
+      await library.search(source, 'a', 1);
+      expect(served, 1);
     },
     skip: sdk == null,
   );

@@ -587,7 +587,13 @@ class _Host {
       final options = RequestOptions(
         method: method,
         path: uri.toString(),
-        headers: {HttpHeaders.userAgentHeader: http.userAgent, ...headers.map},
+        headers: {
+          HttpHeaders.userAgentHeader: http.userAgent,
+          for (final field in headers.map.entries)
+            field.key: field.key.toLowerCase() == HttpHeaders.contentTypeHeader
+                ? headers.value(field.key)
+                : field.value,
+        },
         connectTimeout: http.connectionTimeout,
         receiveTimeout: const Duration(seconds: 40),
         followRedirects: false,
@@ -658,7 +664,10 @@ class _Host {
           _logScope,
           '$operation · $method $host · ${watch.elapsedMilliseconds} ms',
           error:
-              e is SocketException || e is TlsException || e is TimeoutException
+              e is DioException ||
+                  e is SocketException ||
+                  e is TlsException ||
+                  e is TimeoutException
               ? e
               : e.runtimeType,
           stackTrace: st,

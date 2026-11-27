@@ -27,7 +27,7 @@ class GalleryPdfWriter {
     _offsets[object.objser] = object.output(_stream);
   }
 
-  PdfImage addImage(Uint8List jpeg, PdfPageFormat format) {
+  void addImage(Uint8List jpeg, PdfPageFormat format) {
     final pdf = doc.document;
     final page = PdfPage(pdf, pageFormat: format);
     final image = PdfImage.jpeg(pdf, image: jpeg);
@@ -42,7 +42,6 @@ class GalleryPdfWriter {
       pdf.objects.remove(object);
     }
     page.xObjects.clear();
-    return image;
   }
 
   void finish(pw.Page? cover) {

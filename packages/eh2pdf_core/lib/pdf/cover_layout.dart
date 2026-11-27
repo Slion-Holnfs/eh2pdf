@@ -1,300 +1,336 @@
 part of 'cover.dart';
 
-const _ink = PdfColor.fromInt(0xFF171E1A);
-const _muted = PdfColor.fromInt(0xFF4E5E55);
-const _accent = PdfColor.fromInt(0xFF1E4D3B);
-const _rule = PdfColor.fromInt(0xFFD2DBD5);
-const _matBg = PdfColor.fromInt(0xFFF6F7F4);
-const _matBorder = PdfColor.fromInt(0xFFDCE3DE);
+const _leafPaper = PdfColor.fromInt(0xFFFBF9F5);
+const _leafFrame = PdfColor.fromInt(0xFFE3DCD0);
+const _leafRule = PdfColor.fromInt(0xFFD2C9BC);
+const _leafSoftRule = PdfColor.fromInt(0xFFE4DDD2);
+const _leafAccent = PdfColor.fromInt(0xFF8E3B2E);
+const _leafInk = PdfColor.fromInt(0xFF181613);
+const _leafBody = PdfColor.fromInt(0xFF2D2924);
+const _leafSub = PdfColor.fromInt(0xFF4A443C);
+const _leafMuted = PdfColor.fromInt(0xFF6E675D);
+const _leafLink = PdfColor.fromInt(0xFF234E6B);
+const _leafTagLabelWidth = 72.0;
+const _leafColGap = 12.0;
+
+// The frame follows the media box even when the text column has a maximum size.
+pw.Widget _buildCoverPaper(PdfPageFormat page) => pw.Container(
+      width: page.width,
+      height: page.height,
+      color: _leafPaper,
+      padding: pw.EdgeInsets.all(math.min(page.width, page.height) * 0.036),
+      child: pw.Container(
+        decoration: pw.BoxDecoration(
+          border:
+              pw.Border.all(color: _leafFrame, width: 0.6 * _pageScale(page)),
+        ),
+      ),
+    );
 
 pw.Widget _buildCoverLayout(
-    _CoverContent c, pw.Context context, double width, double height) {
-  final pad = math.max(width, height) >= 760 ? 38.0 : 34.0;
-  final innerW = math.max(1.0, width - pad * 2);
-  final innerH = math.max(1.0, height - pad * 2);
-  final isLandscape = width >= height * 1.15;
-  final compactH = height < 700;
-  final title = c.title.trim();
-  final authors = c.authors.trim();
-  final art = c.artwork;
-  final facts = c.facts;
-  final sourceName = c.sourceName;
-  final sourceUrl = c.sourceUrl;
-  final hasTags = c.tagCount > 0;
-  final hasFooter = hasTags || sourceName.isNotEmpty || sourceUrl != null;
+  _CoverContent c,
+  pw.Context context,
+  double width,
+  double height,
+) {
+  final compact = height < 680;
+  final verticalMargin = (height * 0.074).clamp(42.0, 72.0);
+  final minSideMargin = math.max(54.0, width * 0.092);
+  final contentWidth = math.min(width - 2 * minSideMargin, 600.0);
+  final contentHeight = height - 2 * verticalMargin;
 
-  pw.Widget rule(double w) => pw.Container(width: w, height: 0.6, color: _rule);
-  pw.Widget artworkBox(pw.ImageProvider image, double w, double matPad) =>
-      pw.Container(
-        width: w,
-        padding: pw.EdgeInsets.all(matPad),
-        decoration: pw.BoxDecoration(
-            color: _matBg,
-            border: pw.Border.all(color: _matBorder, width: 0.75)),
-        alignment: pw.Alignment.center,
-        child: pw.Image(image, fit: pw.BoxFit.contain),
-      );
+  final hasTitle = c.title.isNotEmpty;
+  final hasAuthors = c.authors.isNotEmpty;
+  final hasHeader = hasTitle || hasAuthors;
+  final hasFacts = c.facts.isNotEmpty;
+  final hasTags = c.tagGroups.isNotEmpty;
+  final hasTagLabels = c.tagGroups.keys.any((k) => k.isNotEmpty);
+  final hasSource = c.sourceLink != null || c.sourceName.isNotEmpty;
 
-  pw.Widget header(double w, double titleSize, int titleLines,
-          double authorSize, double barW) =>
-      pw.Column(
+  final smallGap = compact ? 10.0 : 14.0;
+  final sectionGap = compact ? 14.0 : 20.0;
+  final tagRowGap = compact ? 6.5 : 9.0;
+  final titleSize = compact ? 24.0 : 28.0;
+  final titleLines = height >= 740 ? 4 : 3;
+  final authorSize = compact ? 13.5 : 15.0;
+
+  final factCols =
+      c.facts.length <= 3 ? c.facts.length : (c.facts.length == 4 ? 2 : 3);
+  final factRows = hasFacts ? (c.facts.length / factCols).ceil() : 0;
+
+  final headerHeight = !hasHeader
+      ? 0.0
+      : 2.2 +
+          smallGap +
+          (hasTitle ? titleLines * titleSize * 1.42 : 0.0) +
+          (hasAuthors
+              ? (hasTitle ? smallGap : 0.0) + 2 * authorSize * 1.42
+              : 0.0);
+  final primaryRuleHeight =
+      hasHeader && (hasFacts || hasTags) ? sectionGap * 2 + 0.7 : 0.0;
+  final factsHeight =
+      !hasFacts ? 0.0 : factRows * 36.0 + (factRows - 1) * smallGap + 16.0;
+  final softRuleHeight = hasFacts && hasTags ? smallGap * 2 + 0.5 : 0.0;
+  final sourceHeight = !hasSource
+      ? 0.0
+      : (compact ? 21.0 : 28.0) +
+          (c.sourceName.isNotEmpty && c.sourceLink != null ? 48.0 : 30.0);
+  final hintReserve = hasTags && c.tagCount > 1 ? 22.0 : 0.0;
+  final tagBudget = contentHeight -
+      headerHeight -
+      primaryRuleHeight -
+      factsHeight -
+      softRuleHeight -
+      sourceHeight -
+      hintReserve;
+
+  final doubleLineHeight = 2 * 12.0 * 1.42 + tagRowGap;
+  final tagLines = !hasTags
+      ? 1
+      : (c.tagGroups.length == 1 && 3 * 12.0 * 1.42 <= tagBudget
+          ? 3
+          : (c.tagGroups.length * doubleLineHeight - tagRowGap <= tagBudget
+              ? 2
+              : 1));
+
+  final body = <pw.Widget>[
+    if (hasHeader) ...[
+      pw.Container(width: 28, height: 2.2, color: _leafAccent),
+      pw.SizedBox(height: smallGap),
+      if (hasTitle)
+        c.text(c.title,
+            size: titleSize,
+            minSize: 18,
+            width: contentWidth,
+            lines: titleLines,
+            color: _leafInk,
+            bold: true),
+      if (hasTitle && hasAuthors) pw.SizedBox(height: smallGap),
+      if (hasAuthors)
+        c.text(c.authors,
+            size: authorSize,
+            minSize: 12,
+            width: contentWidth,
+            lines: 2,
+            color: _leafSub),
+    ],
+    if (hasHeader && (hasFacts || hasTags)) ...[
+      pw.SizedBox(height: sectionGap),
+      pw.Container(width: contentWidth, height: 0.7, color: _leafRule),
+      pw.SizedBox(height: sectionGap),
+    ],
+    if (hasFacts) _buildFactsGrid(c, contentWidth, factCols, smallGap, compact),
+    if (hasFacts && hasTags) ...[
+      pw.SizedBox(height: smallGap),
+      pw.Container(width: contentWidth, height: 0.5, color: _leafSoftRule),
+      pw.SizedBox(height: smallGap),
+    ],
+    if (hasTags)
+      _buildTagsBlock(
+          c, context, contentWidth, hasTagLabels, tagLines, tagRowGap, compact),
+  ];
+
+  return pw.Center(
+    child: pw.SizedBox(
+      width: contentWidth,
+      height: contentHeight,
+      child: pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          pw.Container(width: barW, height: 2.5, color: _accent),
-          if (title.isNotEmpty) ...[
-            pw.SizedBox(height: 10),
-            c.text(title,
-                size: titleSize,
-                minSize: 24,
-                width: w,
-                lines: titleLines,
-                color: _ink,
-                bold: true)
-          ],
-          if (authors.isNotEmpty) ...[
-            pw.SizedBox(height: 7),
-            c.text(authors, size: authorSize, width: w, lines: 2, color: _muted)
+          pw.Spacer(flex: 2),
+          ...body,
+          pw.Spacer(flex: 3),
+          if (hasSource) ...[
+            pw.SizedBox(height: compact ? 12 : 16),
+            _buildSourceFooter(c, contentWidth,
+                hasTagLabels ? _leafTagLabelWidth : 28.0, compact),
           ],
         ],
-      );
-
-  pw.Widget factCell(
-          ({String label, String value}) f, double w, bool compact) =>
-      pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          if (f.label.trim().isNotEmpty) ...[
-            c.text(f.label.trim(), size: 10.5, width: w, color: _muted),
-            pw.SizedBox(height: 2)
-          ],
-          c.text(f.value,
-              size: 13, width: w, lines: compact ? 1 : 2, color: _ink),
-        ],
-      );
-
-  pw.Widget factsGrid(double w, bool compact) {
-    if (facts.length == 1) return factCell(facts.first, w, compact);
-    final colW = ((w - 18.0) / 2).floorToDouble();
-    return pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        for (var i = 0; i < facts.length; i += 2) ...[
-          if (i > 0) pw.SizedBox(height: compact ? 9 : 13),
-          pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.SizedBox(
-                  width: colW, child: factCell(facts[i], colW, compact)),
-              pw.SizedBox(width: 18),
-              if (i + 1 < facts.length)
-                pw.SizedBox(
-                    width: colW, child: factCell(facts[i + 1], colW, compact)),
-            ],
-          ),
-        ],
-      ],
-    );
-  }
-
-  pw.Widget sideFactsColumn(double w) {
-    final valW = math.max(1.0, w - 66.0);
-    return pw.Column(
-      mainAxisAlignment: pw.MainAxisAlignment.center,
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        for (var i = 0; i < facts.length; i++) ...[
-          if (i > 0) pw.SizedBox(height: compactH ? 8 : 13),
-          if (compactH && facts[i].label.trim().isNotEmpty)
-            pw.Row(children: [
-              pw.SizedBox(
-                  width: 58,
-                  child: c.text(facts[i].label.trim(),
-                      size: 11, width: 58, color: _muted)),
-              pw.SizedBox(width: 8),
-              pw.SizedBox(
-                  width: valW,
-                  child: c.text(facts[i].value,
-                      size: 13, width: valW, color: _ink)),
-            ])
-          else
-            factCell(facts[i], w, compactH),
-        ],
-      ],
-    );
-  }
-
-  pw.Widget footer(double w, bool compact) {
-    final hasLabels = c.tagGroups.keys.any((label) => label.isNotEmpty);
-    final valW = math.max(1.0, w - (hasLabels ? 72.0 : 0.0));
-    final valLines = c.tagGroups.length <= 2 || !compact ? 2 : 1;
-    final (rows: tagRows, :hidden) = c.fitTags(context, valW, valLines);
-    final linkW = math.max(1.0, w - 40.0);
-    final srcText = _formatSourceText(sourceName, sourceUrl);
-    final srcWidget = srcText.isEmpty
-        ? null
-        : c.text(srcText,
-            size: 11.5,
-            width: linkW,
-            color: sourceUrl != null ? _accent : _muted,
-            bold: sourceUrl != null);
-    return pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        rule(w),
-        pw.SizedBox(height: compact ? 10 : 13),
-        for (var i = 0; i < tagRows.length; i++) ...[
-          if (i > 0) pw.SizedBox(height: compact ? 5 : 6),
-          pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              if (hasLabels) ...[
-                pw.SizedBox(
-                  width: 62,
-                  child: tagRows[i].label.trim().isEmpty
-                      ? pw.SizedBox.shrink()
-                      : c.text(tagRows[i].label.trim(),
-                          size: 11.5, width: 62, color: _accent, bold: true),
-                ),
-                pw.SizedBox(width: 10),
-              ],
-              pw.SizedBox(
-                  width: valW,
-                  child: c.text(tagRows[i].value,
-                      size: 12, width: valW, lines: valLines, color: _ink)),
-            ],
-          ),
-        ],
-        if (hidden > 0) ...[
-          if (tagRows.isNotEmpty) pw.SizedBox(height: 6),
-          c.text('另有 $hidden 项标签未列出（共 ${c.tagCount} 项）',
-              size: 11, width: w, color: _muted)
-        ],
-        if (srcWidget != null) ...[
-          if (hasTags) pw.SizedBox(height: compact ? 8 : 10),
-          pw.Row(children: [
-            pw.SizedBox(
-                width: 32,
-                child: c.text('来源', size: 11.5, width: 32, color: _muted)),
-            pw.SizedBox(width: 8),
-            pw.SizedBox(
-                width: linkW,
-                child: sourceUrl != null
-                    ? pw.UrlLink(destination: sourceUrl, child: srcWidget)
-                    : srcWidget),
-          ]),
-        ],
-      ],
-    );
-  }
-
-  pw.Widget infoColumn(double w, {required bool hero, required bool sparse}) {
-    final topFlex = hero
-        ? (hasFooter || facts.length >= 3 ? 1 : 2)
-        : (!hasFooter ? (sparse ? 2 : 1) : 0);
-    final bottomFlex =
-        hero ? (hasFooter ? 2 : 3) : (hasFooter ? 1 : (sparse ? 3 : 2));
-    final titleSize = hero
-        ? (compactH ? 34.0 : 38.0)
-        : (sparse ? (w >= 360 ? 34.0 : 32.0) : (w >= 420 ? 33.0 : 32.0));
-    return pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        if (topFlex > 0) pw.Spacer(flex: topFlex),
-        header(w, titleSize, hero && !compactH ? 4 : 3,
-            hero ? (compactH ? 15.5 : 16.5) : 15.0, hero ? 42 : 34),
-        if (facts.isNotEmpty) ...[
-          pw.SizedBox(height: hero ? (compactH ? 18 : 26) : (sparse ? 20 : 16)),
-          if (hero || sparse) ...[
-            rule(w),
-            pw.SizedBox(height: hero && !compactH ? 18 : 14)
-          ],
-          factsGrid(w, hero ? compactH : !sparse),
-        ],
-        pw.Spacer(flex: bottomFlex),
-        if (hasFooter) footer(w, hero ? compactH : true),
-      ],
-    );
-  }
-
-  late final pw.Widget body;
-  if (art == null) {
-    final colW = math.min(innerW, 560.0);
-    body = pw.Center(
-        child: pw.SizedBox(
-            width: colW,
-            height: innerH,
-            child: infoColumn(colW,
-                hero: true, sparse: !hasFooter && facts.length <= 2)));
-  } else if (isLandscape) {
-    final sparse = !hasFooter && facts.length <= 2;
-    final gutter = innerW >= 820 ? 32.0 : 26.0;
-    final artW = ((innerW - gutter) * (sparse ? 0.50 : 0.43)).floorToDouble();
-    final infoW = innerW - gutter - artW;
-    body = pw.Row(
-      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-      children: [
-        artworkBox(art, artW, 14),
-        pw.SizedBox(width: gutter),
-        pw.SizedBox(
-            width: infoW, child: infoColumn(infoW, hero: false, sparse: sparse))
-      ],
-    );
-  } else {
-    final sideFacts = facts.length >= 3;
-    final sparse = facts.length <= 2 && !hasTags;
-    final colW = math.min(196.0, (innerW * 0.36).floorToDouble());
-    body = pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        header(innerW, compactH ? 32.0 : (sparse ? 36.0 : 34.0),
-            compactH ? 2 : 3, compactH ? 14.5 : 15.5, 34),
-        pw.SizedBox(height: compactH ? 14 : 20),
-        pw.Expanded(
-          child: sideFacts
-              ? pw.Row(
-                  crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                  children: [
-                    artworkBox(art, innerW - colW - 20, compactH ? 10 : 14),
-                    pw.SizedBox(width: 20),
-                    pw.SizedBox(width: colW, child: sideFactsColumn(colW))
-                  ],
-                )
-              : artworkBox(art, innerW, compactH ? 12 : 16),
-        ),
-        if (!sideFacts && facts.isNotEmpty) ...[
-          pw.SizedBox(height: compactH ? 12 : 16),
-          if (!hasFooter) ...[rule(innerW), pw.SizedBox(height: 10)],
-          factsGrid(innerW, false),
-        ],
-        if (hasFooter) ...[
-          pw.SizedBox(height: compactH ? 12 : 18),
-          footer(innerW, compactH)
-        ],
-      ],
-    );
-  }
-
-  return pw.ClipRect(
-    child: pw.Container(
-        width: width,
-        height: height,
-        color: PdfColors.white,
-        padding: pw.EdgeInsets.all(pad),
-        child: body),
+      ),
+    ),
   );
 }
 
-String _formatSourceText(String name, String? url) {
-  if (url == null) return name;
-  final uri = Uri.tryParse(url);
-  final host = uri?.host ?? '';
-  final path = (uri?.path ?? '').replaceFirst(RegExp(r'/+$'), '');
-  final shortUrl = host.isEmpty ? url : (path.isEmpty ? host : '$host$path');
-  if (name.isEmpty) return shortUrl;
-  final lower = name.toLowerCase();
-  return (lower == host.toLowerCase() ||
-          lower == shortUrl.toLowerCase() ||
-          lower == url.toLowerCase())
-      ? shortUrl
-      : '$name · $shortUrl';
+pw.Widget _buildFactsGrid(
+  _CoverContent c,
+  double contentWidth,
+  int cols,
+  double rowGap,
+  bool compact,
+) {
+  const colGap = 20.0;
+  final cellWidth = cols == 1
+      ? math.min(contentWidth, 280.0)
+      : cols == 2
+          ? math.min((contentWidth - colGap) / 2, 220.0)
+          : (contentWidth - colGap * (cols - 1)) / cols;
+  final valueSize = compact ? 12.0 : 12.5;
+  final rows = <pw.Widget>[];
+  for (var i = 0; i < c.facts.length; i += cols) {
+    if (i > 0) rows.add(pw.SizedBox(height: rowGap));
+    final end = math.min(i + cols, c.facts.length);
+    final cells = <pw.Widget>[];
+    for (var j = i; j < end; j++) {
+      if (j > i) cells.add(pw.SizedBox(width: colGap));
+      final fact = c.facts[j];
+      cells.add(pw.SizedBox(
+        width: cellWidth,
+        child: pw.Column(
+          mainAxisSize: pw.MainAxisSize.min,
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            c.text(fact.label, size: 10.5, width: cellWidth, color: _leafMuted),
+            pw.SizedBox(height: 3),
+            c.text(fact.value,
+                size: valueSize,
+                minSize: 11,
+                width: cellWidth,
+                lines: 2,
+                color: _leafInk),
+          ],
+        ),
+      ));
+    }
+    rows.add(pw.Row(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: cells,
+    ));
+  }
+  return pw.Column(
+    mainAxisSize: pw.MainAxisSize.min,
+    crossAxisAlignment: pw.CrossAxisAlignment.start,
+    children: rows,
+  );
+}
+
+pw.Widget _buildTagsBlock(
+  _CoverContent c,
+  pw.Context context,
+  double contentWidth,
+  bool hasLabels,
+  int tagLines,
+  double rowGap,
+  bool compact,
+) {
+  final valueWidth = hasLabels
+      ? contentWidth - _leafTagLabelWidth - _leafColGap
+      : contentWidth;
+  final fitted = c.fitTags(context, valueWidth, tagLines);
+  final children = <pw.Widget>[];
+
+  for (var i = 0; i < fitted.rows.length; i++) {
+    if (i > 0) children.add(pw.SizedBox(height: rowGap));
+    final row = fitted.rows[i];
+    final valueWidget = pw.SizedBox(
+      width: valueWidth,
+      child: c.text(row.value,
+          size: 12, width: valueWidth, lines: tagLines, color: _leafBody),
+    );
+    children.add(!hasLabels
+        ? valueWidget
+        : pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.SizedBox(
+                width: _leafTagLabelWidth,
+                child: row.label.isEmpty
+                    ? pw.SizedBox()
+                    : pw.Padding(
+                        padding: pw.EdgeInsets.only(top: 1),
+                        child: c.text(row.label,
+                            size: 10.5,
+                            minSize: 9.5,
+                            width: _leafTagLabelWidth,
+                            color: _leafMuted),
+                      ),
+              ),
+              pw.SizedBox(width: _leafColGap),
+              valueWidget,
+            ],
+          ));
+  }
+
+  if (fitted.hidden > 0) {
+    if (children.isNotEmpty) children.add(pw.SizedBox(height: compact ? 7 : 9));
+    final hint = c.text(
+      '另有 ${fitted.hidden} 项标签未列出（共 ${c.tagCount} 项）',
+      size: 10.5,
+      minSize: 9.5,
+      width: valueWidth,
+      color: _leafMuted,
+    );
+    children.add(hasLabels
+        ? pw.Padding(
+            padding: pw.EdgeInsets.only(left: _leafTagLabelWidth + _leafColGap),
+            child: hint,
+          )
+        : hint);
+  }
+
+  return pw.Column(
+    mainAxisSize: pw.MainAxisSize.min,
+    crossAxisAlignment: pw.CrossAxisAlignment.start,
+    children: children,
+  );
+}
+
+pw.Widget _buildSourceFooter(
+  _CoverContent c,
+  double contentWidth,
+  double labelWidth,
+  bool compact,
+) {
+  final rawUrl = c.sourceLink?.toString();
+  final bodyWidth = contentWidth - labelWidth - _leafColGap;
+  final pw.Widget detail;
+  if (rawUrl == null) {
+    detail = c.text(c.sourceName,
+        size: 11, minSize: 9.5, width: bodyWidth, color: _leafBody);
+  } else {
+    final link = pw.UrlLink(
+      destination: rawUrl,
+      child: c.text(c.sourceAddress,
+          size: 10.5,
+          minSize: 9.5,
+          width: bodyWidth,
+          lines: 2,
+          color: _leafLink),
+    );
+    detail = c.sourceName.isNotEmpty
+        ? pw.Column(
+            mainAxisSize: pw.MainAxisSize.min,
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              c.text(c.sourceName,
+                  size: 11, minSize: 9.5, width: bodyWidth, color: _leafBody),
+              pw.SizedBox(height: 3),
+              link,
+            ],
+          )
+        : link;
+  }
+
+  return pw.Column(
+    mainAxisSize: pw.MainAxisSize.min,
+    crossAxisAlignment: pw.CrossAxisAlignment.start,
+    children: [
+      pw.Container(width: contentWidth, height: 0.5, color: _leafRule),
+      pw.SizedBox(height: compact ? 8 : 11),
+      pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.SizedBox(
+            width: labelWidth,
+            child: pw.Padding(
+              padding: pw.EdgeInsets.only(top: 0.5),
+              child: c.text('来源',
+                  size: 10.5, width: labelWidth, color: _leafMuted),
+            ),
+          ),
+          pw.SizedBox(width: _leafColGap),
+          pw.SizedBox(width: bodyWidth, child: detail),
+        ],
+      ),
+    ],
+  );
 }

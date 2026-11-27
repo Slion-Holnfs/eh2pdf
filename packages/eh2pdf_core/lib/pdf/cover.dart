@@ -1,4 +1,4 @@
-/// Optional gallery frontispiece. The caller supplies the final page size and artwork.
+/// Optional typographic title page for an exported gallery.
 library;
 
 import 'dart:math' as math;
@@ -61,8 +61,7 @@ Uri? _coverLink(String raw) {
 typedef _CoverField = ({String label, String value});
 
 class _CoverContent {
-  _CoverContent(this.meta, this.font, this.emoji, this.artwork, this.pageCount,
-      TagDb? db) {
+  _CoverContent(this.meta, this.font, this.emoji, this.pageCount, TagDb? db) {
     const empty = TagDb(namespaces: {}, tags: {}, version: '');
     for (final raw in meta.tags) {
       final rawTag = translateTag(raw, db ?? empty);
@@ -81,7 +80,6 @@ class _CoverContent {
 
   final GalleryMeta meta;
   final int? pageCount;
-  final pw.ImageProvider? artwork;
   final pw.Font font;
   final CoverEmojiFont? emoji;
   final _latin = pw.Font.helvetica();
@@ -95,11 +93,28 @@ class _CoverContent {
       .where((s) => s.isNotEmpty)
       .toSet()
       .join('、');
-  late final Uri? _link = _coverLink(meta.galleryUrl);
-  String? get sourceUrl => _link?.toString();
-  late final String sourceName = _oneLine(meta.sourceName).isEmpty
-      ? _link?.host ?? ''
-      : _oneLine(meta.sourceName);
+  late final Uri? sourceLink = _coverLink(meta.galleryUrl);
+  late final String sourceAddress = sourceLink == null
+      ? ''
+      : sourceLink!.authority +
+          sourceLink!.path.replaceFirst(RegExp(r'/+$'), '');
+  late final String sourceName = _sourceName();
+
+  String _sourceName() {
+    final name = _oneLine(meta.sourceName);
+    final uri = sourceLink;
+    if (uri == null || name.isEmpty) return name;
+    final lower = name.toLowerCase();
+    for (final address in [
+      uri.host,
+      uri.authority,
+      sourceAddress,
+      uri.toString()
+    ]) {
+      if (lower == address.toLowerCase()) return '';
+    }
+    return name;
+  }
 
   late final List<_CoverField> facts = [
     if (_oneLine(meta.category).isNotEmpty)
@@ -248,17 +263,20 @@ class CoverBuilder {
     CoverEmojiFont? emojiFont,
     TagDb? tagDb,
     PdfPageFormat pageFormat = PdfPageFormat.a4,
+    @Deprecated('The title page uses gallery metadata only.')
     pw.ImageProvider? artwork,
     int? pageCount,
   }) {
-    final content =
-        _CoverContent(meta, font, emojiFont, artwork, pageCount, tagDb);
+    final content = _CoverContent(meta, font, emojiFont, pageCount, tagDb);
     final scale = _pageScale(pageFormat);
     final width = math.min(1000.0, pageFormat.width / scale);
     final height = math.min(940.0, pageFormat.height / scale);
     return pw.Page(
-        pageFormat: pageFormat,
-        margin: pw.EdgeInsets.zero,
+        pageTheme: pw.PageTheme(
+            pageFormat: pageFormat,
+            margin: pw.EdgeInsets.zero,
+            buildBackground: (context) =>
+                _buildCoverPaper(context.page.pageFormat)),
         build: (context) => pw.Align(
             alignment: pageFormat.height > height * scale * 1.5
                 ? pw.Alignment.topCenter

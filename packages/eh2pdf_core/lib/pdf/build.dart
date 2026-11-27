@@ -138,20 +138,6 @@ Future<TransferableTypedData> _convertToJpeg(
 
 typedef _PreparedPdfPage = ({Uint8List bytes, PdfPageFormat pageFormat});
 
-class _CoverArtwork extends pw.ImageProxy {
-  _CoverArtwork(this.image, this.format) : super(image);
-
-  final PdfImage image;
-  final PdfPageFormat format;
-
-  // PdfImage dimensions already include EXIF rotation. ImageProxy would swap
-  // these a second time when laying out a photograph rotated by 90 degrees.
-  @override
-  int get width => image.width;
-  @override
-  int get height => image.height;
-}
-
 typedef ImagePixelSize = ({int width, int height});
 
 /// 画廊尺寸规范化计划。基准尺寸采用首次出现的众数，确保并列时结果稳定。
@@ -552,7 +538,7 @@ Future<File> _packWorker(
   final transcoders = _RemotePageWorkers(jobs);
   final originalSizes = await _scanImageSizes(
       o.imagePaths, o.normalizeImageSize, o.maxTotalInputBytes);
-  pw.Page Function(_CoverArtwork?)? buildCover;
+  pw.Page Function(PdfPageFormat)? buildCover;
   // 封面(worker 内重建;字体解析失败则无封面,与 build 语义一致)
   if (o.coverEnabled && o.meta != null) {
     final resolver = FontResolver(
@@ -562,9 +548,6 @@ Future<File> _packWorker(
     );
     final font = await resolver.resolve(configured: o.cjkFont);
     if (font != null) {
-      final galleryFormat = originalSizes == null || originalSizes.isEmpty
-          ? null
-          : _coverFormat(originalSizes.map((header) => header.size));
       final tagDb = (o.tagNamespaces.isEmpty && o.tagTags.isEmpty)
           ? null
           : TagDb(
@@ -573,13 +556,12 @@ Future<File> _packWorker(
               version: '',
             );
       final emojiFont = await resolver.resolveEmoji();
-      buildCover = (artwork) => CoverBuilder.buildPage(
+      buildCover = (format) => CoverBuilder.buildPage(
             meta: o.meta!,
             font: font,
             emojiFont: emojiFont,
             tagDb: tagDb,
-            pageFormat: galleryFormat ?? artwork?.format ?? PdfPageFormat.a4,
-            artwork: artwork,
+            pageFormat: format,
             pageCount: o.imagePaths.length,
           );
     }
@@ -606,17 +588,12 @@ Future<File> _packWorker(
   return File(o.outPath);
 }
 
-PdfPageFormat _coverFormat(Iterable<ImagePixelSize> sizes) {
-  final base = _applyRasterSafety(gallerySizePlan(sizes).base);
-  return imagePageFormatForDimensions(base.width, base.height);
-}
-
 Future<File> _writePdf(List<String> paths, String outPath,
     List<_ImageHeader>? headers, _RunPageJob run, int quality,
     {required int window,
     String? password,
     pw.Page? coverPage,
-    pw.Page Function(_CoverArtwork?)? buildCover,
+    pw.Page Function(PdfPageFormat)? buildCover,
     GalleryMeta? meta,
     bool compress = false,
     void Function(int, int)? onProgress}) async {
@@ -666,7 +643,7 @@ Future<File> _writePdf(List<String> paths, String outPath,
     final file = await temp.open(mode: FileMode.write);
     try {
       final writer = GalleryPdfWriter(doc, file);
-      _CoverArtwork? firstArtwork;
+      var firstPageFormat = PdfPageFormat.a4;
       var next = 0;
       for (var done = 0; done < paths.length; done++) {
         while (next < paths.length && pending.length < window) {
@@ -675,15 +652,15 @@ Future<File> _writePdf(List<String> paths, String outPath,
           pending.add(page);
         }
         final page = await pending.removeFirst();
-        final image = writer.addImage(page.bytes, page.pageFormat);
-        if (done == 0 && buildCover != null) {
-          firstArtwork = _CoverArtwork(image, page.pageFormat);
-        }
+        if (done == 0) firstPageFormat = page.pageFormat;
+        writer.addImage(page.bytes, page.pageFormat);
         onProgress?.call(done + 1, paths.length);
       }
       if (buildCover != null) {
-        // The sheet and the first body page share the JPEG already written to disk.
-        coverPage = buildCover(firstArtwork);
+        final base = plan == null ? null : _applyRasterSafety(plan.base);
+        coverPage = buildCover(base == null
+            ? firstPageFormat
+            : imagePageFormatForDimensions(base.width, base.height));
         doc.addPage(coverPage, index: 0);
       }
       writer.finish(coverPage);

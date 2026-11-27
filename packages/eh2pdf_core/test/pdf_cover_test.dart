@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:image/image.dart' as img;
 import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 import 'package:test/test.dart';
 
 Uint8List _png(int w, int h) {
@@ -86,6 +87,9 @@ void main() {
       meta: meta,
       font: font,
       pageFormat: imagePageFormat(firstImage),
+      // A caller compiled against the previous cover API may still pass an image.
+      // ignore: deprecated_member_use_from_same_package
+      artwork: pw.MemoryImage(firstImage),
     );
     final out = '${dir.path}/out.pdf';
 
@@ -99,6 +103,7 @@ void main() {
 
     final text =
         latin1.decode(await File(out).readAsBytes(), allowInvalid: true);
+    expect(RegExp(r'/Subtype\s*/Image\b').allMatches(text), hasLength(1));
     final boxes = RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)')
         .allMatches(text)
         .map((m) => (double.parse(m.group(1)!), double.parse(m.group(2)!)))
@@ -107,9 +112,9 @@ void main() {
     final (cw, ch) = boxes[0];
     expect(cw, closeTo(600.0, 0.5), reason: '封面宽度跟随首图');
     expect(ch, closeTo(900.0, 0.5), reason: '封面高度跟随首图');
-    final (pw, ph) = boxes[1];
-    expect(pw, closeTo(600.0, 0.5), reason: '800px@96dpi = 600pt');
-    expect(ph, closeTo(900.0, 0.5));
+    final (bodyWidth, bodyHeight) = boxes[1];
+    expect(bodyWidth, closeTo(600.0, 0.5), reason: '800px@96dpi = 600pt');
+    expect(bodyHeight, closeTo(900.0, 0.5));
     await dir.delete(recursive: true);
   });
 
@@ -126,6 +131,8 @@ void main() {
       title: '[Toby (TobyArt)] Shitty Date (你好世界)',
       authors: ['Inkteam'],
       uploader: 'glamorganking',
+      sourceName: 'Catalogue',
+      sourceUrl: 'https://archive.example:8443/gallery/42/?view=small#page',
       tags: ['artist:toby', 'language:chinese'],
       tagNames: {'language:chinese': '语种:汉语'},
       filecount: 0,
@@ -149,13 +156,18 @@ void main() {
     expect(literals, contains('Toby'), reason: '标题拉丁部分不得丢失');
     expect(literals, contains('glamorganking'));
     expect(literals, contains('Inkteam'));
+    expect(literals, contains('Catalogue'));
+    expect(literals, contains('archive.example:8443/gallery/42'));
+    expect(literals, isNot(contains('view=small')));
+    expect(raw, contains('/URI(${meta.sourceUrl})'));
     // CJK 段必须有对应 Unicode 映射
     expect(uni, contains('4F60'), reason: '标题中文部分(你)不得丢失');
     expect(uni, contains('6C49'), reason: '图源提供的标签译名应保留');
     await dir.delete(recursive: true);
   });
 
-  test('the information page shares the first approved image in reading order',
+  test(
+      'the title page contains only metadata and preserves approved page order',
       () async {
     if (await FontResolver().resolve() == null) {
       markTestSkipped('需要 CJK 字体');
@@ -165,18 +177,24 @@ void main() {
     addTearDown(() => dir.delete(recursive: true));
     final pool = IsolatePool(size: 1);
     addTearDown(pool.dispose);
-    final last = File('${dir.path}/001.png')..writeAsBytesSync(_png(18, 12));
-    final first = File('${dir.path}/002.png')..writeAsBytesSync(_png(12, 18));
+    final first = File('${dir.path}/003.png')..writeAsBytesSync(_png(18, 12));
+    final second = File('${dir.path}/001.png')..writeAsBytesSync(_png(12, 18));
+    final third = File('${dir.path}/002.png')..writeAsBytesSync(_png(12, 18));
     const meta =
         GalleryMeta(gid: 0, token: '', site: EhSite.ehentai, title: 'Local');
-    for (final withCover in [false, true]) {
+    for (final (withCover, normalize) in [
+      (false, false),
+      (true, false),
+      (true, true)
+    ]) {
       final file = await PdfBuilder.buildInWorker(
           packPool: pool,
           options: PdfBuildOptions(
-              imagePaths: [first.path, last.path],
+              imagePaths: [first.path, second.path, third.path],
               meta: meta,
               coverEnabled: withCover,
-              outPath: '${dir.path}/$withCover.pdf'));
+              normalizeImageSize: normalize,
+              outPath: '${dir.path}/$withCover-$normalize.pdf'));
       final raw = latin1.decode(await file.readAsBytes());
       final objects = {
         for (final match in RegExp(r'(\d+) 0 obj\b(.*?)endobj', dotAll: true)
@@ -184,16 +202,29 @@ void main() {
           match[1]!: match[2]!,
       };
       final kids = RegExp(r'/Kids\s*\[([^\]]+)\]').firstMatch(raw)![1]!;
-      final pageImages = RegExp(r'(\d+) 0 R').allMatches(kids).map((ref) {
-        final page = objects[ref[1]]!;
-        return RegExp(r'/I\d+\s+(\d+) 0 R').firstMatch(page)![1]!;
-      }).toList();
-      expect(pageImages.length, withCover ? 3 : 2);
-      expect(pageImages.toSet(), hasLength(2));
-      expect(RegExp(r'/DCTDecode\b').allMatches(raw), hasLength(2));
+      final pages = [
+        for (final ref in RegExp(r'(\d+) 0 R').allMatches(kids))
+          objects[ref[1]]!,
+      ];
+      final imageRefs = RegExp(r'/I\d+\s+(\d+) 0 R');
+      if (withCover) {
+        final cover = pages.removeAt(0);
+        expect(imageRefs.hasMatch(cover), isFalse);
+        final box = RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)')
+            .firstMatch(cover)!;
+        expect((double.parse(box[1]!), double.parse(box[2]!)),
+            normalize ? (9.0, 13.5) : (13.5, 9.0));
+      }
+      final sizes = pages.map((page) {
+        final image = objects[imageRefs.allMatches(page).single[1]]!;
+        return (
+          int.parse(RegExp(r'/Width\s+(\d+)').firstMatch(image)![1]!),
+          int.parse(RegExp(r'/Height\s+(\d+)').firstMatch(image)![1]!),
+        );
+      });
+      expect(sizes, [normalize ? (12, 8) : (18, 12), (12, 18), (12, 18)]);
+      expect(RegExp(r'/DCTDecode\b').allMatches(raw), hasLength(3));
       expect(raw, isNot(contains('/URI')));
-      if (withCover) expect(pageImages[0], pageImages[1]);
-      expect(pageImages.last, isNot(pageImages.first));
     }
   });
 

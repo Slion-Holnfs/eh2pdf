@@ -60,6 +60,8 @@ class GalleryMeta {
     required this.site,
     required this.title,
     this.sourceUrl,
+    this.sourceName,
+    this.authors = const [],
     this.titleJpn,
     this.thumbUrl,
     this.category,
@@ -69,6 +71,7 @@ class GalleryMeta {
     this.filesize,
     this.rating,
     this.tags = const [],
+    this.tagNames = const {},
   });
 
   final int gid;
@@ -76,6 +79,8 @@ class GalleryMeta {
   final EhSite site;
   final String title;
   final String? sourceUrl;
+  final String? sourceName;
+  final List<String> authors;
   final String? titleJpn;
   final String? thumbUrl;
   final String? category;
@@ -85,8 +90,13 @@ class GalleryMeta {
   final int? filesize;
   final double? rating;
   final List<String> tags;
+  final Map<String, String> tagNames;
 
-  String get galleryUrl => sourceUrl ?? 'https://${site.host}/g/$gid/$token/';
+  String get galleryUrl =>
+      sourceUrl ??
+      (gid > 0 && token.isNotEmpty
+          ? 'https://${site.host}/g/$gid/$token/'
+          : '');
 
   /// 从 gdata 响应条目构造。
   factory GalleryMeta.fromGdata(Map<String, dynamic> json, EhSite site) {
@@ -127,6 +137,8 @@ class GalleryMeta {
       site: site,
       title: jpn,
       sourceUrl: sourceUrl,
+      sourceName: sourceName,
+      authors: authors,
       titleJpn: titleJpn,
       thumbUrl: thumbUrl,
       category: category,
@@ -136,6 +148,7 @@ class GalleryMeta {
       filesize: filesize,
       rating: rating,
       tags: tags,
+      tagNames: tagNames,
     );
   }
 

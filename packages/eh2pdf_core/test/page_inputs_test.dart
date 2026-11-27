@@ -165,6 +165,11 @@ void main() {
         key: 'test',
         version: '1',
         comicId: '1',
+        metadata: BookMetadata(
+            authors: ['Aki'],
+            pageCount: 95,
+            tags: ['medium:print'],
+            tagNames: {'medium:print': '版画'}),
         title: 'one');
     final raw = base.toJson()..remove('profile');
     expect(SourceRequest.fromJson(raw).profileId, 'default');
@@ -191,12 +196,20 @@ void main() {
     await waitFor(first, TaskState.awaitingConfirm);
     await waitFor(other, TaskState.awaitingConfirm);
     expect(captured, unorderedEquals(['default', '另一账号', '另一账号']));
+    expect(other.meta!.authors, ['Aki']);
+    expect(other.meta!.filecount, 1);
+    final legacy = other.toJson(persist: true)
+      ..remove('authors')
+      ..remove('source_name');
+    expect(ConvertTask.fromJson(legacy).meta!.authors, ['Aki']);
     await coord.dispose();
     coord =
         Coordinator(config: config, jobsDir: tmp.path, sourceDownload: fetch);
     addTearDown(coord.dispose);
     expect(coord.taskById(other.id)!.sourceRequest!.profileId, '另一账号');
     expect(coord.taskById(other.id)!.sourceRequest!.qualityValue, 1500);
+    expect(coord.taskById(other.id)!.meta!.sourceName, 'test');
+    expect(coord.taskById(other.id)!.meta!.tagNames['medium:print'], '版画');
     expect(coord.submitSource(base, const ConvertOptions()).id, first.id);
   });
   test(

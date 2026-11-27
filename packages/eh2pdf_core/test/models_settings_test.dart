@@ -147,12 +147,16 @@ void main() {
       site: EhSite.ehentai,
       title: 'Romanized Title',
       titleJpn: '日本語タイトル',
+      sourceName: 'Archive',
+      authors: ['Aki'],
     );
 
     test('优先日语 → title 替换为日语原版', () {
       final m = meta.withDisplayTitle(true);
       expect(m.title, '日本語タイトル');
       expect(m.titleJpn, '日本語タイトル');
+      expect(m.sourceName, 'Archive');
+      expect(m.authors, ['Aki']);
     });
 
     test('关闭 → 保持罗马音标题', () {

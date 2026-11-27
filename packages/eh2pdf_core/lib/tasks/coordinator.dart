@@ -275,6 +275,8 @@ class ConvertTask {
         'updated_at': updatedAt.toIso8601String(),
         if (meta != null) ...{
           if (meta!.sourceUrl != null) 'source_url': meta!.sourceUrl,
+          if (meta!.sourceName != null) 'source_name': meta!.sourceName,
+          if (meta!.authors.isNotEmpty) 'authors': meta!.authors,
           'title': meta!.title,
           'title_jpn': meta!.titleJpn,
           'gid': meta!.gid,
@@ -330,10 +332,17 @@ class ConvertTask {
     if (json['title'] != null) {
       t.meta = GalleryMeta(
         sourceUrl: json['source_url'] as String?,
+        sourceName: json['source_name'] as String? ??
+            t.sourceRequest?.sourceName ??
+            t.sourceRequest?.key,
+        authors: (json['authors'] as List?)?.whereType<String>().toList() ??
+            t.sourceRequest?.metadata?.authors ??
+            const [],
         gid: json['gid'] as int? ?? parsed?.gid ?? 0,
         token: json['gallery_token'] as String? ?? parsed?.token ?? '',
         posted: (json['posted'] as num?)?.toInt(),
         tags: (json['tags'] as List?)?.whereType<String>().toList() ?? const [],
+        tagNames: t.sourceRequest?.metadata?.tagNames ?? const {},
         site: parsed?.site ?? EhSite.ehentai,
         title: json['title'] as String,
         titleJpn: json['title_jpn'] as String?,
@@ -1128,11 +1137,14 @@ class Coordinator {
             token: '',
             site: EhSite.ehentai,
             sourceUrl: '',
+            sourceName: t.sourceRequest?.sourceName ?? t.sourceRequest?.key,
+            authors: t.sourceRequest?.metadata?.authors ?? const [],
             title: t.displayTitle,
             uploader: t.sourceRequest?.metadata?.uploader,
             rating: t.sourceRequest?.metadata?.rating,
             thumbUrl: t.sourceRequest?.metadata?.cover,
             tags: t.sourceRequest?.metadata?.tags ?? const [],
+            tagNames: t.sourceRequest?.metadata?.tagNames ?? const {},
             filecount: pages.length);
         return pages;
       }

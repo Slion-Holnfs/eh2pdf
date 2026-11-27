@@ -937,10 +937,10 @@ void main() {
   });
 
   testWidgets('自定义加密 DNS 校验、测试与切回保留', (tester) async {
-    tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1100, 4200);
-    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final seed = AppSettings(
       sourceDirectEnabled: false,
       directSourceUrls: const ['https://repo.example/ehentai.js'],
@@ -968,20 +968,35 @@ void main() {
     void clearBar() => ScaffoldMessenger.of(
       tester.element(find.byType(SettingsPage)),
     ).clearSnackBars();
-    Future<void> act(Finder f, [String? text]) async {
+    Future<void> reveal(Finder f) async {
+      if (f.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          f,
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
       await tester.ensureVisible(f);
       await tester.pump();
+    }
+    Future<void> act(Finder f, [String? text]) async {
+      await reveal(f);
       await (text == null ? tester.tap(f) : tester.enterText(f, text));
       await tester.pump();
     }
     Future<void> pickDns(String from, String to) async {
-      await tester.ensureVisible(dnsChoice);
-      await tester.pump();
+      await reveal(dnsChoice);
       await tester.tap(find.text(from).first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text(to).last);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      if (pending.isEmpty) {
+        await tester.pumpAndSettle();
+      } else {
+        await tester.pump();
+      }
     }
     Future<void> saveUntil(bool Function(AppSettings s) ok) async {
       await tester.tap(find.text('保存'));
@@ -992,7 +1007,7 @@ void main() {
       clearBar();
       await tester.pumpAndSettle();
     }
-    await tester.ensureVisible(directSwitch);
+    await reveal(directSwitch);
     await tester.pumpAndSettle();
     expect(testBtn, findsNothing);
     await act(directSwitch);

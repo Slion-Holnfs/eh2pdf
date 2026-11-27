@@ -63,7 +63,7 @@ class SourceDirectAdapter implements HttpClientAdapter {
   final _lookups = <Completer<void>>{};
 
   late final IOHttpClientAdapter _ordinary;
-  EchClient? _encrypted;
+  final _encrypted = <Duration, EchClient>{};
   bool _closed = false;
 
   @override
@@ -79,7 +79,7 @@ class SourceDirectAdapter implements HttpClientAdapter {
       if (_closed) throw const HttpException('Connection cancelled');
       final uri = current.uri;
       final route = isDirectSourceHost(uri)
-          ? await _resolve(uri, cancelFuture)
+          ? await _resolve(uri, cancelFuture, current.connectTimeout)
           : null;
       if (_closed) throw const HttpException('Connection cancelled');
       final ech = route?.ech != null;
@@ -144,7 +144,11 @@ class SourceDirectAdapter implements HttpClientAdapter {
     }
   }
 
-  Future<DirectRoute> _resolve(Uri uri, Future<void>? cancel) async {
+  Future<DirectRoute> _resolve(
+    Uri uri,
+    Future<void>? cancel,
+    Duration? timeout,
+  ) async {
     final stopped = Completer<void>();
     _lookups.add(stopped);
     // Cancel a waiter without stopping the query for other active clients.
@@ -154,8 +158,11 @@ class SourceDirectAdapter implements HttpClientAdapter {
       if (target != null && !target.isCompleted) target.complete();
     });
     try {
+      final lookup = _dns.resolve(uri);
       final route = await Future.any<DirectRoute?>([
-        _dns.resolve(uri),
+        timeout != null && timeout > Duration.zero
+            ? lookup.timeout(timeout)
+            : lookup,
         stopped.future.then((_) => null),
       ]);
       if (route == null) throw const HttpException('Connection cancelled');
@@ -170,12 +177,19 @@ class SourceDirectAdapter implements HttpClientAdapter {
     Stream<Uint8List>? body,
     Future<void>? cancel,
   ) async {
-    final client = _encrypted ??= EchClient(
-      resolver: const _EchForHop(),
-      timeout: const Duration(hours: 12),
-      connectTimeout: const Duration(seconds: 12),
-      maxResponseBytes: 8 << 30,
-      maxConcurrentRequestsPerHost: 16,
+    final requested = options.connectTimeout;
+    final connectTimeout = requested != null && requested > Duration.zero
+        ? requested
+        : const Duration(seconds: 20);
+    final client = _encrypted.putIfAbsent(
+      connectTimeout,
+      () => EchClient(
+        resolver: const _EchForHop(),
+        timeout: const Duration(hours: 12),
+        connectTimeout: connectTimeout,
+        maxResponseBytes: 8 << 30,
+        maxConcurrentRequestsPerHost: 16,
+      ),
     );
     final abort = Completer<void>();
     void stop() {
@@ -271,6 +285,9 @@ class SourceDirectAdapter implements HttpClientAdapter {
     }
     _ownedDns?.close();
     _ordinary.close(force: force);
-    _encrypted?.close();
+    for (final client in _encrypted.values) {
+      client.close();
+    }
+    _encrypted.clear();
   }
 }

@@ -161,7 +161,16 @@ class SourceDnsResolver {
           throw const FormatException('Oversized DNS reply');
         data.add(chunk);
       }
-      return parseDirectDns(data.takeBytes(), host, type, id);
+      final answer = parseDirectDns(data.takeBytes(), host, type, id);
+      final age = int.tryParse(res.headers.value('age') ?? '') ?? 0;
+      if (age <= 0) return answer;
+      return DirectDnsAnswer(
+        answer.addresses,
+        max(0, answer.ttl - age),
+        alias: answer.alias,
+        ech: answer.ech,
+        target: answer.target,
+      );
     } catch (_) {
       req.abort();
       rethrow;

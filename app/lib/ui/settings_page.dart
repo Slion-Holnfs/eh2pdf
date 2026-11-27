@@ -1209,7 +1209,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('自动切换连接'),
                 subtitle: const Text(
-                  '先尝试当前系统代理或系统网络（未开启图源直连也生效），不可达时对所选直连图源回退加密 DNS/ECH。手动配置的账号与全局代理优先。',
+                  'VPN 接管本应用或系统代理能连接该站点时走系统网络，否则已开启的“EhViewer 画廊直连”优先生效，所选直连图源直接走 DoH/ECH，其余仍走系统。已手动设置的代理优先。',
                 ),
                 value: _autoRoute,
                 onChanged: (value) => setState(() => _autoRoute = value),
@@ -1247,7 +1247,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('EhViewer 画廊直连'),
                 subtitle: const Text(
-                  '启用后，自动切换连接关闭时固定走 EhViewer，开启时有系统代理或 Android VPN 走官方，否则走 EhViewer。手动代理优先。',
+                  '关闭“自动切换连接”时 EH/EX 固定走 EhViewer，开启时若 VPN 接管本应用或系统代理能连接该站点则走官方，否则直接走 EhViewer。已手动设置的代理优先。',
                 ),
                 value: _ehViewerDirect,
                 onChanged: (value) => setState(() => _ehViewerDirect = value),

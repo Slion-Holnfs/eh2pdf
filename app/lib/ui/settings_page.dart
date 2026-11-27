@@ -61,6 +61,10 @@ class _SettingsPageState extends State<SettingsPage> {
     (provider: DirectDnsProvider.adguard, label: 'AdGuard DNS（无过滤）'),
     (provider: DirectDnsProvider.cloudflare, label: 'Cloudflare'),
     (provider: DirectDnsProvider.google, label: 'Google'),
+    (provider: DirectDnsProvider.controlD, label: 'Control D（无过滤）'),
+    (provider: DirectDnsProvider.openDns, label: 'Cisco OpenDNS（标准）'),
+    (provider: DirectDnsProvider.wikimedia, label: 'Wikimedia DNS'),
+    (provider: DirectDnsProvider.cleanBrowsing, label: 'CleanBrowsing（安全过滤）'),
   ];
 
   late bool _sourceDirectEnabled;

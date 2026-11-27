@@ -3,6 +3,25 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('the EX login landing restores the requested search or favorites page', () {
+    final root = Uri.https('exhentai.org', '/');
+    final callback = root.replace(queryParameters: {'poni': 'fixture'});
+    final search = root.replace(queryParameters: {'f_search': 'landscape'});
+    final favorites = root.resolve('favorites.php?next=123');
+    expect(shouldResumeExGalleryGet(search, callback, root), isTrue);
+    expect(shouldResumeExGalleryGet(favorites, callback, root), isTrue);
+    for (final (request, from, to) in [
+      (root, callback, root),
+      (callback, callback, root),
+      (search, root, root),
+      (search, callback, favorites),
+      (search, callback, root.replace(host: 'another.example')),
+      (search.replace(host: 'another.example'), callback, root),
+    ]) {
+      expect(shouldResumeExGalleryGet(request, from, to), isFalse);
+    }
+  });
+
   const account = Account(
       id: 'a',
       name: 'Botanical library',

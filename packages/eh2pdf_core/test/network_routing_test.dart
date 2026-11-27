@@ -5,7 +5,6 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/client/source_dns.dart';
-import 'package:eh2pdf_core/client/url_policy.dart' show isPublicNetworkAddress;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 

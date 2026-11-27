@@ -677,6 +677,9 @@ class _Host {
     var uri = _networkUri(m['url']),
         method = (m['http_method'] as String).toUpperCase();
     var data = m['data'];
+    Uri? galleryGet = method == 'GET' && source?.isEhGallery == true
+        ? uri
+        : null;
     final onChunk = onDownloadChunk;
     final headers = Map<String, dynamic>.from(m['headers'] ?? {});
     final picaLogin =
@@ -852,7 +855,13 @@ class _Host {
           data = null;
         }
         await _readBody(res.stream, 1 << 20);
-        uri = next;
+        if (galleryGet != null &&
+            shouldResumeExGalleryGet(galleryGet, uri, next)) {
+          uri = galleryGet;
+          galleryGet = null;
+        } else {
+          uri = next;
+        }
         continue;
       }
       if (streamTo != null) {

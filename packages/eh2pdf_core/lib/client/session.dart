@@ -4,6 +4,26 @@ library;
 import '../models.dart';
 import '../parser.dart';
 
+/// The EX forum login callback redirects to the bare homepage even when a
+/// search, favorites list or gallery URL initiated the session. Resume that
+/// read only when both ends of the callback belong to the original site.
+bool shouldResumeExGalleryGet(Uri requested, Uri callback, Uri landing) {
+  const origin = 'https://exhentai.org';
+  return requested.origin == origin &&
+      requested.userInfo.isEmpty &&
+      ((requested.path.isNotEmpty && requested.path != '/') ||
+          requested.hasQuery) &&
+      !requested.queryParameters.containsKey('poni') &&
+      callback.origin == origin &&
+      callback.userInfo.isEmpty &&
+      callback.path == '/' &&
+      callback.queryParameters['poni']?.isNotEmpty == true &&
+      landing.origin == origin &&
+      landing.userInfo.isEmpty &&
+      (landing.path.isEmpty || landing.path == '/') &&
+      !landing.hasQuery;
+}
+
 class EhSession {
   EhSession({
     this.account,

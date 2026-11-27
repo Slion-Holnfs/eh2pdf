@@ -546,14 +546,23 @@ class VeneraLibrary {
       if (cached.isEmpty) missing.add(repo);
     }
     yield known.values.toList();
+    (Object, StackTrace)? failure;
     final pending = missing.map(
-      (r) => catalog(r).onError((_, _) => <VeneraSource>[]),
+      (r) => catalog(r).onError((Object error, StackTrace stack) {
+        failure ??= (error, stack);
+        return <VeneraSource>[];
+      }),
     );
     await for (final sources in Stream.fromFutures(pending)) {
       if (sources.isNotEmpty) {
         add(sources);
         yield known.values.toList();
       }
+    }
+    // Let the picker retain usable entries and offer to retry failed catalogs.
+    final failed = failure;
+    if (failed != null) {
+      Error.throwWithStackTrace(failed.$1, failed.$2);
     }
   }
 

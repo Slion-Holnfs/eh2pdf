@@ -540,8 +540,9 @@ class _Host {
     if (cause is! TlsException &&
         cause is! SocketException &&
         cause is! TimeoutException &&
-        cause is! HttpException)
+        cause is! HttpException) {
       return;
+    }
     final reason = cause.toString().toUpperCase();
     loginConnectionError = VeneraLoginConnectionException(
       uri.host,

@@ -177,6 +177,28 @@ class Fixture extends ComicSource {
       expect((await library.catalog('$root/catalog')).length, 2);
     },
   );
+  test(
+    'catalog preview distinguishes empty, offline, and partial results',
+    () async {
+      await library.setRepositories([]);
+      await expectLater(
+        library.watchCatalogPreview(),
+        emitsInOrder([isEmpty, emitsDone]),
+      );
+
+      await library.setRepositories(['$root/missing']);
+      await expectLater(
+        library.watchCatalogPreview(),
+        emitsInOrder([isEmpty, emitsError(anything), emitsDone]),
+      );
+
+      await library.setRepositories(['$root/missing', '$root/catalog']);
+      await expectLater(
+        library.watchCatalogPreview(),
+        emitsInOrder([isEmpty, hasLength(2), emitsError(anything), emitsDone]),
+      );
+    },
+  );
   // Set this to the pinned Prime assets/init.js to run without Internet.
   // A built desktop plugin must also be on the native library search path.
   final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK'];

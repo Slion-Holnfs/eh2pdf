@@ -111,8 +111,16 @@ void configureSourceTransport(
             checkActive();
           }
           return socket!;
-        } catch (_) {
+        } catch (error, stack) {
           socket?.destroy();
+          // SOCKS protocol errors happen before HttpClient receives a socket.
+          // Surface this phase to automatic routing as an openUrl failure.
+          if (systemProxy && !cancelled && error is! SocketException) {
+            Error.throwWithStackTrace(
+              SocketException('SOCKS proxy connection failed ($error)'),
+              stack,
+            );
+          }
           rethrow;
         }
       }

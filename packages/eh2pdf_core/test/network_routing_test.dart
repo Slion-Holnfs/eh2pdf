@@ -674,6 +674,38 @@ void main() {
   );
 
   test(
+    'a SOCKS proxy that stops accepting connections cannot consume a login body',
+    () async {
+      final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(proxy.close);
+      proxy.listen((socket) async {
+        await socket.first;
+        socket.add([5, 255]); // no authentication method accepted
+        await socket.close();
+      });
+      final enhanced = _Enhanced();
+      final adapter = AdaptiveSourceAdapter(
+        null,
+        enhanced: enhanced,
+        lookup: (_) async => (
+          network: 'wifi',
+          vpn: false,
+          proxy: 'socks5h://127.0.0.1:${proxy.port}',
+        ),
+        probe: (_, _) async => true,
+      );
+      addTearDown(() => adapter.close(force: true));
+      final r = await adapter.fetch(
+        RequestOptions(method: 'POST', path: 'https://books.example/login'),
+        Stream.value(utf8.encode('once')),
+        null,
+      );
+      expect(await utf8.decodeStream(r.stream), 'enhanced');
+      expect(enhanced.requests, [('POST', 'once')]);
+    },
+  );
+
+  test(
     'route decisions are scoped to the network and never replay login data',
     () async {
       var network = 'wifi', reachable = false, checks = 0;

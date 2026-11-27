@@ -12,6 +12,7 @@ import 'package:crypto/crypto.dart';
 
 import 'package:dio/dio.dart';
 
+import '../models.dart';
 import 'eh.dart';
 import 'url_policy.dart';
 
@@ -21,11 +22,13 @@ class CoverFetcher {
     String? proxy,
     String? userAgent,
     bool domainFronting = false,
+    DirectDnsProvider? directDns,
   })  : _cookie = cookie,
         _createDio = (() => EhClient.buildDio(
               proxy: proxy,
               userAgent: userAgent,
               domainFronting: domainFronting,
+              directDns: directDns,
             ));
 
   final Dio Function() _createDio;

@@ -169,9 +169,11 @@ class ConvertCommand extends Command<void> {
       usageException('账号不存在或未启用: $accountName');
     }
 
+    final route =
+        config.settings.sourceNetwork(officialGalleryScript, account?.proxy);
     final session = EhSession(
       account: account,
-      proxy: account?.proxy ?? config.settings.globalProxy,
+      proxy: route.proxy,
       userAgent: config.settings.userAgent ?? EhSession.defaultUserAgent,
     );
     final throttle = account?.throttleSeconds ?? 3.0;
@@ -185,6 +187,7 @@ class ConvertCommand extends Command<void> {
       connectTimeout: timeout,
       receiveTimeout: timeout,
       retryAttempts: config.settings.retryAttempts,
+      directDns: route.directDns,
       domainFronting: config.settings.domainFronting,
     );
     final concurrency =
@@ -404,7 +407,18 @@ class AccountsTestCommand extends Command<void> {
       usageException(name == null ? '没有可用的启用账号' : '账号不存在或未启用: $name');
     }
     stdout.writeln('校验账号 ${account.name} ...');
-    final result = await AccountChecker().check(account);
+    final route =
+        config.settings.sourceNetwork(officialGalleryScript, account.proxy);
+    final dio = EhClient.buildDio(
+        proxy: route.proxy,
+        directDns: route.directDns,
+        userAgent: config.settings.userAgent);
+    late final AccountCheckResult result;
+    try {
+      result = await AccountChecker(dio: dio).check(account);
+    } finally {
+      dio.close(force: true);
+    }
     stdout.writeln('登录态: ${result.loggedIn ? '有效' : '无效'}'
         '${result.username != null ? '(${result.username})' : ''}');
     stdout.writeln('exhentai 权限: ${result.exhentaiOk ? '可用' : '不可用'}');

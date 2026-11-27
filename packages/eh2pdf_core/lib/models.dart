@@ -1,6 +1,10 @@
 /// 共享数据模型。
 library;
 
+import 'venera_repository.dart';
+
+enum DirectDnsProvider { alidns, cloudflare, google }
+
 /// 登录 Cookie 三要素(ipb_member_id / ipb_pass_hash / igneous)。
 ///
 /// 解析与校验规则参考 JHenTai:支持 `k=v` 与 `k: v` 两种文本格式,
@@ -431,6 +435,9 @@ class AppSettings {
     this.cjkFont,
     this.userAgent,
     this.globalProxy,
+    this.sourceDirectEnabled = false,
+    this.directSourceUrls = const [],
+    this.directDns = DirectDnsProvider.alidns,
     this.domainFronting = false,
     this.preferJapaneseTitle = true,
     this.tagDbAutoUpdateHours = 24,
@@ -473,6 +480,26 @@ class AppSettings {
   final String? cjkFont;
   final String? userAgent;
   final String? globalProxy;
+  final bool sourceDirectEnabled;
+  final List<String> directSourceUrls;
+  final DirectDnsProvider directDns;
+
+  ({String? proxy, DirectDnsProvider? directDns}) sourceNetwork(
+      String scriptUrl, String? accountProxy) {
+    final override = accountProxy?.trim();
+    if (override != null && override.isNotEmpty && override != 'direct') {
+      return (proxy: override, directDns: null);
+    }
+    final identity = veneraStorageUrl(scriptUrl);
+    if (sourceDirectEnabled &&
+        directSourceUrls.any((url) => veneraStorageUrl(url) == identity)) {
+      return (proxy: 'direct', directDns: directDns);
+    }
+    return (
+      proxy: override == 'direct' ? override : globalProxy,
+      directDns: null
+    );
+  }
 
   /// 域名前置(移植自 JHenTai network_setting.enableDomainFronting,
   /// 默认 false):直连站点 IP + Host 头,绕过 DNS 污染/SNI 封锁。
@@ -559,6 +586,10 @@ class AppSettings {
         'http': {
           'user_agent': userAgent,
           'proxy': globalProxy,
+          'source_direct_enabled': sourceDirectEnabled,
+          'direct_sources':
+              directSourceUrls.map(veneraStorageUrl).toSet().toList(),
+          'direct_dns': directDns.name,
         },
         'gallery': {'prefer_japanese_title': preferJapaneseTitle},
         'tags': {'auto_update_hours': tagDbAutoUpdateHours},
@@ -618,6 +649,19 @@ class AppSettings {
       cjkFont: pdf['cjk_font'] as String?,
       userAgent: http['user_agent'] as String?,
       globalProxy: http['proxy'] as String?,
+      sourceDirectEnabled: http['source_direct_enabled'] == true,
+      directSourceUrls: http['direct_sources'] is List
+          ? (http['direct_sources'] as List)
+              .whereType<String>()
+              .where((s) => s.isNotEmpty)
+              .map(veneraStorageUrl)
+              .toSet()
+              .toList()
+          : const [],
+      directDns: DirectDnsProvider.values
+              .where((v) => v.name == http['direct_dns'])
+              .firstOrNull ??
+          DirectDnsProvider.alidns,
       // 域名前置已从用户设置移除。忽略旧配置中的残留值，避免升级后
       // 一个不可见的历史开关继续改变网络行为。
       domainFronting: false,

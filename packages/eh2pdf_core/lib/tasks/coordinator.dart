@@ -33,6 +33,7 @@ import '../download/keypool.dart';
 import '../download/manager.dart';
 import '../download/manifest.dart';
 import '../models.dart';
+import '../venera_repository.dart';
 import '../parser.dart';
 import '../pdf/build.dart';
 import '../pdf/passwords.dart';
@@ -912,9 +913,11 @@ class Coordinator {
   }
 
   EhClient _clientFor(Account? account) {
+    final route =
+        config.settings.sourceNetwork(officialGalleryScript, account?.proxy);
     final session = EhSession(
       account: account,
-      proxy: account?.proxy ?? config.settings.globalProxy,
+      proxy: route.proxy,
       userAgent: config.settings.userAgent ?? EhSession.defaultUserAgent,
     );
     final limiter = RateLimiter(
@@ -928,6 +931,7 @@ class Coordinator {
       connectTimeout: timeout,
       receiveTimeout: timeout,
       retryAttempts: config.settings.retryAttempts,
+      directDns: route.directDns,
       domainFronting: config.settings.domainFronting,
     );
   }
@@ -1173,9 +1177,11 @@ class Coordinator {
                 !_cancelRequested.contains(t.id) &&
                 !_pauseRequested.contains(t.id));
       }
+      final route =
+          config.settings.sourceNetwork(officialGalleryScript, leased.proxy);
       final session = EhSession(
         account: leased,
-        proxy: leased.proxy ?? config.settings.globalProxy,
+        proxy: route.proxy,
         userAgent: config.settings.userAgent ?? EhSession.defaultUserAgent,
       );
       final limiter = RateLimiter(
@@ -1190,6 +1196,7 @@ class Coordinator {
         receiveTimeout: timeout,
         retryAttempts: config.settings.retryAttempts,
         cancelToken: token,
+        directDns: route.directDns,
         domainFronting: config.settings.domainFronting,
       );
       ownedClient = client;

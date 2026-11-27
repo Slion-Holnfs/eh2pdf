@@ -116,6 +116,8 @@ class Fixture extends ComicSource {
           res.write('<title>Member</title>');
         case '/guest':
           res.write('<title>Guest</title>');
+        case '/direct-cover':
+          res.add(image);
         case '/archive.zip':
           served++;
           final zip = ar.Archive()
@@ -1558,6 +1560,61 @@ class Fixture extends ComicSource {
       skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false,
     );
   }
+
+  test('selected source uses direct transport for scripts, login, thumbnails and download workers', () async {
+    await seedSdk();
+    final sources = await library.catalog('$root/catalog');
+    final source = sources.first;
+    final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => proxy.close(force: true));
+    final throughProxy = <String>[];
+    proxy.listen((req) async {
+      throughProxy.add(req.uri.path);
+      req.response.statusCode = 502;
+      await req.response.close();
+    });
+    final proxyUrl = 'http://127.0.0.1:${proxy.port}';
+    await Config(
+      settings: AppSettings(
+        globalProxy: proxyUrl,
+        sourceDirectEnabled: true,
+        directSourceUrls: [source.identityUrl],
+      ),
+    ).save();
+    await library.login(source, ['A', 'valid']);
+    final cover = VeneraBook('id', 'title', cover: '$root/direct-cover');
+    expect(await library.thumbnail(source, cover, CancelToken()), image);
+    final files = await library.download(
+      SourceRequest(
+        key: source.key,
+        scriptUrl: source.scriptUrl,
+        version: source.version,
+        comicId: '1',
+        chapterId: 'ep',
+        title: 'fixture',
+      ),
+      Directory(p.join(temp.path, 'direct-workers')),
+      CancelToken(),
+      (_, _) {},
+    );
+    expect(await File(files.single).readAsBytes(), image);
+    expect(servedAccount, 'A');
+    expect(throughProxy, isEmpty);
+    await expectLater(
+      library.thumbnail(sources.last, cover, CancelToken()),
+      throwsA(isA<HttpException>()),
+    );
+    library.setAccountProxy(source, proxyUrl);
+    await expectLater(
+      library.thumbnail(
+        source,
+        VeneraBook('another', 'title', cover: '$root/direct-cover?new'),
+        CancelToken(),
+      ),
+      throwsA(isA<HttpException>()),
+    );
+    expect(throughProxy, ['/direct-cover', '/direct-cover']);
+  }, skip: sdk == null ? 'Requires native QuickJS and the pinned SDK' : false);
 
   test(
     'QuickJS runs a real plugin from search through chapter download and resume',

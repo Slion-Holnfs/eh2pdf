@@ -24,6 +24,7 @@ class _Runtime {
          },
          gallery: source.isEhGallery ? _GalleryDocuments() : null,
          source: source,
+         directDns: settings.directDns,
          proxy: settings.proxy,
        );
   final Directory root;
@@ -64,7 +65,7 @@ class _Runtime {
         return utf8.decode(bytes);
       }
     }
-    final bytes = await _fetch(host.http, _networkUri(veneraFetchUrl(url)));
+    final bytes = await host.fetchScript(_networkUri(veneraFetchUrl(url)));
     if (digest != null && sha256.convert(bytes).toString() != digest) {
       throw const FormatException('图源 SDK 完整性验证失败');
     }

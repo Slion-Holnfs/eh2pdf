@@ -49,23 +49,22 @@ class DownloadManager {
     OfficialArchiver? archiver,
     Duration networkTimeout = const Duration(minutes: 2),
     this.archiveConcurrency = 1,
-  })  : aahClient = aahClient ??
-            AahClient(
-              connectTimeout: networkTimeout,
-              receiveTimeout: networkTimeout,
-            ),
-        archiver = archiver ??
-            OfficialArchiver(
-              connectTimeout: networkTimeout,
-              receiveTimeout: networkTimeout,
-            );
+  }) {
+    final archiveDio = client.dio.clone(
+        options: client.dio.options.copyWith(
+      connectTimeout: networkTimeout,
+      receiveTimeout: networkTimeout,
+    ));
+    this.aahClient = aahClient ?? AahClient(dio: archiveDio);
+    this.archiver = archiver ?? OfficialArchiver(dio: archiveDio);
+  }
 
   final EhClient client;
   final DirectDownloader direct;
   final EhSession session;
   final RateLimiter limiter;
-  final AahClient aahClient;
-  final OfficialArchiver archiver;
+  late final AahClient aahClient;
+  late final OfficialArchiver archiver;
   final AahKeyPool? pool;
   final int archiveConcurrency;
 

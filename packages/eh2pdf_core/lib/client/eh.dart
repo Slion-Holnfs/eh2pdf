@@ -21,6 +21,8 @@ import 'limiter.dart';
 import 'mytags.dart';
 import 'retry.dart';
 import 'session.dart';
+import 'source_direct.dart';
+import 'source_transport.dart';
 import 'url_policy.dart';
 
 class EhApiException implements Exception {
@@ -79,6 +81,7 @@ class EhClient {
     this.retryAttempts = 3,
     this.cancelToken,
     this.domainFronting = false,
+    this.directDns,
     HostIpProvider? ipProvider,
     Dio? dio,
   }) : ipProvider = ipProvider ?? HostIpProvider(ehHostIps) {
@@ -88,11 +91,11 @@ class EhClient {
           receiveTimeout: receiveTimeout,
         ));
     if (dio == null) {
-      _dio.httpClientAdapter = IOHttpClientAdapter(
-        createHttpClient: _createHttpClient,
-      );
+      _dio.httpClientAdapter = directDns == null
+          ? IOHttpClientAdapter(createHttpClient: _createHttpClient)
+          : SourceDirectAdapter(directDns!);
     }
-    if (domainFronting) {
+    if (domainFronting && directDns == null) {
       _dio.interceptors.add(InterceptorsWrapper(
         onRequest: _frontingOnRequest,
         onError: _frontingOnError,
@@ -107,6 +110,7 @@ class EhClient {
 
   /// 域名前置开关(设置项 domain_fronting)。
   final bool domainFronting;
+  final DirectDnsProvider? directDns;
   final HostIpProvider ipProvider;
   final Duration connectTimeout;
   final Duration receiveTimeout;
@@ -127,10 +131,9 @@ class EhClient {
   HttpClient _createHttpClient() {
     final c = HttpClient();
     c.connectionTimeout = connectTimeout;
-    final directive = proxyDirective(session.proxy);
-    if (directive != null) c.findProxy = (_) => directive;
+    configureSourceTransport(c, session.proxy ?? 'direct');
     final ips = ipProvider.allIps;
-    if (ips.isNotEmpty) {
+    if (domainFronting && ips.isNotEmpty) {
       // 与 JHenTai 一致:仅当连接目标是前置 IP 池时跳过证书校验
       c.badCertificateCallback = (_, String host, __) => ips.contains(host);
     }
@@ -140,17 +143,7 @@ class EhClient {
   /// 代理配置解析:'http://h:p' → 'PROXY h:p';'socks5://h:p' → 'SOCKS5 h:p';
   /// 'direct'/空 → 'DIRECT'。未识别返回 null(不设置 findProxy)。
   static String? proxyDirective(String? raw) {
-    final text = raw?.trim() ?? '';
-    if (text.isEmpty || text == 'direct') return 'DIRECT';
-    final uri = Uri.tryParse(text.contains('://') ? text : 'http://$text');
-    if (uri == null || uri.host.isEmpty) return null;
-    final port =
-        uri.hasPort ? uri.port : (uri.scheme == 'socks5' ? 1080 : 8080);
-    if (uri.scheme == 'socks5') return 'SOCKS5 ${uri.host}:$port';
-    if (uri.scheme == 'http' || uri.scheme == 'https') {
-      return 'PROXY ${uri.host}:$port';
-    }
-    return null;
+    return baseProxyDirective(raw);
   }
 
   /// 构造与 [EhClient] 相同网络栈的独立 dio(代理/域名前置/TLS 豁免/
@@ -162,6 +155,7 @@ class EhClient {
     String? proxy,
     String? userAgent,
     bool domainFronting = false,
+    DirectDnsProvider? directDns,
     Duration connectTimeout = const Duration(seconds: 10),
     Duration receiveTimeout = const Duration(seconds: 15),
   }) {
@@ -172,15 +166,18 @@ class EhClient {
         'User-Agent': userAgent ?? EhSession.defaultUserAgent,
       },
     ));
+    if (directDns != null) {
+      dio.httpClientAdapter = SourceDirectAdapter(directDns);
+      return dio;
+    }
     final provider = HostIpProvider(ehHostIps);
     dio.httpClientAdapter = IOHttpClientAdapter(
       createHttpClient: () {
         final c = HttpClient();
         c.connectionTimeout = connectTimeout;
-        final directive = proxyDirective(proxy);
-        if (directive != null) c.findProxy = (_) => directive;
+        configureSourceTransport(c, proxy ?? 'direct');
         final ips = provider.allIps;
-        if (ips.isNotEmpty) {
+        if (domainFronting && ips.isNotEmpty) {
           // 与 EhClient 一致:仅当目标是前置 IP 池时跳过证书校验
           c.badCertificateCallback = (_, String host, __) => ips.contains(host);
         }

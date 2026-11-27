@@ -91,8 +91,12 @@ extension VeneraDiagnostics on VeneraLibrary {
     final generation = _accountGeneration(root, s);
     final session = _activeSession(profile);
     if (!isSignedIn(s)) throw StateError('请先登录当前账号');
-    final net = _networkSettings(accountProxy(s));
-    final dio = EhClient.buildDio(proxy: net.proxy, userAgent: net.userAgent);
+    final net = _networkSettings(accountProxy(s), s);
+    final dio = EhClient.buildDio(
+      proxy: net.proxy,
+      userAgent: net.userAgent,
+      directDns: net.directDns,
+    );
     try {
       final result = await call(dio, session);
       if (_accountGeneration(root, s) != generation ||

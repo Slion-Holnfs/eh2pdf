@@ -6,7 +6,8 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:dio/dio.dart' show CancelToken, Dio, DioException;
+import 'package:dio/dio.dart'
+    show CancelToken, Dio, DioException, Headers, RequestOptions, ResponseBody;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:enough_convert/enough_convert.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
@@ -20,7 +21,6 @@ import 'package:uuid/uuid.dart';
 
 import 'browser_login_snapshot.dart';
 import 'search_history.dart';
-import 'source_transport.dart';
 
 part 'venera_accounts.dart';
 part 'venera_archive.dart';
@@ -352,14 +352,19 @@ Uri repositoryIndex(String value) {
 
 typedef _NetworkSettings = ({
   String? proxy,
+  DirectDnsProvider? directDns,
   String? userAgent,
   int pageConcurrency,
 });
 
-_NetworkSettings _networkSettings([String? proxy]) {
+_NetworkSettings _networkSettings([String? proxy, VeneraSource? source]) {
   final s = Config.load().settings;
+  final route = source == null
+      ? (proxy: proxy ?? s.globalProxy, directDns: null)
+      : s.sourceNetwork(source.identityUrl, proxy);
   return (
-    proxy: proxy ?? s.globalProxy,
+    proxy: route.proxy,
+    directDns: route.directDns,
     userAgent: s.userAgent,
     pageConcurrency: s.directConcurrency.clamp(1, 16),
   );
@@ -1118,7 +1123,7 @@ Future<dynamic> _invokeSource(
         op,
         args,
         port.sendPort,
-        _networkSettings(VeneraLibrary.instance.accountProxy(s)),
+        _networkSettings(VeneraLibrary.instance.accountProxy(s), s),
         sessionDir.path,
         session == null,
         taskSettings,

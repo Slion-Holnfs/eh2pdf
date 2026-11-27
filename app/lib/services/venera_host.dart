@@ -1,7 +1,7 @@
 part of 'venera_library.dart';
 
 Future<Uint8List> _readBody(
-  HttpClientResponse response,
+  Stream<List<int>> response,
   int limit, {
   void Function(int)? onChunk,
 }) async {
@@ -35,7 +35,9 @@ class _Host {
     this.gallery,
     this.source,
     this.proxy,
-  }) : cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
+    DirectDnsProvider? directDns,
+  }) : direct = directDns == null ? null : SourceDirectAdapter(directDns),
+       cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
   final _GalleryDocuments? gallery;
   final VeneraSource? source;
   final String? proxy;
@@ -48,6 +50,7 @@ class _Host {
   final Directory dir, settingsDir;
   final _Cookies cookies;
   final HttpClient http;
+  final SourceDirectAdapter? direct;
   final docs = <int, _Html>{};
   final images = <img.Image>[];
   final random = Random.secure();
@@ -78,6 +81,7 @@ class _Host {
   void stop() {
     stopped = true;
     http.close(force: true);
+    direct?.close(force: true);
     for (final entry in timers.entries) {
       entry.key.cancel();
       entry.value.complete();
@@ -526,22 +530,103 @@ class _Host {
         },
       );
     } catch (e) {
-      if (e is TlsException || e is SocketException || e is TimeoutException) {
-        final reason = e.toString().toUpperCase();
-        loginConnectionError = VeneraLoginConnectionException(
-          uri.host,
-          certificateFailure:
-              e is TlsException &&
-              (reason.contains('CERTIFICATE') || reason.contains('UNKNOWN_CA')),
-        );
-      }
+      _recordLoginTransportError(uri, e);
       rethrow;
     }
   }
 
+  void _recordLoginTransportError(Uri uri, Object error) {
+    final cause = error is DioException ? error.error ?? error : error;
+    if (cause is! TlsException &&
+        cause is! SocketException &&
+        cause is! TimeoutException &&
+        cause is! HttpException)
+      return;
+    final reason = cause.toString().toUpperCase();
+    loginConnectionError = VeneraLoginConnectionException(
+      uri.host,
+      certificateFailure:
+          cause is TlsException &&
+          (reason.contains('CERTIFICATE') || reason.contains('UNKNOWN_CA')),
+    );
+  }
+
+  Future<Uint8List> fetchScript(Uri uri) async {
+    final transport = direct;
+    if (transport == null) return _fetch(http, uri);
+    final response = await transport.fetch(
+      RequestOptions(
+        path: uri.toString(),
+        headers: {HttpHeaders.userAgentHeader: http.userAgent},
+        connectTimeout: http.connectionTimeout,
+        receiveTimeout: const Duration(seconds: 35),
+      ),
+      null,
+      null,
+    );
+    if (response.statusCode != 200) {
+      await response.stream.listen(null).cancel();
+      throw HttpException('HTTP ${response.statusCode}', uri: uri);
+    }
+    return _readBody(response.stream, 8 << 20);
+  }
+
+  Future<ResponseBody> _send(
+    String method,
+    Uri uri,
+    Headers headers,
+    List<int>? body,
+    bool picacgLogin,
+  ) async {
+    final transport = direct;
+    if (transport != null) {
+      final options = RequestOptions(
+        method: method,
+        path: uri.toString(),
+        headers: {HttpHeaders.userAgentHeader: http.userAgent, ...headers.map},
+        connectTimeout: http.connectionTimeout,
+        receiveTimeout: const Duration(seconds: 40),
+        followRedirects: false,
+        preserveHeaderCase: true,
+      );
+      final bytes = body == null
+          ? null
+          : (body is Uint8List ? body : Uint8List.fromList(body));
+      try {
+        return await transport.fetch(
+          options,
+          bytes == null ? null : Stream.value(bytes),
+          null,
+        );
+      } catch (error) {
+        if (picacgLogin) _recordLoginTransportError(uri, error);
+        rethrow;
+      }
+    }
+    final req = picacgLogin
+        ? await _openPicacgLogin(method, uri)
+        : await http.openUrl(method, uri);
+    req.followRedirects = false;
+    headers.forEach((name, values) => req.headers.set(name, values));
+    if (body != null) {
+      req.contentLength = body.length;
+      req.add(body);
+    }
+    final res = await req.close().timeout(const Duration(seconds: 40));
+    final fields = <String, List<String>>{};
+    res.headers.forEach((name, values) => fields[name] = values);
+    return ResponseBody(
+      res.map(
+        (chunk) => chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+      ),
+      res.statusCode,
+      headers: fields,
+    );
+  }
+
   Future<Map> network(
     Map m, {
-    Future<void> Function(HttpClientResponse)? streamTo,
+    Future<void> Function(ResponseBody)? streamTo,
     int maxBytes = 64 << 20,
     bool sameOrigin = false,
   }) async {
@@ -581,7 +666,7 @@ class _Host {
 
   Future<Map> _networkRequest(
     Map m, {
-    required Future<void> Function(HttpClientResponse)? streamTo,
+    required Future<void> Function(ResponseBody)? streamTo,
     required int maxBytes,
     required bool sameOrigin,
   }) async {
@@ -602,13 +687,10 @@ class _Host {
     }
     for (var hop = 0; hop <= 6; hop++) {
       checkSession();
-      final req = picaLogin
-          ? await _openPicacgLogin(method, uri)
-          : await http.openUrl(method, uri);
-      req.followRedirects = false;
+      final outgoingHeaders = Headers();
       if (source?.isOfficialWnacg == true &&
           _wnacgBrowserAgent?['origin'] == uri.origin) {
-        req.headers.set(
+        outgoingHeaders.set(
           HttpHeaders.userAgentHeader,
           _wnacgBrowserAgent!['value'],
         );
@@ -632,7 +714,7 @@ class _Host {
                   'identity',
                 }.contains(v.split(';').first.trim().toLowerCase()),
               );
-          req.headers.set(
+          outgoingHeaders.set(
             h.key,
             supported.isEmpty ? 'identity' : supported.join(', '),
           );
@@ -646,13 +728,13 @@ class _Host {
               'transfer-encoding',
               'http_client',
             }.contains(h.key.toLowerCase())) {
-          req.headers.set(h.key, h.value);
+          outgoingHeaders.set(h.key, h.value);
         }
       }
       // Scripts can add a preference cookie (e.g. nw=1) to a signed-in
       // request. Explicit names override the jar; the rest still belong to
       // the destination's domain/path and must be looked up again on redirect.
-      final explicit = (req.headers['cookie'] ?? [])
+      final explicit = (outgoingHeaders['cookie'] ?? [])
           .expand((h) => h.split(';'))
           .map((e) => e.trim())
           .where((e) => e.indexOf('=') > 0)
@@ -661,7 +743,7 @@ class _Host {
           .map((e) => e.substring(0, e.indexOf('=')).trim())
           .toSet();
       final useJar =
-          req.headers['cookie']?.any((h) => h.trim().isNotEmpty) ?? true;
+          outgoingHeaders['cookie']?.any((h) => h.trim().isNotEmpty) ?? true;
       final outgoing = [
         ...explicit,
         if (useJar)
@@ -669,10 +751,10 @@ class _Host {
             if (!names.contains(c['name'])) "${c['name']}=${c['value']}",
       ];
       if (outgoing.isNotEmpty) {
-        req.headers.set('cookie', outgoing.join('; '));
+        outgoingHeaders.set('cookie', outgoing.join('; '));
       }
       if (probingAccount && !probeSentCredentials) {
-        req.headers.forEach((name, values) {
+        outgoingHeaders.forEach((name, values) {
           if (RegExp(
                 r'authorization|token|api[-_]?key|session|^cookie$',
                 caseSensitive: false,
@@ -690,14 +772,19 @@ class _Host {
           probeSentCredentials = true;
         }
       }
+      List<int>? bodyBytes;
       if (data != null && method != 'GET' && method != 'HEAD') {
-        final List<int> body;
         if (data is Uint8List) {
-          body = data;
+          bodyBytes = data;
         } else if (data is Map &&
-            req.headers.contentType?.mimeType ==
+            outgoingHeaders
+                    .value('content-type')
+                    ?.split(';')
+                    .first
+                    .trim()
+                    .toLowerCase() ==
                 'application/x-www-form-urlencoded') {
-          body = utf8.encode(
+          bodyBytes = utf8.encode(
             Uri(
               queryParameters: data.map(
                 (k, v) => MapEntry(k.toString(), v.toString()),
@@ -705,12 +792,17 @@ class _Host {
             ).query,
           );
         } else {
-          body = utf8.encode(data is String ? data : jsonEncode(data));
+          bodyBytes = utf8.encode(data is String ? data : jsonEncode(data));
         }
-        req.contentLength = body.length;
-        req.add(body);
       }
-      final res = await req.close().timeout(const Duration(seconds: 40));
+      final res = await _send(
+        method,
+        uri,
+        outgoingHeaders,
+        bodyBytes,
+        picaLogin,
+      );
+      final responseFields = Headers.fromMap(res.headers);
       checkSession();
       if (res.statusCode >= 400) {
         Diagnostics.log(
@@ -720,7 +812,7 @@ class _Host {
         );
       }
       for (final value
-          in res.headers[HttpHeaders.setCookieHeader] ?? const <String>[]) {
+          in responseFields[HttpHeaders.setCookieHeader] ?? const <String>[]) {
         late final Cookie cookie;
         try {
           cookie = Cookie.fromSetCookieValue(value);
@@ -733,12 +825,12 @@ class _Host {
         }
         cookies.store(uri, cookie);
       }
-      final location = res.headers.value('location');
+      final location = responseFields.value('location');
       if ([301, 302, 303, 307, 308].contains(res.statusCode) &&
           location != null) {
         final next = _networkUri(uri.resolve(location).toString());
         if (sameOrigin && next.origin != uri.origin) {
-          await _readBody(res, 1 << 20);
+          await _readBody(res.stream, 1 << 20);
           throw StateError('登录站点重定向到了其他来源');
         }
         if (next.origin != uri.origin) {
@@ -755,7 +847,7 @@ class _Host {
           method = 'GET';
           data = null;
         }
-        await _readBody(res, 1 << 20);
+        await _readBody(res.stream, 1 << 20);
         uri = next;
         continue;
       }
@@ -765,13 +857,13 @@ class _Host {
         return {'status': res.statusCode};
       }
       final bytes = await _readBody(
-        res,
+        res.stream,
         maxBytes,
         onChunk: res.statusCode >= 200 && res.statusCode < 300 ? onChunk : null,
       );
       checkSession();
       final responseHeaders = <String, String>{};
-      res.headers.forEach(
+      responseFields.forEach(
         (name, values) => responseHeaders[name] = values.join(','),
       );
       final body = m['bytes'] == true

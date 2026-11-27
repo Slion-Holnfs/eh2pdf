@@ -35,9 +35,18 @@ extension VeneraThumbnails on VeneraLibrary {
         url,
       ], cancel: cancel);
     } else {
-      final http = _client(_networkSettings(accountProxy(source)));
-      final host = _Host(session, profile, http, true, const {}, check);
-      cancel.whenCancel.then((_) => http.close(force: true));
+      final net = _networkSettings(accountProxy(source), source);
+      final http = _client(net);
+      final host = _Host(
+        session,
+        profile,
+        http,
+        true,
+        const {},
+        check,
+        directDns: net.directDns,
+      );
+      cancel.whenCancel.then((_) => host.stop());
       try {
         final result = await host.network({
           'http_method': 'GET',
@@ -49,7 +58,7 @@ extension VeneraThumbnails on VeneraLibrary {
         }
         bytes = result['body'] as Uint8List;
       } finally {
-        http.close(force: true);
+        host.stop();
       }
     }
     check();

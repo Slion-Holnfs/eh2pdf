@@ -52,6 +52,7 @@ extension _RuntimeArchives on _Runtime {
           },
         },
         streamTo: (res) async {
+          final headers = Headers.fromMap(res.headers);
           final status = res.statusCode;
           if (status == 401 ||
               status == 403 ||
@@ -69,7 +70,7 @@ extension _RuntimeArchives on _Runtime {
           int total = res.contentLength;
           if (append) {
             final range = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
-                .firstMatch(res.headers.value('content-range') ?? '');
+                .firstMatch(headers.value('content-range') ?? '');
             if (offset == 0 ||
                 range == null ||
                 int.parse(range[1]!) != offset ||
@@ -81,10 +82,10 @@ extension _RuntimeArchives on _Runtime {
           }
           const limit = 8 << 30;
           if (total > limit) throw StateError('归档超过大小限制');
-          final etag = res.headers.value('etag');
+          final etag = headers.value('etag');
           final nextValidator = etag != null && !etag.startsWith('W/')
               ? etag
-              : res.headers.value('last-modified');
+              : headers.value('last-modified');
           final sink = await part.open(
             mode: append ? FileMode.append : FileMode.write,
           );
@@ -97,7 +98,7 @@ extension _RuntimeArchives on _Runtime {
               'url': url,
               'validator': nextValidator ?? (append ? validator : null),
             });
-            await for (final bytes in res.timeout(
+            await for (final bytes in res.stream.timeout(
               const Duration(seconds: 45),
             )) {
               host.checkSession();

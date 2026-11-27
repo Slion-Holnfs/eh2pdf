@@ -209,6 +209,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.9.0"
+  ech_http:
+    dependency: transitive
+    description:
+      name: ech_http
+      sha256: "5f6cb0e9bbad24ed2b2a62ac5db40307b1f603464d6ee35d0a4a59a5f6494d63"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.2.4"
   enough_convert:
     dependency: transitive
     description:

@@ -68,10 +68,12 @@ extension VeneraGallery on VeneraLibrary {
     if (!parsed.isImagePage) return url;
     final account = galleryAccount(source, site: parsed.site);
     final settings = Config.load().settings;
+    final route = settings.sourceNetwork(source.identityUrl, account.proxy);
     final client = EhClient(
+      directDns: route.directDns,
       session: EhSession(
         account: account,
-        proxy: account.proxy ?? settings.globalProxy,
+        proxy: route.proxy,
         userAgent: settings.userAgent ?? EhSession.defaultUserAgent,
       ),
       limiter: RateLimiter(

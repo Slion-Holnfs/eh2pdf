@@ -3,14 +3,17 @@ description: eh2pdf 核心库:E-Hentai 图廊解析/下载/PDF 组装(与 UI 无
 version: 0.1.0
 publish_to: none
 environment:
-  sdk: ^3.6.0
+  sdk: ^3.10.0
 resolution: workspace
 dependencies:
   archive: ^4.0.0
   characters: ^1.4.1
   crypto: ^3.0.7
   dio: ^5.7.0
+  ech_http: ^0.2.4
   ffi: ^2.2.0
+  http: ^1.6.0
+  socks5_proxy: ^2.1.2
   saslprep: ^1.0.3
   pointycastle: ^4.0.0
   html: ^0.15.4

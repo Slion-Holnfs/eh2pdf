@@ -10,6 +10,8 @@ export 'magic.dart';
 export 'client/limiter.dart';
 export 'client/retry.dart';
 export 'client/fronting.dart';
+export 'client/source_direct.dart';
+export 'client/source_transport.dart' show configureSourceTransport, isEarlyTlsDisconnect, sourceProxyDirective;
 export 'client/session.dart';
 export 'client/url_policy.dart';
 export 'client/eh.dart';

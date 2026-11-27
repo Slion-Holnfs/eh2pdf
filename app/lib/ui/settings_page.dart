@@ -1,6 +1,7 @@
 /// 全局设置：目录缓存、下载并发、PDF、外观图廊、标签库、网络与日志。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,17 +12,23 @@ import '../services/app_log.dart';
 import '../services/cache_service.dart';
 import '../services/local_folder.dart' show configuredFolderPath;
 import '../services/search_tags.dart';
+import '../services/venera_library.dart';
 import '../state.dart';
 import '../workers/coordinator_host.dart';
 import 'about_page.dart';
 import 'choice_field.dart';
+import 'direct_source_picker.dart';
 import 'folder_picker_page.dart';
 import 'log_page.dart';
 import 'theme_page.dart';
 import 'workspace_page.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.directSourceCatalogStream});
+
+  /// 可选的直连图源目录流工厂（供测试注入）；未提供时订阅
+  /// [VeneraLibrary.instance.watchCatalogPreview]。
+  final Stream<List<DirectSourceOption>> Function()? directSourceCatalogStream;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -37,6 +44,11 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _cjkFont;
   late final TextEditingController _userAgent;
   late final TextEditingController _globalProxy;
+  late bool _sourceDirectEnabled;
+  late List<String> _directSourceUrls;
+  late DirectDnsProvider _directDns;
+  late final ValueNotifier<DirectSourceCatalogState> _catalogState;
+  StreamSubscription<List<DirectSourceOption>>? _catalogSub;
   late bool _preferJapaneseTitle;
   late int _tagDbAutoHours;
   String? _tagDbVersion;
@@ -72,6 +84,12 @@ class _SettingsPageState extends State<SettingsPage> {
     _cjkFont = TextEditingController(text: s.cjkFont ?? '');
     _userAgent = TextEditingController(text: s.userAgent ?? '');
     _globalProxy = TextEditingController(text: s.globalProxy ?? '');
+    _sourceDirectEnabled = s.sourceDirectEnabled;
+    _directSourceUrls = normalizeDirectSourceUrls(s.directSourceUrls);
+    _directDns = s.directDns;
+    _catalogState = ValueNotifier<DirectSourceCatalogState>(
+      const DirectSourceCatalogState(),
+    );
     _preferJapaneseTitle = s.preferJapaneseTitle;
     _tagDbAutoHours = s.tagDbAutoUpdateHours;
     _maxConcurrency = s.maxConcurrency;
@@ -83,6 +101,9 @@ class _SettingsPageState extends State<SettingsPage> {
     _pdfEncryption = s.pdfEncryption;
     _logLevel = s.logLevel;
     _savedDraft = _draftSnapshot();
+    if (_sourceDirectEnabled) {
+      _ensureCatalogSubscribed();
+    }
     for (final controller in [
       _downloadDir,
       _cacheDir,
@@ -108,6 +129,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _catalogSub?.cancel();
+    _catalogState.dispose();
     _downloadDir.dispose();
     _cacheDir.dispose();
     _retry.dispose();
@@ -124,6 +147,130 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() {});
   }
 
+  static String _trimText(String? raw) => raw?.trim() ?? '';
+
+  static List<DirectSourceOption> _mapVeneraSources(
+    List<VeneraSource> sources,
+  ) {
+    final result = <DirectSourceOption>[];
+    final seen = <String>{};
+    for (final source in sources) {
+      final url = _trimText(source.identityUrl);
+      if (url.isEmpty || !seen.add(url)) continue;
+      final name = _trimText(source.name);
+      final key = _trimText(source.key);
+      result.add(
+        DirectSourceOption(
+          identityUrl: url,
+          name: name.isNotEmpty ? name : (key.isNotEmpty ? key : url),
+          key: key,
+        ),
+      );
+    }
+    return result;
+  }
+
+  void _ensureCatalogSubscribed() {
+    if (_catalogSub != null) return;
+    _catalogState.value = DirectSourceCatalogState(
+      sources: _catalogState.value.sources,
+      loading: true,
+    );
+    try {
+      final stream = widget.directSourceCatalogStream != null
+          ? widget.directSourceCatalogStream!()
+          : VeneraLibrary.instance.watchCatalogPreview().map(_mapVeneraSources);
+      _catalogSub = stream.listen(
+        (sources) {
+          if (!mounted) return;
+          final nextSources = List<DirectSourceOption>.unmodifiable(sources);
+          _catalogState.value = DirectSourceCatalogState(
+            sources: nextSources,
+            loading: _catalogState.value.loading && nextSources.isEmpty,
+          );
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          Diagnostics.handled('settings', '加载直连图源列表', error, stackTrace);
+          if (!mounted) return;
+          _catalogState.value = DirectSourceCatalogState(
+            sources: _catalogState.value.sources,
+            loading: false,
+            error: error,
+          );
+        },
+        onDone: () {
+          if (!mounted) return;
+          if (_catalogState.value.loading) {
+            _catalogState.value = DirectSourceCatalogState(
+              sources: _catalogState.value.sources,
+              loading: false,
+              error: _catalogState.value.error,
+            );
+          }
+        },
+      );
+    } catch (error, stackTrace) {
+      Diagnostics.handled('settings', '订阅直连图源列表', error, stackTrace);
+      _catalogState.value = DirectSourceCatalogState(
+        sources: _catalogState.value.sources,
+        loading: false,
+        error: error,
+      );
+    }
+  }
+
+  void _retryCatalogSubscription() {
+    _catalogSub?.cancel();
+    _catalogSub = null;
+    _ensureCatalogSubscribed();
+  }
+
+  void _toggleSourceDirect(bool enabled) {
+    if (enabled) {
+      _ensureCatalogSubscribed();
+    }
+    setState(() => _sourceDirectEnabled = enabled);
+  }
+
+  Future<void> _openDirectSourcePicker() async {
+    _ensureCatalogSubscribed();
+    final selected = await showDirectSourcePicker(
+      context,
+      initialSelectedUrls: _directSourceUrls,
+      catalogListenable: _catalogState,
+      onRetry: _retryCatalogSubscription,
+    );
+    if (!mounted || selected == null) return;
+    setState(() {
+      _directSourceUrls = normalizeDirectSourceUrls(selected);
+    });
+  }
+
+  String _directSourcesSummary(DirectSourceCatalogState catalog) {
+    if (_directSourceUrls.isEmpty) {
+      return '未选择图源（请至少选择 1 个）';
+    }
+    final byUrl = <String, DirectSourceOption>{
+      for (final source in catalog.sources) source.identityUrl: source,
+    };
+    final labels = <String>[];
+    var offlineCount = 0;
+    for (final url in _directSourceUrls) {
+      final matched = byUrl[url];
+      if (matched != null) {
+        labels.add(matched.name);
+      } else {
+        if (!catalog.loading) offlineCount++;
+        labels.add(fallbackDirectSourceLabel(url));
+      }
+    }
+    final preview = labels.length <= 3
+        ? labels.join('、')
+        : '${labels.take(3).join('、')} 等';
+    final offlineNote = offlineCount > 0 ? '（含 $offlineCount 个未在当前目录）' : '';
+    return '已选 ${_directSourceUrls.length} 个$offlineNote：$preview';
+  }
+
   String _draftSnapshot({String? jitterMin, String? jitterMax}) => jsonEncode({
     'downloadDir': _downloadDir.text,
     'cacheDir': _cacheDir.text,
@@ -134,6 +281,9 @@ class _SettingsPageState extends State<SettingsPage> {
     'cjkFont': _cjkFont.text,
     'userAgent': _userAgent.text,
     'globalProxy': _globalProxy.text,
+    'sourceDirectEnabled': _sourceDirectEnabled,
+    'directSourceUrls': List<String>.of(_directSourceUrls)..sort(),
+    'directDns': _directDns.name,
     'preferJapaneseTitle': _preferJapaneseTitle,
     'tagDbAutoHours': _tagDbAutoHours,
     'maxConcurrency': _maxConcurrency,
@@ -231,6 +381,24 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       return false;
     }
+    if (_sourceDirectEnabled && _directSourceUrls.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text('已开启图源直连，请至少选择一个直连图源'),
+              action: SnackBarAction(
+                label: '选择图源',
+                onPressed: () {
+                  if (mounted) _openDirectSourcePicker();
+                },
+              ),
+            ),
+          );
+      }
+      return false;
+    }
     final intervalMin = interval.min;
     final intervalMax = interval.max;
     final submittedMinText = _jitterMin.text;
@@ -271,6 +439,9 @@ class _SettingsPageState extends State<SettingsPage> {
         globalProxy: _globalProxy.text.trim().isEmpty
             ? null
             : _globalProxy.text.trim(),
+        sourceDirectEnabled: _sourceDirectEnabled,
+        directSourceUrls: List<String>.unmodifiable(_directSourceUrls),
+        directDns: _directDns,
         // 域名前置已从产品设置中移除；保存时关闭历史配置，避免隐藏开关
         // 继续影响网络行为。
         domainFronting: false,
@@ -673,6 +844,67 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ],
               ),
+              SwitchListTile(
+                key: const ValueKey('sourceDirectSwitch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('图源直连'),
+                subtitle: Text(
+                  !_sourceDirectEnabled && _directSourceUrls.isNotEmpty
+                      ? '已保留 ${_directSourceUrls.length} 个已选图源，重新开启后恢复；所选源使用加密 DNS，支持 ECH 的域名启用 ECH，绕过全局代理'
+                      : '所选源使用加密 DNS，支持 ECH 的域名启用 ECH，绕过全局代理；账号独立代理优先，浏览器登录使用系统网络',
+                ),
+                value: _sourceDirectEnabled,
+                onChanged: _toggleSourceDirect,
+              ),
+              if (_sourceDirectEnabled) ...[
+                ValueListenableBuilder<DirectSourceCatalogState>(
+                  valueListenable: _catalogState,
+                  builder: (context, catalog, _) => ListTile(
+                    key: const ValueKey('directSourcesTile'),
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.public_outlined),
+                    title: const Text('直连图源'),
+                    subtitle: Text(
+                      _directSourcesSummary(catalog),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: _directSourceUrls.isEmpty
+                          ? TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            )
+                          : null,
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _openDirectSourcePicker,
+                  ),
+                ),
+                ChoiceField<DirectDnsProvider>(
+                  key: const ValueKey('directDnsChoice'),
+                  initialValue: _directDns,
+                  decoration: const InputDecoration(
+                    labelText: '加密 DNS',
+                    helperText: '仅作用于所选直连图源；账号独立代理优先，浏览器登录使用系统网络。',
+                    helperMaxLines: 3,
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: DirectDnsProvider.alidns,
+                      child: Text('阿里公共 DNS（默认）'),
+                    ),
+                    DropdownMenuItem(
+                      value: DirectDnsProvider.cloudflare,
+                      child: Text('Cloudflare'),
+                    ),
+                    DropdownMenuItem(
+                      value: DirectDnsProvider.google,
+                      child: Text('Google'),
+                    ),
+                  ],
+                  onChanged: (value) => setState(
+                    () => _directDns = value ?? DirectDnsProvider.alidns,
+                  ),
+                ),
+              ],
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

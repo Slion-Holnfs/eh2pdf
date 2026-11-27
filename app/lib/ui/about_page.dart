@@ -443,6 +443,16 @@ class OpenSourcePage extends StatelessWidget {
       url: 'https://github.com/JunkFood02/Seal',
     ),
     _OpenSourceProject(
+      name: 'CFluxDo',
+      summary: '加密 DNS 与 ECH 直连参考',
+      url: 'https://github.com/1molchuan/CFluxDo',
+    ),
+    _OpenSourceProject(
+      name: 'ech_http',
+      summary: '原生加密 DNS 与 ECH 网络组件',
+      url: 'https://github.com/ech-research/ech_http',
+    ),
+    _OpenSourceProject(
       name: 'EhTagTranslation',
       summary: '标签翻译数据',
       url: 'https://github.com/EhTagTranslation/Database',

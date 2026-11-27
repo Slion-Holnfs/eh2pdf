@@ -801,6 +801,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
                     proxy: cover.proxy,
                     userAgent: cover.userAgent,
                     domainFronting: cover.fronting,
+                    directDns: cover.directDns,
                     width: coverWidth,
                     height: coverHeight,
                     fit: BoxFit.contain,

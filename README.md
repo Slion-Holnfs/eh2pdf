@@ -1,6 +1,6 @@
 # EH To PDF
 
-EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端、纯 Dart 核心库与命令行客户端（多图源能力以图形客户端为准，CLI 仍按旧版 E-Hentai / ExHentai 模式运行）；当前应用版本为 `1.10.9+27`。
+EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端、共享核心库与命令行客户端（多图源能力以图形客户端为准，CLI 仍按旧版 E-Hentai / ExHentai 模式运行）；当前应用版本为 `1.11.0+28`。
 
 支持 Android、Linux 和 Windows。Linux 可构建 AppImage；Windows 工程已纳入仓库，但需在 Windows 主机上构建。
 
@@ -73,7 +73,7 @@ EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持�
 - **PDF 规范化与兼容转换**：独立于下载画质的导出设置，默认按主流图片尺寸等比例规范化并保留横竖方向与宽高比，也可关闭以保留原图尺寸；自动将非 JPEG、灰度图及兼容性风险图片转为标准 RGB JPEG；支持元信息封面、在应用设置中更新本地 EhTagTranslation 标签库（用于官方 `ehentai` 封面汉化及配置 `search.enableTagsSuggestions` 的图源搜索联想）与彩色 emoji 字体缓存。
 - **AAH 密钥与缓存策略**：支持配置 AAH 密钥池、断点续传以及“转换完成后清除缓存”，成功项自动清理，失败与未完成任务保留断点，输出文件位于缓存目录内时跳过清理。
 - **多本并发与适用范围（含 Android）**：在设置页调整 **同时下载任务** 与 **同时封装任务** 并按常规保存即可在 Android 上同时处理多本，无需额外开关；**同时封装任务** 在 Android 端按设备内存与 CPU 动态限额（常见上限为 2 或 4，低内存设备锁定为 1；桌面端上限为 16），多本独立图集共用有限的转码 worker 池，单本内转码与多本封装均受该池约束；**单任务图片并发** 同时适用于官方 `ehentai` 直下与其余 Venera 图源的图片请求，有状态的图源钩子仍按顺序处理。
-- **网络、源级隔离与界面设置**：支持全局代理、各图源多账号与隔离设置、自定义或清空 Venera 图源仓库地址、分级日志、手动缓存清理，以及日间/夜间/跟随系统、动态取色和自定义主题色。
+- **网络、源级隔离与界面设置**：支持全局代理、按图源启用直连（使用加密 DNS 并在支持 ECH 的域名启用 ECH，内置阿里公共 DNS、Cloudflare 与 Google，绕过全局代理且账号独立代理优先，浏览器登录使用系统网络）、各图源多账号与隔离设置、自定义或清空 Venera 图源仓库地址、分级日志、手动缓存清理，以及日间/夜间/跟随系统、动态取色和自定义主题色。
 
 ## 下载模式
 
@@ -124,6 +124,8 @@ flutter build apk --release --split-per-abi --no-tree-shake-icons
 ```
 
 AppImage 输出到 `app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage`。APK 输出到 Flutter 默认的 `app/build/app/outputs/flutter-apk/`，包含 `app-arm64-v8a-release.apk`、`app-armeabi-v7a-release.apk` 和 `app-x86_64-release.apk`，请按设备架构选择其中一个安装。
+
+构建 `ech_http` 原生 ECH 传输需要 CMake 3.22+ 和 Ninja。首次构建时需访问 GitHub Releases，用于下载并校验目标架构的依赖。
 
 Android release 签名前，复制 `app/android/key.properties.example` 为 `app/android/key.properties` 并填写仓库外部的 keystore 信息。不要提交签名文件或口令；丢失发布 keystore 后无法用同一签名升级已安装应用。
 

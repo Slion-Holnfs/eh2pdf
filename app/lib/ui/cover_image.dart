@@ -1,4 +1,4 @@
-/// 画廊封面/缩略图组件:通过 CoverFetcher(与下载同栈的代理/前置/Cookie)
+/// 画廊封面/缩略图组件:通过 CoverFetcher(与下载同栈的代理/直连 DNS/前置/Cookie)
 /// 拉取 EH 图片并内存缓存;失败显示占位图标,不影响主流程。
 ///
 /// 镜像 JHenTai 收藏夹/下载页的缩略图加载(eh_cache_manager + 登录 Cookie)。
@@ -11,8 +11,14 @@ import 'package:flutter/material.dart';
 
 import '../services/venera_library.dart';
 
-/// 根据账号名/全局设置组装封面抓取参数(Cookie/代理/UA/前置)。
-({String? cookie, String? proxy, String? userAgent, bool fronting})
+/// 根据账号名/全局设置组装封面抓取参数(Cookie/代理/直连 DNS/UA/前置)。
+({
+  String? cookie,
+  String? proxy,
+  String? userAgent,
+  bool fronting,
+  DirectDnsProvider? directDns,
+})
 ehCoverParams(
   String? accountName, {
   String? galleryProfileId,
@@ -32,14 +38,19 @@ ehCoverParams(
     final rawCookie = (active?.cookieHeader)?.trim();
     final cookie = (rawCookie == null || rawCookie.isEmpty) ? null : rawCookie;
     final rawProxy = (active?.proxy)?.trim();
-    final proxy = (rawProxy == null || rawProxy.isEmpty)
-        ? cfg.settings.globalProxy
+    final accountProxy = (rawProxy == null || rawProxy.isEmpty)
+        ? null
         : rawProxy;
+    final network = cfg.settings.sourceNetwork(
+      officialGalleryScript,
+      accountProxy,
+    );
     return (
       cookie: cookie,
-      proxy: proxy,
+      proxy: network.proxy,
       userAgent: cfg.settings.userAgent ?? EhSession.defaultUserAgent,
       fronting: cfg.settings.domainFronting,
+      directDns: network.directDns,
     );
   }
   Account? acc;
@@ -52,11 +63,20 @@ ehCoverParams(
       }
     }
   }
+  final rawAccProxy = acc?.proxy?.trim();
+  final accountProxy = (rawAccProxy == null || rawAccProxy.isEmpty)
+      ? null
+      : rawAccProxy;
+  final network = cfg.settings.sourceNetwork(
+    officialGalleryScript,
+    accountProxy,
+  );
   return (
     cookie: acc?.cookieHeader,
-    proxy: acc?.proxy ?? cfg.settings.globalProxy,
+    proxy: network.proxy,
     userAgent: cfg.settings.userAgent ?? EhSession.defaultUserAgent,
     fronting: cfg.settings.domainFronting,
+    directDns: network.directDns,
   );
 }
 
@@ -68,6 +88,7 @@ class EhCoverImage extends StatefulWidget {
     this.proxy,
     this.userAgent,
     this.domainFronting = false,
+    this.directDns,
     this.width,
     this.height,
     this.fit = BoxFit.cover,
@@ -78,6 +99,7 @@ class EhCoverImage extends StatefulWidget {
   final String? proxy;
   final String? userAgent;
   final bool domainFronting;
+  final DirectDnsProvider? directDns;
   final double? width;
   final double? height;
   final BoxFit fit;
@@ -104,7 +126,8 @@ class _EhCoverImageState extends State<EhCoverImage> {
         old.cookie != widget.cookie ||
         old.proxy != widget.proxy ||
         old.userAgent != widget.userAgent ||
-        old.domainFronting != widget.domainFronting) {
+        old.domainFronting != widget.domainFronting ||
+        old.directDns != widget.directDns) {
       _bytes = null;
       _failed = false;
       _load();
@@ -119,6 +142,7 @@ class _EhCoverImageState extends State<EhCoverImage> {
         proxy: widget.proxy,
         userAgent: widget.userAgent,
         domainFronting: widget.domainFronting,
+        directDns: widget.directDns,
       );
       final bytes = await fetcher.fetch(widget.url);
       if (!mounted || seq != _loadSeq) return;

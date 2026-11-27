@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:eh2pdf_app/ui/cover_image.dart';
+import 'package:eh2pdf_app/ui/direct_source_picker.dart';
 import 'package:eh2pdf_app/ui/settings_page.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
@@ -282,5 +285,611 @@ void main() {
     await tester.tap(find.text('不保存'));
     await tester.pumpAndSettle();
     expect(find.text('打开设置'), findsOneWidget);
+  });
+
+  testWidgets('图源直连默认关闭、未选保存给提示、选源与 DNS 仅全局保存且不重建订阅', (tester) async {
+    final controller = StreamController<List<DirectSourceOption>>();
+    addTearDown(controller.close);
+    var subscribeCount = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsPage(
+          directSourceCatalogStream: () {
+            subscribeCount++;
+            return controller.stream;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pageScrollable = find.byType(Scrollable).first;
+    final switchTileFinder = find.byKey(const ValueKey('sourceDirectSwitch'));
+    await tester.scrollUntilVisible(
+      switchTileFinder,
+      300,
+      scrollable: pageScrollable,
+    );
+    await tester.ensureVisible(switchTileFinder);
+    await tester.pumpAndSettle();
+
+    expect(subscribeCount, 0);
+    expect(tester.widget<SwitchListTile>(switchTileFinder).value, isFalse);
+    expect(find.byKey(const ValueKey('directSourcesTile')), findsNothing);
+    expect(find.byKey(const ValueKey('directDnsChoice')), findsNothing);
+
+    await tester.tap(
+      find.descendant(of: switchTileFinder, matching: find.byType(Switch)),
+    );
+    await tester.pump();
+    expect(subscribeCount, 1);
+
+    controller.add(const [
+      DirectSourceOption(
+        identityUrl: 'https://repo.example/ehentai.js',
+        name: 'E-Hentai',
+        key: 'ehentai',
+      ),
+      DirectSourceOption(
+        identityUrl: 'https://repo.example/jm.js',
+        name: 'JMComic',
+        key: 'jm',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+
+    final sourcesTileFinder = find.byKey(const ValueKey('directSourcesTile'));
+    final dnsChoiceFinder = find.byKey(const ValueKey('directDnsChoice'));
+    await tester.scrollUntilVisible(
+      dnsChoiceFinder,
+      200,
+      scrollable: pageScrollable,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('未选择图源（请至少选择 1 个）'), findsOneWidget);
+    expect(find.text('阿里公共 DNS（默认）'), findsOneWidget);
+
+    final saveButton = find.descendant(
+      of: find.byType(AppBar),
+      matching: find.text('保存'),
+    );
+    await tester.tap(saveButton);
+    await tester.pumpAndSettle();
+    expect(find.text('已开启图源直连，请至少选择一个直连图源'), findsOneWidget);
+    expect(Config.load().settings.sourceDirectEnabled, isFalse);
+
+    ScaffoldMessenger.of(
+      tester.element(find.byType(SettingsPage)),
+    ).clearSnackBars();
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(sourcesTileFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(sourcesTileFinder);
+    await tester.pumpAndSettle();
+    expect(subscribeCount, 1);
+    expect(find.text('选择直连图源'), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(
+        const ValueKey('directSourceItem:https://repo.example/ehentai.js'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已选 1 个：E-Hentai'), findsOneWidget);
+    expect(Config.load().settings.directSourceUrls, isEmpty);
+
+    await tester.tap(sourcesTileFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('directSourceItem:https://repo.example/jm.js')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已选 1 个：E-Hentai'), findsOneWidget);
+    expect(subscribeCount, 1);
+
+    await tester.ensureVisible(dnsChoiceFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('阿里公共 DNS（默认）'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cloudflare').last);
+    await tester.pumpAndSettle();
+    expect(subscribeCount, 1);
+
+    await tester.tap(saveButton);
+    for (var i = 0; i < 60; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 40));
+      if (Config.load().settings.sourceDirectEnabled) break;
+    }
+    final saved = Config.load().settings;
+    expect(saved.sourceDirectEnabled, isTrue);
+    expect(saved.directSourceUrls, ['https://repo.example/ehentai.js']);
+    expect(saved.directDns, DirectDnsProvider.cloudflare);
+    expect(subscribeCount, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('移动端底部面板可滚动且保留离线失联项，开关暂关后可保留并读回列表', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.runAsync(
+      () => const Config(
+        settings: AppSettings(
+          sourceDirectEnabled: false,
+          directSourceUrls: [
+            'https://offline.example/lost_source.js',
+            'https://repo.example/source_19.js',
+          ],
+          directDns: DirectDnsProvider.google,
+        ),
+      ).save(),
+    );
+
+    final controller = StreamController<List<DirectSourceOption>>();
+    addTearDown(controller.close);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsPage(
+          directSourceCatalogStream: () => controller.stream,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pageScrollable = find.byType(Scrollable).first;
+    final switchTileFinder = find.byKey(const ValueKey('sourceDirectSwitch'));
+    await tester.scrollUntilVisible(
+      switchTileFinder,
+      300,
+      scrollable: pageScrollable,
+    );
+    await tester.ensureVisible(switchTileFinder);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<SwitchListTile>(switchTileFinder).value, isFalse);
+    expect(find.textContaining('已保留 2 个已选图源'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(of: switchTileFinder, matching: find.byType(Switch)),
+    );
+    await tester.pump();
+
+    controller.add([
+      for (var i = 0; i < 20; i++)
+        DirectSourceOption(
+          identityUrl: 'https://repo.example/source_$i.js',
+          name: '图源 $i',
+          key: 'source_$i',
+        ),
+    ]);
+    await tester.pumpAndSettle();
+
+    final sourcesTileFinder = find.byKey(const ValueKey('directSourcesTile'));
+    final dnsChoiceFinder = find.byKey(const ValueKey('directDnsChoice'));
+    await tester.scrollUntilVisible(
+      dnsChoiceFinder,
+      200,
+      scrollable: pageScrollable,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('已选 2 个（含 1 个未在当前目录）'), findsOneWidget);
+    expect(find.text('Google'), findsOneWidget);
+
+    await tester.ensureVisible(sourcesTileFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(sourcesTileFinder);
+    await tester.pumpAndSettle();
+
+    expect(find.text('选择直连图源'), findsOneWidget);
+    final lostItem = find.byKey(
+      const ValueKey('directSourceItem:https://offline.example/lost_source.js'),
+    );
+    expect(lostItem, findsOneWidget);
+    expect(tester.widget<CheckboxListTile>(lostItem).value, isTrue);
+
+    final pickerScrollable = find.descendant(
+      of: find.byKey(const ValueKey('directSourceList')),
+      matching: find.byType(Scrollable),
+    );
+    final source18 = find.byKey(
+      const ValueKey('directSourceItem:https://repo.example/source_18.js'),
+    );
+    await tester.scrollUntilVisible(
+      source18,
+      220,
+      scrollable: pickerScrollable,
+    );
+    await tester.ensureVisible(source18);
+    await tester.pumpAndSettle();
+    await tester.tap(source18);
+    await tester.pumpAndSettle();
+
+    final source19 = find.byKey(
+      const ValueKey('directSourceItem:https://repo.example/source_19.js'),
+    );
+    await tester.scrollUntilVisible(
+      source19,
+      220,
+      scrollable: pickerScrollable,
+    );
+    expect(tester.widget<CheckboxListTile>(source19).value, isTrue);
+
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已选 3 个（含 1 个未在当前目录）'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      switchTileFinder,
+      -200,
+      scrollable: pageScrollable,
+    );
+    await tester.ensureVisible(switchTileFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: switchTileFinder, matching: find.byType(Switch)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已保留 3 个已选图源'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(of: switchTileFinder, matching: find.byType(Switch)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已选 3 个（含 1 个未在当前目录）'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(of: switchTileFinder, matching: find.byType(Switch)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
+    );
+    for (var i = 0; i < 60; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 40));
+      if (Config.load().settings.directSourceUrls.length == 3) break;
+    }
+    final saved = Config.load().settings;
+    expect(saved.sourceDirectEnabled, isFalse);
+    expect(saved.directSourceUrls, [
+      'https://offline.example/lost_source.js',
+      'https://repo.example/source_19.js',
+      'https://repo.example/source_18.js',
+    ]);
+    expect(saved.directDns, DirectDnsProvider.google);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ehCoverParams 接入 sourceNetwork 并透传 directDns', (tester) async {
+    await tester.runAsync(
+      () => Config(
+        settings: AppSettings(
+          globalProxy: 'http://127.0.0.1:7890',
+          sourceDirectEnabled: true,
+          directSourceUrls: [officialGalleryScript],
+          directDns: DirectDnsProvider.cloudflare,
+        ),
+      ).save(),
+    );
+
+    final direct = ehCoverParams(null);
+    expect(direct.proxy, 'direct');
+    expect(direct.directDns, DirectDnsProvider.cloudflare);
+
+    await tester.runAsync(
+      () => Config(
+        settings: AppSettings(
+          globalProxy: 'http://127.0.0.1:7890',
+          sourceDirectEnabled: false,
+          directSourceUrls: [officialGalleryScript],
+          directDns: DirectDnsProvider.google,
+        ),
+      ).save(),
+    );
+
+    final proxied = ehCoverParams(null);
+    expect(proxied.proxy, 'http://127.0.0.1:7890');
+    expect(proxied.directDns, isNull);
+
+    const image = EhCoverImage(
+      url: 'https://example.com/cover.jpg',
+      directDns: DirectDnsProvider.google,
+    );
+    expect(image.directDns, DirectDnsProvider.google);
+  });
+
+  testWidgets('直连图源面板隐藏 URL 凭据与查询片段、无效回退不泄露且同名源按完整 URL 区分', (tester) async {
+    const invalidOfflineUrl =
+        'https://alice:s3cr3t@bad:port/lost.js?token=offtok#offfrag';
+    const sourceAUrl =
+        'https://alice:s3cr3t@private.example/source.js?site=a#fragA';
+    const sourceBUrl =
+        'https://bob:p4ss@private.example/source.js?site=b#fragB';
+
+    await tester.runAsync(
+      () => const Config(
+        settings: AppSettings(
+          sourceDirectEnabled: false,
+          directSourceUrls: [invalidOfflineUrl],
+        ),
+      ).save(),
+    );
+
+    final controller = StreamController<List<DirectSourceOption>>();
+    addTearDown(controller.close);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsPage(
+          directSourceCatalogStream: () => controller.stream,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pageScrollable = find.byType(Scrollable).first;
+    final switchTileFinder = find.byKey(const ValueKey('sourceDirectSwitch'));
+    await tester.scrollUntilVisible(
+      switchTileFinder,
+      300,
+      scrollable: pageScrollable,
+    );
+    await tester.ensureVisible(switchTileFinder);
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(of: switchTileFinder, matching: find.byType(Switch)),
+    );
+    await tester.pump();
+
+    controller.add(const [
+      DirectSourceOption(
+        identityUrl: sourceAUrl,
+        name: '私有同名源',
+        key: 'private_source',
+      ),
+      DirectSourceOption(
+        identityUrl: sourceBUrl,
+        name: '私有同名源',
+        key: 'private_source',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+
+    final sourcesTileFinder = find.byKey(const ValueKey('directSourcesTile'));
+    await tester.scrollUntilVisible(
+      sourcesTileFinder,
+      200,
+      scrollable: pageScrollable,
+    );
+    await tester.ensureVisible(sourcesTileFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(sourcesTileFinder);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('alice'), findsNothing);
+    expect(find.textContaining('s3cr3t'), findsNothing);
+    expect(find.textContaining('bob'), findsNothing);
+    expect(find.textContaining('p4ss'), findsNothing);
+    expect(find.textContaining('offtok'), findsNothing);
+    expect(find.textContaining('offfrag'), findsNothing);
+    expect(find.textContaining('site=a'), findsNothing);
+    expect(find.textContaining('fragA'), findsNothing);
+    expect(
+      find.text('private_source · https://private.example/source.js'),
+      findsNWidgets(2),
+    );
+
+    final searchField = find.byKey(const ValueKey('directSourceSearch'));
+    await tester.enterText(searchField, 's3cr3t');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的图源'), findsOneWidget);
+
+    await tester.enterText(searchField, 'site=a');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的图源'), findsOneWidget);
+
+    await tester.enterText(searchField, 'private.example');
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('directSourceItem:$sourceAUrl')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('directSourceItem:$sourceBUrl')),
+      findsOneWidget,
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('directSourceItem:$sourceBUrl')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.byKey(const ValueKey('directSourceItem:$sourceAUrl')),
+          )
+          .value,
+      isFalse,
+    );
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.byKey(const ValueKey('directSourceItem:$sourceBUrl')),
+          )
+          .value,
+      isTrue,
+    );
+
+    await tester.enterText(searchField, '');
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('directSourceItem:$invalidOfflineUrl')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
+    );
+    for (var i = 0; i < 60; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 40));
+      if (Config.load().settings.sourceDirectEnabled) break;
+    }
+    expect(Config.load().settings.directSourceUrls, [sourceBUrl]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('初始空列表维持加载至 onDone 转空状态并支持重试，空流中仍可取消失联项', (tester) async {
+    const lostUrl = 'https://offline.example/lost.js?token=1#frag';
+    await tester.runAsync(
+      () => const Config(
+        settings: AppSettings(
+          sourceDirectEnabled: false,
+          directSourceUrls: [lostUrl],
+        ),
+      ).save(),
+    );
+
+    final controllers = <StreamController<List<DirectSourceOption>>>[];
+    addTearDown(() {
+      for (final controller in controllers) {
+        if (!controller.isClosed) {
+          controller.close();
+        }
+      }
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsPage(
+          directSourceCatalogStream: () {
+            final controller = StreamController<List<DirectSourceOption>>();
+            controllers.add(controller);
+            return controller.stream;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pageScrollable = find.byType(Scrollable).first;
+    final switchTileFinder = find.byKey(const ValueKey('sourceDirectSwitch'));
+    await tester.scrollUntilVisible(
+      switchTileFinder,
+      300,
+      scrollable: pageScrollable,
+    );
+    await tester.ensureVisible(switchTileFinder);
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(of: switchTileFinder, matching: find.byType(Switch)),
+    );
+    await tester.pump();
+    expect(controllers.length, 1);
+
+    controllers.first.add(const []);
+    await tester.pump();
+
+    final sourcesTileFinder = find.byKey(const ValueKey('directSourcesTile'));
+    await tester.scrollUntilVisible(
+      sourcesTileFinder,
+      200,
+      scrollable: pageScrollable,
+    );
+    await tester.ensureVisible(sourcesTileFinder);
+    await tester.pump();
+    await tester.tap(sourcesTileFinder);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final dialogProgress = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(LinearProgressIndicator),
+    );
+    expect(dialogProgress, findsOneWidget);
+    expect(find.text('当前图源目录为空，已保留已选图源'), findsNothing);
+    final lostItem = find.byKey(const ValueKey('directSourceItem:$lostUrl'));
+    expect(lostItem, findsOneWidget);
+    expect(tester.widget<CheckboxListTile>(lostItem).value, isTrue);
+    await tester.tap(lostItem);
+    await tester.pump();
+    expect(tester.widget<CheckboxListTile>(lostItem).value, isFalse);
+
+    controllers.first.close();
+    await tester.pumpAndSettle();
+    expect(dialogProgress, findsNothing);
+    expect(find.text('当前图源目录为空，已保留已选图源'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(find.text('未选择图源（请至少选择 1 个）'), findsOneWidget);
+    expect(controllers.length, 1);
+
+    await tester.tap(sourcesTileFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('当前图源目录为空，请先同步图源仓库'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+
+    final searchField = find.byKey(const ValueKey('directSourceSearch'));
+    await tester.enterText(searchField, 'nomatch');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的图源'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+
+    await tester.enterText(searchField, '');
+    await tester.pumpAndSettle();
+    expect(find.text('重试'), findsOneWidget);
+
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    expect(controllers.length, 2);
+    expect(dialogProgress, findsOneWidget);
+
+    controllers.last.add(const []);
+    await tester.pump();
+    expect(dialogProgress, findsOneWidget);
+
+    controllers.last.add(const [
+      DirectSourceOption(
+        identityUrl: 'https://repo.example/recovered.js',
+        name: '已恢复图源',
+        key: 'recovered',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(dialogProgress, findsNothing);
+    expect(find.text('已恢复图源'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

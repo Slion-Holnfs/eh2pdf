@@ -45,9 +45,7 @@ class ChoiceField<T> extends FormField<T> {
          enabled: enabled && onChanged != null,
          builder: (FormFieldState<T> field) {
            final _ChoiceFieldState<T> state = field as _ChoiceFieldState<T>;
-           return FieldBodyHitBoundary(
-             child: state._buildField(field.context),
-           );
+           return FieldBodyHitBoundary(child: state._buildField(field.context));
          },
        );
 
@@ -86,6 +84,7 @@ class _ChoiceFieldState<T> extends FormFieldState<T> {
       };
 
   final GlobalKey _triggerKey = GlobalKey();
+  final GlobalKey _triggerRowKey = GlobalKey();
   FocusNode? _internalFocusNode;
   bool _isOpen = false;
   bool _isHovered = false;
@@ -174,7 +173,6 @@ class _ChoiceFieldState<T> extends FormFieldState<T> {
 
     final ThemeData theme = Theme.of(context);
     final ColorScheme colors = theme.colorScheme;
-    final EdgeInsets viewPadding = MediaQuery.paddingOf(context);
     final bool disableAnimations = MediaQuery.disableAnimationsOf(context);
     final List<DropdownMenuItem<T>> snapshot = List<DropdownMenuItem<T>>.of(
       _items,
@@ -184,79 +182,42 @@ class _ChoiceFieldState<T> extends FormFieldState<T> {
     }
 
     const double edgeMargin = 8.0;
-    const double menuGap = 6.0;
-    final Size overlaySize = overlay.size;
-    final Offset topLeft = button.localToGlobal(Offset.zero, ancestor: overlay);
-    final Offset bottomRight = button.localToGlobal(
-      button.size.bottomRight(Offset.zero),
-      ancestor: overlay,
+    final CapturedThemes capturedThemes = InheritedTheme.capture(
+      from: context,
+      to: navigator.context,
     );
-    final Rect buttonRect = Rect.fromPoints(topLeft, bottomRight);
+    final TextDirection textDirection = Directionality.of(context);
+    Rect? resolveAnchorRect() {
+      final BuildContext? currentTriggerContext = _triggerKey.currentContext;
+      final RenderObject? triggerObject = currentTriggerContext
+          ?.findRenderObject();
+      if (triggerObject is! RenderBox ||
+          !triggerObject.attached ||
+          !triggerObject.hasSize) {
+        return null;
+      }
+      final BuildContext? rowContext = _triggerRowKey.currentContext;
+      final RenderBox? containerBox = rowContext == null
+          ? null
+          : InputDecorator.containerOf(rowContext);
+      final RenderBox anchorBox =
+          (containerBox != null &&
+              containerBox.attached &&
+              containerBox.hasSize)
+          ? containerBox
+          : triggerObject;
+      final RenderObject? overlayObject = navigator.overlay?.context
+          .findRenderObject();
+      if (overlayObject is! RenderBox || !overlayObject.attached) {
+        return null;
+      }
+      return anchorBox.localToGlobal(Offset.zero, ancestor: overlayObject) &
+          anchorBox.size;
+    }
 
-    final double maxAvailableWidth = math.max(
-      0.0,
-      overlaySize.width - viewPadding.horizontal - edgeMargin * 2,
-    );
-    final double desiredMinWidth = widget.isExpanded
-        ? buttonRect.width
-        : math.max(buttonRect.width, 168.0);
-    final double desiredMaxWidth = widget.isExpanded
-        ? math.max(buttonRect.width, 220.0)
-        : math.max(buttonRect.width, 280.0);
-    final double menuMaxWidth = math.min(desiredMaxWidth, maxAvailableWidth);
-    final double menuMinWidth = math.min(desiredMinWidth, menuMaxWidth);
-
-    final double safeTop = viewPadding.top + edgeMargin;
-    final double safeBottom =
-        overlaySize.height - viewPadding.bottom - edgeMargin;
-    final double totalSafeHeight = math.max(80.0, safeBottom - safeTop);
-    final double spaceBelow = math.max(
-      0.0,
-      safeBottom - (buttonRect.bottom + menuGap),
-    );
-    final double spaceAbove = math.max(
-      0.0,
-      (buttonRect.top - menuGap) - safeTop,
-    );
-
-    final double estimatedHeight = 12.0 + snapshot.length * 43.0;
-    final double preferredMaxHeight = math.min(
-      widget.menuMaxHeight ?? 320.0,
-      totalSafeHeight,
-    );
-    final double expectedHeight = math.min(estimatedHeight, preferredMaxHeight);
-    final bool openAbove =
-        spaceBelow < expectedHeight && spaceAbove > spaceBelow;
-    final double maxMenuHeight = math.min(
-      preferredMaxHeight,
-      math.max(
-        math.min(120.0, totalSafeHeight),
-        openAbove ? spaceAbove : spaceBelow,
-      ),
-    );
-    final double clampedExpectedHeight = math.min(
-      estimatedHeight,
-      maxMenuHeight,
-    );
-    final double targetTop = openAbove
-        ? math.max(safeTop, buttonRect.top - menuGap - clampedExpectedHeight)
-        : math.min(
-            safeBottom - clampedExpectedHeight,
-            buttonRect.bottom + menuGap,
-          );
-
-    final double left = buttonRect.left.clamp(0.0, overlaySize.width);
-    final double right = (overlaySize.width - buttonRect.right).clamp(
-      0.0,
-      overlaySize.width,
-    );
-    final RelativeRect position = RelativeRect.fromLTRB(
-      left,
-      targetTop,
-      right,
-      math.max(0.0, overlaySize.height - targetTop),
-    );
-
+    final Rect initialAnchorRect =
+        resolveAnchorRect() ??
+        (button.localToGlobal(Offset.zero, ancestor: overlay) & button.size);
     final int currentIndex = snapshot.indexWhere(
       (DropdownMenuItem<T> item) => item.value == value,
     );
@@ -265,53 +226,74 @@ class _ChoiceFieldState<T> extends FormFieldState<T> {
         ? currentIndex
         : snapshot.indexWhere((DropdownMenuItem<T> item) => item.enabled);
 
-    final AnimationStyle animationStyle = disableAnimations
-        ? AnimationStyle.noAnimation
-        : const AnimationStyle(
-            duration: Duration(milliseconds: 180),
-            reverseDuration: Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeInCubic,
-          );
-
     if (_effectiveFocusNode.canRequestFocus) {
       _effectiveFocusNode.requestFocus();
     }
     setState(() => _isOpen = true);
 
+    final ChoiceField<T> trigger = widget;
     int? pickedIndex;
     try {
-      pickedIndex = await showMenu<int>(
-        context: context,
-        position: position,
-        constraints: BoxConstraints(
-          minWidth: menuMinWidth,
-          maxWidth: menuMaxWidth,
-          maxHeight: maxMenuHeight,
+      pickedIndex = await navigator.push<int>(
+        RawDialogRoute<int>(
+          barrierDismissible: true,
+          barrierColor: Colors.transparent,
+          barrierLabel: MaterialLocalizations.of(context)
+              .modalBarrierDismissLabel,
+          transitionDuration: disableAnimations
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          pageBuilder:
+              (
+                BuildContext routeContext,
+                Animation<double> animation,
+                Animation<double> secondaryAnimation,
+              ) {
+                return capturedThemes.wrap(
+                  Directionality(
+                    textDirection: textDirection,
+                    child: _ChoiceMenuPopup<T>(
+                      initialAnchorRect: initialAnchorRect,
+                      resolveAnchorRect: resolveAnchorRect,
+                      edgeMargin: edgeMargin,
+                      isExpanded: trigger.isExpanded,
+                      maxMenuHeight: trigger.menuMaxHeight ?? 320.0,
+                      textDirection: textDirection,
+                      items: snapshot,
+                      currentIndex: currentIndex,
+                      initialFocusIndex: initialFocusIndex,
+                      disableAnimations: disableAnimations,
+                      colors: colors,
+                      textStyle: trigger.style,
+                      menuPadding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 6,
+                      ),
+                      triggerMediaQuery: () => mounted
+                          ? context
+                                .getInheritedWidgetOfExactType<MediaQuery>()
+                                ?.data
+                          : null,
+                    ),
+                  ),
+                );
+              },
+          transitionBuilder:
+              (
+                BuildContext routeContext,
+                Animation<double> animation,
+                Animation<double> secondaryAnimation,
+                Widget child,
+              ) {
+                if (disableAnimations) {
+                  return child;
+                }
+                return FadeTransition(
+                  opacity: animation.drive(_ChoiceMenuLayoutDelegate.fadeTween),
+                  child: child,
+                );
+              },
         ),
-        elevation: 6,
-        color: colors.surfaceContainer,
-        shadowColor: colors.shadow.withValues(alpha: 0.18),
-        surfaceTintColor: Colors.transparent,
-        clipBehavior: Clip.antiAlias,
-        menuPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: colors.outlineVariant),
-        ),
-        semanticLabel: widget.decoration?.labelText,
-        popUpAnimationStyle: animationStyle,
-        items: <PopupMenuEntry<int>>[
-          for (int i = 0; i < snapshot.length; i++)
-            _ChoiceMenuEntry<T>(
-              index: i,
-              item: snapshot[i],
-              selected: i == currentIndex,
-              autofocus: i == initialFocusIndex,
-              disableAnimations: disableAnimations,
-              textStyle: widget.style,
-            ),
-        ],
       );
     } finally {
       if (mounted && _isOpen) {
@@ -458,6 +440,7 @@ class _ChoiceFieldState<T> extends FormFieldState<T> {
       MediaQuery.sizeOf(context).width * 0.5,
     );
     final Widget triggerRow = Row(
+      key: _triggerRowKey,
       mainAxisSize: widget.isExpanded ? MainAxisSize.max : MainAxisSize.min,
       children: <Widget>[
         if (widget.isExpanded)
@@ -823,5 +806,274 @@ class ChoiceSectionTransition extends StatelessWidget {
         child: child,
       ),
     );
+  }
+}
+
+class _ChoiceMenuPopup<T> extends StatefulWidget {
+  const _ChoiceMenuPopup({
+    required this.initialAnchorRect,
+    required this.resolveAnchorRect,
+    required this.edgeMargin,
+    required this.isExpanded,
+    required this.maxMenuHeight,
+    required this.textDirection,
+    required this.items,
+    required this.currentIndex,
+    required this.initialFocusIndex,
+    required this.disableAnimations,
+    required this.colors,
+    required this.textStyle,
+    required this.menuPadding,
+    required this.triggerMediaQuery,
+  });
+
+  final Rect initialAnchorRect;
+  final Rect? Function() resolveAnchorRect;
+  final double edgeMargin;
+  final bool isExpanded;
+  final double maxMenuHeight;
+  final TextDirection textDirection;
+  final List<DropdownMenuItem<T>> items;
+  final int currentIndex;
+  final int initialFocusIndex;
+  final bool disableAnimations;
+  final ColorScheme colors;
+  final TextStyle? textStyle;
+  final EdgeInsetsGeometry menuPadding;
+  final MediaQueryData? Function() triggerMediaQuery;
+
+  @override
+  State<_ChoiceMenuPopup<T>> createState() => _ChoiceMenuPopupState<T>();
+}
+
+class _ChoiceMenuPopupState<T> extends State<_ChoiceMenuPopup<T>> {
+  late Rect _anchorRect = widget.initialAnchorRect;
+  bool _anchorSyncScheduled = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_anchorSyncScheduled) {
+      return;
+    }
+    _anchorSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _anchorSyncScheduled = false;
+      if (!mounted) {
+        return;
+      }
+      final Rect? nextRect = widget.resolveAnchorRect();
+      if (nextRect != null && nextRect != _anchorRect) {
+        setState(() => _anchorRect = nextRect);
+      }
+    });
+  }
+
+  EdgeInsets _safeInsetsFrom(MediaQueryData data) {
+    return EdgeInsets.fromLTRB(
+      math.max(data.padding.left + data.viewInsets.left, data.viewPadding.left),
+      math.max(data.padding.top + data.viewInsets.top, data.viewPadding.top),
+      math.max(
+        data.padding.right + data.viewInsets.right,
+        data.viewPadding.right,
+      ),
+      math.max(
+        data.padding.bottom + data.viewInsets.bottom,
+        data.viewPadding.bottom,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final MediaQueryData routeMedia = MediaQuery.of(context);
+    final MediaQueryData? triggerMedia = widget.triggerMediaQuery();
+    final EdgeInsets routeInsets = _safeInsetsFrom(routeMedia);
+    final EdgeInsets safeInsets;
+    final MediaQueryData effectiveMedia;
+    if (triggerMedia == null) {
+      safeInsets = routeInsets;
+      effectiveMedia = routeMedia;
+    } else {
+      final EdgeInsets triggerInsets = _safeInsetsFrom(triggerMedia);
+      safeInsets = EdgeInsets.fromLTRB(
+        math.max(routeInsets.left, triggerInsets.left),
+        math.max(routeInsets.top, triggerInsets.top),
+        math.max(routeInsets.right, triggerInsets.right),
+        math.max(routeInsets.bottom, triggerInsets.bottom),
+      );
+      effectiveMedia = routeMedia.copyWith(
+        textScaler: triggerMedia.textScaler,
+        boldText: triggerMedia.boldText,
+      );
+    }
+
+    return MediaQuery(
+      data: effectiveMedia,
+      child: CustomSingleChildLayout(
+        delegate: _ChoiceMenuLayoutDelegate(
+          anchorRect: _anchorRect,
+          safeInsets: safeInsets,
+          edgeMargin: widget.edgeMargin,
+          isExpanded: widget.isExpanded,
+          maxMenuHeight: widget.maxMenuHeight,
+          textDirection: widget.textDirection,
+        ),
+        child: Material(
+          type: MaterialType.card,
+          color: widget.colors.surfaceContainer,
+          surfaceTintColor: Colors.transparent,
+          elevation: 6.0,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: const BorderRadius.all(Radius.circular(12.0)),
+            side: BorderSide(color: widget.colors.outlineVariant),
+          ),
+          child: Semantics(
+            scopesRoute: true,
+            namesRoute: true,
+            explicitChildNodes: true,
+            label: MaterialLocalizations.of(context).popupMenuLabel,
+            child: IntrinsicWidth(
+              child: SingleChildScrollView(
+                primary: false,
+                padding: widget.menuPadding,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    for (int i = 0; i < widget.items.length; i++)
+                      _ChoiceMenuEntry<T>(
+                        index: i,
+                        item: widget.items[i],
+                        selected: i == widget.currentIndex,
+                        autofocus: i == widget.initialFocusIndex,
+                        disableAnimations: widget.disableAnimations,
+                        textStyle: widget.textStyle,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChoiceMenuLayoutDelegate extends SingleChildLayoutDelegate {
+  const _ChoiceMenuLayoutDelegate({
+    required this.anchorRect,
+    required this.safeInsets,
+    required this.edgeMargin,
+    required this.isExpanded,
+    required this.maxMenuHeight,
+    required this.textDirection,
+  });
+
+  static final Animatable<double> fadeTween = CurveTween(
+    curve: Curves.easeOutCubic,
+  );
+  static const double _compactMinWidth = 168.0;
+  static const double _compactMaxWidth = 280.0;
+  static const double _minSideMenuHeight = 52.0;
+
+  final Rect anchorRect;
+  final EdgeInsets safeInsets;
+  final double edgeMargin;
+  final bool isExpanded;
+  final double maxMenuHeight;
+  final TextDirection textDirection;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final Size size = constraints.biggest;
+    final double safeLeft = safeInsets.left + edgeMargin;
+    final double safeTop = safeInsets.top + edgeMargin;
+    final double safeRight = size.width - safeInsets.right - edgeMargin;
+    final double safeBottom = size.height - safeInsets.bottom - edgeMargin;
+    final double availableWidth = math.max(0.0, safeRight - safeLeft);
+    final double availableHeight = math.max(0.0, safeBottom - safeTop);
+
+    final double minWidth;
+    final double maxWidth;
+    if (isExpanded) {
+      final double width = math.min(anchorRect.width, availableWidth);
+      minWidth = width;
+      maxWidth = width;
+    } else {
+      minWidth = math.min(
+        availableWidth,
+        math.max(_compactMinWidth, anchorRect.width),
+      );
+      maxWidth = math.min(availableWidth, math.max(_compactMaxWidth, minWidth));
+    }
+
+    final double spaceBelow = math.max(
+      0.0,
+      safeBottom - math.max(anchorRect.bottom, safeTop),
+    );
+    final double spaceAbove = math.max(
+      0.0,
+      math.min(anchorRect.top, safeBottom) - safeTop,
+    );
+    final double bestSideSpace = math.max(spaceBelow, spaceAbove);
+    final double heightLimit = bestSideSpace >= _minSideMenuHeight
+        ? bestSideSpace
+        : availableHeight;
+    final double maxHeight = math.max(
+      0.0,
+      math.min(maxMenuHeight, math.min(availableHeight, heightLimit)),
+    );
+
+    return BoxConstraints(
+      minWidth: minWidth,
+      maxWidth: maxWidth,
+      minHeight: 0.0,
+      maxHeight: maxHeight,
+    );
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final double safeLeft = safeInsets.left + edgeMargin;
+    final double safeTop = safeInsets.top + edgeMargin;
+    final double safeRight = size.width - safeInsets.right - edgeMargin;
+    final double safeBottom = size.height - safeInsets.bottom - edgeMargin;
+
+    final double rawX = textDirection == TextDirection.rtl
+        ? anchorRect.right - childSize.width
+        : anchorRect.left;
+    final double maxX = math.max(safeLeft, safeRight - childSize.width);
+    final double dx = rawX.clamp(safeLeft, maxX).toDouble();
+
+    final double spaceBelow = math.max(
+      0.0,
+      safeBottom - math.max(anchorRect.bottom, safeTop),
+    );
+    final double spaceAbove = math.max(
+      0.0,
+      math.min(anchorRect.top, safeBottom) - safeTop,
+    );
+    final bool openAbove =
+        childSize.height > spaceBelow + 0.01 && spaceAbove > spaceBelow;
+
+    final double rawY = openAbove
+        ? anchorRect.top - childSize.height
+        : anchorRect.bottom;
+    final double maxY = math.max(safeTop, safeBottom - childSize.height);
+    final double dy = rawY.clamp(safeTop, maxY).toDouble();
+
+    return Offset(dx, dy);
+  }
+
+  @override
+  bool shouldRelayout(_ChoiceMenuLayoutDelegate oldDelegate) {
+    return anchorRect != oldDelegate.anchorRect ||
+        safeInsets != oldDelegate.safeInsets ||
+        edgeMargin != oldDelegate.edgeMargin ||
+        isExpanded != oldDelegate.isExpanded ||
+        maxMenuHeight != oldDelegate.maxMenuHeight ||
+        textDirection != oldDelegate.textDirection;
   }
 }

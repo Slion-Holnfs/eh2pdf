@@ -155,7 +155,19 @@ void main() {
           var disconnectAll = false;
           relay.listen((incoming) async {
             if (++handshakes == 1 || disconnectAll) {
-              incoming.destroy();
+              // Send EOF after the ClientHello starts. Closing the socket
+              // during the client's first write can instead report EPIPE.
+              var sentEof = false;
+              try {
+                await for (final _ in incoming) {
+                  if (!sentEof) {
+                    sentEof = true;
+                    await incoming.close();
+                  }
+                }
+              } finally {
+                incoming.destroy();
+              }
               return;
             }
             final backend = await Socket.connect(

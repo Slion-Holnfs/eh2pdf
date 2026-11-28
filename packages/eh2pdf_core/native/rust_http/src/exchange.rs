@@ -15,6 +15,26 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 pub(crate) const CHUNK: usize = 64 * 1024;
 type Result<T> = std::result::Result<T, Event>;
 
+#[derive(Clone)]
+pub(crate) struct ContinueGate(Arc<Mutex<Option<oneshot::Sender<()>>>>);
+
+impl ContinueGate {
+    pub(crate) fn new() -> (Self, oneshot::Receiver<()>) {
+        let (tx, rx) = oneshot::channel();
+        (Self(Arc::new(Mutex::new(Some(tx)))), rx)
+    }
+
+    pub(crate) fn allow(&self) {
+        if let Some(ready) = lock(&self.0).take() {
+            let _ = ready.send(());
+        }
+    }
+
+    pub(crate) fn reject(&self) {
+        lock(&self.0).take();
+    }
+}
+
 pub(crate) struct Timeouts {
     connect: Option<Duration>,
     send: Option<Duration>,
@@ -135,16 +155,6 @@ impl Exchange {
         spec: RequestSpec,
         limits: Timeouts,
     ) -> Result<()> {
-        let connection = timed(
-            limits.connect,
-            Event::ConnectTimeout,
-            transport.connect(
-                &spec.url,
-                spec.headers.get(header::PROXY_AUTHORIZATION),
-                spec.persistent,
-            ),
-        )
-        .await?;
         let expect_continue = spec.has_body
             && spec.length != Some(0)
             && spec.headers.get_all(header::EXPECT).iter().any(|v| {
@@ -152,11 +162,22 @@ impl Exchange {
                     .split(|&b| b == b',')
                     .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"100-continue"))
             });
+        let connection = timed(
+            limits.connect,
+            Event::ConnectTimeout,
+            transport.connect(
+                &spec.url,
+                spec.headers.get(header::PROXY_AUTHORIZATION),
+                spec.persistent,
+                expect_continue,
+            ),
+        )
+        .await?;
         let mut continue_signal = None;
         let mut wait_for_continue = None;
         if expect_continue {
-            let (tx, rx) = oneshot::channel();
-            continue_signal = Some(Arc::new(Mutex::new(Some(tx))));
+            let (gate, rx) = ContinueGate::new();
+            continue_signal = Some(gate);
             wait_for_continue = Some(rx);
         }
         let head_only = spec.method == http::Method::HEAD;
@@ -189,14 +210,14 @@ impl Exchange {
             }
         }
         let mut request = request.body(body).map_err(|_| Event::RequestError)?;
+        let http1 = connection.is_http1();
         if let Some(signal) = &continue_signal {
-            if connection.is_http1() {
+            request.extensions_mut().insert(signal.clone());
+            if http1 {
                 let signal = signal.clone();
                 hyper::ext::on_informational(&mut request, move |info| {
                     if info.status() == StatusCode::CONTINUE {
-                        if let Some(ready) = lock(&signal).take() {
-                            let _ = ready.send(());
-                        }
+                        signal.allow();
                     }
                 });
             }
@@ -220,8 +241,22 @@ impl Exchange {
         };
         // A final response can arrive before a 100. Close the gate while
         // processing its body so a late timer cannot subscribe to Dart.
-        if let Some(signal) = continue_signal {
-            lock(&signal).take();
+        if let Some(signal) = &continue_signal {
+            let closes = !spec.persistent
+                || response
+                    .headers()
+                    .get_all(header::CONNECTION)
+                    .iter()
+                    .any(|v| {
+                        v.as_bytes()
+                            .split(|&b| b == b',')
+                            .any(|part| part.trim_ascii().eq_ignore_ascii_case(b"close"))
+                    });
+            if response.status().as_u16() >= 300 || closes {
+                signal.reject();
+            } else if http1 {
+                signal.allow();
+            }
         }
         response::deliver(self, response, head_only, limits.read).await
     }

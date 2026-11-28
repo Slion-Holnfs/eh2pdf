@@ -38,24 +38,27 @@ void main() {
     await cbz.writeAsString('existing CBZ');
     final pool = IsolatePool(size: 2);
     addTearDown(pool.dispose);
-    final token = CancelToken();
-    await expectLater(
-        PdfBuilder.buildInWorker(
-          packPool: pool,
-          cancelToken: token,
-          options: PdfBuildOptions(
-              imagePaths: List.filled(100, input.path),
-              outPath: pdf.path,
-              cbzPath: cbz.path),
-          onProgress: (done, total) {
-            if (done > 0 && done < total) token.cancel();
-          },
-        ).timeout(const Duration(seconds: 15)),
-        throwsA(isA<IsolateTaskCancelled>()));
-    expect(await pdf.readAsString(), 'existing PDF');
-    expect(await cbz.readAsString(), 'existing CBZ');
-    expect(await input.exists(), isTrue);
-    expect(await dir.list().where((e) => e is Directory).toList(), isEmpty);
+    for (final compress in [false, true]) {
+      final token = CancelToken();
+      await expectLater(
+          PdfBuilder.buildInWorker(
+            packPool: pool,
+            cancelToken: token,
+            options: PdfBuildOptions(
+                imagePaths: List.filled(100, input.path),
+                outPath: pdf.path,
+                cbzPath: cbz.path,
+                compressImages: compress),
+            onProgress: (done, total) {
+              if (done > 0 && done < total) token.cancel();
+            },
+          ).timeout(const Duration(seconds: 15)),
+          throwsA(isA<IsolateTaskCancelled>()));
+      expect(await pdf.readAsString(), 'existing PDF');
+      expect(await cbz.readAsString(), 'existing CBZ');
+      expect(await input.exists(), isTrue);
+      expect(await dir.list().where((e) => e is Directory).toList(), isEmpty);
+    }
     // 同一封装池仍可承接后续任务。
     await PdfBuilder.buildInWorker(
         packPool: pool,

@@ -1,6 +1,6 @@
 /// PDF 组装：封面页（可选）+ 图片页。
 /// 默认以画廊众数尺寸为基准等比例规范化；页面方向始终跟随原图。
-/// Rust 直接嵌入普通 JPEG。工作线程并行转码其他页面，按 imagePaths
+/// Rust 默认直接嵌入普通 JPEG。工作线程并行转码其他页面，按 imagePaths
 /// 的顺序写入暂存文件，最后与封面共用同一棵页面树。
 library;
 
@@ -114,6 +114,8 @@ typedef _PreparedPdfPage = ({
   PdfObjectOffsets? offsets,
 });
 
+typedef _EncodedJpeg = ({String jpeg, String? archiveExtension});
+
 typedef ImagePixelSize = ({int width, int height});
 
 /// 画廊尺寸规范化计划。基准尺寸采用首次出现的众数，确保并列时结果稳定。
@@ -186,21 +188,63 @@ Future<PdfObjectOffsets> _submitRaster(
   PdfImageKind kind,
   PdfImageObject page,
   PdfRasterTarget target,
-) => run(() => _prepareRaster(input, fragment, kind, page, target));
+) => run(
+  () => _decodeRaster(
+    input,
+    kind,
+    target,
+    native: () => page.write(fragment, input: input, target: target),
+    avif: (bytes) => writeAvifPdfPage(bytes, page, fragment, target),
+    pixels: (rgba, w, h) => page.writePixels(fragment, rgba, w, h, target),
+  ),
+);
 
-Future<PdfObjectOffsets> _prepareRaster(
+Future<_EncodedJpeg> _submitJpeg(
+  _RunPageJob run,
   String input,
-  String fragment,
+  String output,
   PdfImageKind kind,
-  PdfImageObject page,
   PdfRasterTarget target,
-) async {
+  bool canKeepOriginal, {
+  required bool checkAnimation,
+}) => run(() async {
+  final archiveExtension = checkAnimation && kind != PdfImageKind.jpeg
+      ? animatedArchiveExtension(input)
+      : null;
+  final jpeg = await _decodeRaster(
+    input,
+    kind,
+    target,
+    resizeBeforeCopy: false,
+    native: () =>
+        encodePdfJpeg(input, output, target, canKeepOriginal: canKeepOriginal),
+    avif: (bytes) {
+      encodeAvifPdfJpeg(bytes, output, target);
+      return output;
+    },
+    pixels: (rgba, w, h) {
+      encodePdfPixelsJpeg(output, rgba, w, h, target);
+      return output;
+    },
+  );
+  return (jpeg: jpeg, archiveExtension: archiveExtension);
+});
+
+Future<T> _decodeRaster<T>(
+  String input,
+  PdfImageKind kind,
+  PdfRasterTarget target, {
+  bool resizeBeforeCopy = true,
+  required T Function() native,
+  required T Function(Uint8List) avif,
+  required T Function(Uint8List, int, int) pixels,
+}) async {
   if (kind == PdfImageKind.avif) {
-    return writeAvifPdfPage(await File(input).readAsBytes(), page, fragment, target);
+    return avif(await File(input).readAsBytes());
   }
   if (kind != PdfImageKind.other) {
     try {
-      return page.write(fragment, input: input, target: target);
+      return native();
     } on UnsupportedPdfRaster {
       // Continue with the compatibility decoder only for unsupported variants.
     }
@@ -216,20 +260,24 @@ Future<PdfObjectOffsets> _prepareRaster(
   var first = orientation == null || orientation == 1
       ? decoded
       : img.bakeOrientation(decoded);
-  // Only the compatibility decoder needs a Dart pixel buffer. Resize it
-  // before transferring its first frame to keep the additional copy small.
-  if (first.width != target.width || first.height != target.height) {
+  // The JPEG encoder resizes in Rust. Bound the extra RGBA transfer for a
+  // large compatibility-only input, and retain the original PDF fallback.
+  if ((resizeBeforeCopy || first.width * first.height > maxPdfRasterPixels) &&
+      (first.width != target.width || first.height != target.height)) {
     first = img.copyResize(
       first,
       width: target.width,
       height: target.height,
-      interpolation: img.Interpolation.average,
+      // Keep straight alpha attached to its sample until Rust composites it.
+      interpolation: !resizeBeforeCopy && first.hasAlpha
+          ? img.Interpolation.nearest
+          : img.Interpolation.average,
     );
   }
   final rgba = first
       .convert(format: img.Format.uint8, numChannels: 4, noAnimation: true)
       .getBytes(order: img.ChannelOrder.rgba);
-  return page.writePixels(fragment, rgba, first.width, first.height, target);
+  return pixels(rgba, first.width, first.height);
 }
 
 Future<PdfImageHeader> _readHeader(String path) async {
@@ -303,28 +351,42 @@ ImagePixelSize _applyRasterSafety(ImagePixelSize size) {
   );
 }
 
+String _animationEntryName(String path, String extension) {
+  final name = p.basename(path);
+  final original = p.extension(name).toLowerCase();
+  if (original == extension ||
+      (original == '.apng' && extension == '.png') ||
+      (original == '.tif' && extension == '.tiff') ||
+      (original == '.heif' && extension == '.heic')) {
+    return name;
+  }
+  return p.setExtension(name, extension);
+}
+
 /// CBZ 并行打包桥(封装 worker 内使用);File 不可跨 isolate,闭包返回路径。
 /// [ns]/[tags] 为 EhTagTranslation 数据(空则 ComicInfo 标签不汉化)。
 Future<String> _runCbz(
-        _RunPageJob run,
-        List<String> imagePaths,
-        String outPath,
-        GalleryMeta? meta,
-        Map<String, String> ns,
-        Map<String, String> tags,
-        bool numberPages) =>
-    run(() {
-      final tagDb = (ns.isEmpty && tags.isEmpty)
-          ? null
-          : TagDb(namespaces: ns, tags: tags, version: '');
-      return CbzExporter.export(
-              imagePaths: imagePaths,
-              outPath: outPath,
-              meta: meta,
-              numberPages: numberPages,
-              tagDb: tagDb)
-          .then((_) => outPath);
-    });
+  _RunPageJob run,
+  List<String> imagePaths,
+  String outPath,
+  GalleryMeta? meta,
+  Map<String, String> ns,
+  Map<String, String> tags,
+  bool numberPages, {
+  List<String>? entryNames,
+}) => run(() {
+  final tagDb = (ns.isEmpty && tags.isEmpty)
+      ? null
+      : TagDb(namespaces: ns, tags: tags, version: '');
+  return CbzExporter.export(
+    imagePaths: imagePaths,
+    entryNames: entryNames,
+    outPath: outPath,
+    meta: meta,
+    numberPages: numberPages,
+    tagDb: tagDb,
+  ).then((_) => outPath);
+});
 
 Future<File> _submitPackWorker(IsolatePool pool, PdfBuildOptions options,
         SendPort jobs, PdfConcurrency limits, Future<void>? cancel) {
@@ -343,6 +405,7 @@ class PdfBuilder {
   /// [imagePaths] 按页序;[coverPage] 作为第 1 页;[meta] 写入 PDF 元数据;
   /// [pool] 提供多线程转码(缺省使用本次构建独占的有界池);[compress] 为 false 时输出
   /// 未压缩对象流(便于测试断言)。
+  /// 开启 [compressImages] 可按 [quality] 压缩正文图片。
   ///
   /// 默认 [compress]=false:文档主体是 DCTDecode 直嵌的 JPEG(不可再压缩),
   /// 压缩对象流只是白白耗费 CPU——实测 JPEG 直嵌文档序列化快 ~43%,
@@ -353,9 +416,10 @@ class PdfBuilder {
     String? password,
     pw.Page? coverPage,
     GalleryMeta? meta,
-    int quality = 95,
+    int? quality,
     IsolatePool? pool,
     bool compress = false,
+    bool compressImages = false,
     bool normalizeImageSize = true,
     void Function(int done, int total)? onProgress,
     int maxTotalInputBytes = 2 << 30, // 2GB:整库输入护栏
@@ -376,12 +440,13 @@ class PdfBuilder {
         outPath,
         sizes,
         transcoder.run,
-        quality,
+        quality ?? (compressImages ? AppSettings.defaultImageCompressionQuality : 95),
         inPackWorker: false,
         password: password,
         coverPage: coverPage,
         meta: meta,
         compress: compress,
+        compressImages: compressImages,
         window: PdfConcurrency.current.mobile
             ? math.min(PdfConcurrency.current.pageWindow, transcoder.size)
             : math.min(transcoder.size * 2, 8),
@@ -495,7 +560,8 @@ class PdfBuildOptions {
     this.password,
     this.numberPages = false,
     this.meta,
-    this.quality = 95,
+    int? quality,
+    this.compressImages = false,
     this.coverEnabled = false,
     this.normalizeImageSize = true,
     this.cjkFont,
@@ -507,7 +573,8 @@ class PdfBuildOptions {
     this.maxTotalInputBytes = 2 << 30,
     this.progressPort,
     this.resourcePort,
-  });
+  }) : quality = quality ??
+           (compressImages ? AppSettings.defaultImageCompressionQuality : 95);
 
   /// 按页序的图片路径。
   final List<String> imagePaths;
@@ -519,6 +586,7 @@ class PdfBuildOptions {
   final bool numberPages;
   final GalleryMeta? meta;
   final int quality;
+  final bool compressImages;
 
   /// 是否生成封面页(worker 内按需解析字体,失败则无封面)。
   final bool coverEnabled;
@@ -550,6 +618,7 @@ class PdfBuildOptions {
         numberPages: numberPages,
         meta: meta,
         quality: quality,
+        compressImages: compressImages,
         coverEnabled: coverEnabled,
         normalizeImageSize: normalizeImageSize,
         cjkFont: cjkFont,
@@ -602,24 +671,40 @@ Future<File> _packWorker(
     }
   }
 
+  Future<String> cbz(List<String> images, [List<String>? names]) => _runCbz(
+    transcoders.run,
+    images,
+    o.cbzPath!,
+    o.meta,
+    o.tagNamespaces,
+    o.tagTags,
+    o.numberPages,
+    entryNames: names,
+  );
   Future<File> pdf() => _writePdf(
-          o.imagePaths, o.outPath, originalSizes, transcoders.run, o.quality,
-          meta: o.meta,
-          password: o.password,
-          buildCover: buildCover,
-          window: limits.pageWindow, onProgress: (done, total) {
-        if (done < total) o.progressPort?.send([done, total]);
-      });
-  if (o.cbzPath == null) return pdf();
-  Future<String> cbz() => _runCbz(transcoders.run, o.imagePaths, o.cbzPath!,
-      o.meta, o.tagNamespaces, o.tagTags, o.numberPages);
+    o.imagePaths,
+    o.outPath,
+    originalSizes,
+    transcoders.run,
+    o.quality,
+    meta: o.meta,
+    password: o.password,
+    buildCover: buildCover,
+    compressImages: o.compressImages,
+    writeCompressedCbz: o.compressImages && o.cbzPath != null ? cbz : null,
+    window: limits.pageWindow,
+    onProgress: (done, total) {
+      if (done < total) o.progressPort?.send([done, total]);
+    },
+  );
+  if (o.cbzPath == null || o.compressImages) return pdf();
   if (limits.mobile) {
     final out = await pdf();
-    await cbz();
+    await cbz(o.imagePaths);
     return out;
   }
   // 立即订阅两个结果，错误返回前等待同批文件操作全部收尾。
-  await Future.wait<Object>([pdf(), cbz()]);
+  await Future.wait<Object>([pdf(), cbz(o.imagePaths)]);
   return File(o.outPath);
 }
 
@@ -655,6 +740,8 @@ Future<File> _writePdf(
   pw.Page Function(PdfPageFormat)? buildCover,
   GalleryMeta? meta,
   bool compress = false,
+  required bool compressImages,
+  Future<String> Function(List<String>, List<String>)? writeCompressedCbz,
   void Function(int, int)? onProgress,
 }) async {
   final plan = headers == null
@@ -676,6 +763,10 @@ Future<File> _writePdf(
   await out.parent.create(recursive: true);
   final staging = await out.parent.createTemp('.eh2pdf-pdf-');
   final pending = <int, Future<_PreparedPdfPage>>{};
+  final cbzImages = writeCompressedCbz == null ? null : List.of(paths);
+  final cbzNames = writeCompressedCbz == null
+      ? null
+      : [for (final path in paths) p.setExtension(p.basename(path), '.jpg')];
 
   ImagePixelSize targetFor(ImagePixelSize original) => _applyRasterSafety(
     plan == null ? original : normalizedGalleryImageSize(original, plan),
@@ -711,6 +802,44 @@ Future<File> _writePdf(
       compress,
       encryption?.fileEncryptionKey,
     );
+    if (compressImages) {
+      Future<_EncodedJpeg> encode(
+        ImagePixelSize size,
+        String name, {
+        bool checkAnimation = false,
+      }) => _submitJpeg(
+        run,
+        path,
+        p.join(staging.path, '$index-$name.jpg'),
+        header.kind,
+        (width: size.width, height: size.height, quality: quality),
+        canEmbed(header, size),
+        checkAnimation: checkAnimation,
+      );
+      final encoded = await encode(
+        target,
+        'pdf',
+        checkAnimation: cbzImages != null,
+      );
+      if (cbzImages != null) {
+        if (encoded.archiveExtension case final String extension) {
+          // A JPEG contains only the first frame. The CBZ keeps the sequence.
+          cbzNames![index] = _animationEntryName(path, extension);
+        } else {
+          final archiveSize = _applyRasterSafety(original);
+          // Both variants read the original if PDF normalization resizes it.
+          cbzImages[index] = archiveSize == target
+              ? encoded.jpeg
+              : (await encode(archiveSize, 'cbz')).jpeg;
+        }
+      }
+      return (
+        file: encoded.jpeg,
+        object: object,
+        format: format,
+        offsets: null,
+      );
+    }
     if (canEmbed(header, target)) {
       return (file: path, object: object, format: format, offsets: null);
     }
@@ -737,7 +866,9 @@ Future<File> _writePdf(
       while (next < paths.length && pending.length < window) {
         final index = next++;
         final header = headers?[index];
-        if (header != null && canEmbed(header, targetFor(header.size))) {
+        if (!compressImages &&
+            header != null &&
+            canEmbed(header, targetFor(header.size))) {
           continue;
         }
         final page = prepare(index, writer.reservePage());
@@ -750,6 +881,11 @@ Future<File> _writePdf(
       final position = inPackWorker
           ? _appendPrepared(page, temp.path)
           : await _submitAppend(run, page, temp.path);
+      if (compressImages &&
+          page.file != paths[done] &&
+          page.file != cbzImages?[done]) {
+        File(page.file).deleteSync();
+      }
       writer.addPage(
         page.object.ids,
         page.format,
@@ -768,6 +904,8 @@ Future<File> _writePdf(
       doc.addPage(coverPage, index: 0);
     }
     writer.finish(coverPage);
+    if (writeCompressedCbz != null)
+      await writeCompressedCbz(cbzImages!, cbzNames!);
     return await temp.rename(out.path);
   } finally {
     await Future.wait([

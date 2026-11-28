@@ -343,7 +343,10 @@ class ConvertTask {
         gid: json['gid'] as int? ?? parsed?.gid ?? 0,
         token: json['gallery_token'] as String? ?? parsed?.token ?? '',
         posted: (json['posted'] as num?)?.toInt(),
-        tags: (json['tags'] as List?)?.whereType<String>().toList() ?? const [],
+        tags: {
+          ...?(json['tags'] as List?)?.whereType<String>(),
+          ...?t.sourceRequest?.metadata?.tags,
+        }.toList(),
         tagNames: t.sourceRequest?.metadata?.tagNames ?? const {},
         site: parsed?.site ?? EhSite.ehentai,
         title: json['title'] as String,

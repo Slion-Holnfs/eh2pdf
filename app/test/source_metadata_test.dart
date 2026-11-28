@@ -33,13 +33,15 @@ void main() {
     return VeneraSource(key, key, '1', url);
   }
 
-  const galleryHtml = '''
+  final galleryTags = List.generate(270, (i) => 'other:atlas$i');
+  final galleryHtml = '''
     <h1 id="gn">Botanical atlas</h1><h1 id="gj">植物図譜</h1>
     <div id="gleft"><div id="gd1"><div style="background-image:url(https://ehgt.org/atlas.jpg)"></div></div></div>
     <div id="gdn"><a>Librarian</a></div>
     <div id="gdd"><table><tr><td>Length:</td><td class="gdt2">24 pages</td></tr></table></div>
     <div id="rating_label">Average: 4.8</div>
-    <div id="taglist"><div id="td_artist:Ada_Lin" class="gt tup" style="color:#123456;background-color:#aabbcc"><a href="/tag/artist:Ada_Lin">Ada Lin</a></div></div>
+    <div id="taglist"><div id="td_artist:Ada_Lin" class="gt tup" style="color:#123456;background-color:#aabbcc"><a href="/tag/artist:Ada_Lin">Ada Lin</a></div>
+    ${galleryTags.map((t) => '<div id="td_$t"><a href="/tag/$t">$t</a></div>').join()}</div>
   ''';
 
   setUp(() async {
@@ -221,6 +223,7 @@ void main() {
     expect(d.authors, contains('Ada Lin'));
     expect(d.cover, 'https://ehgt.org/atlas.jpg');
     expect(d.tagStyles['artist:Ada Lin']?.background, '#aabbcc');
+    expect(d.tags, containsAll(galleryTags));
     expect(received['/g/42/0123456789/'], ['nw=1']);
     await expectLater(
       library.detailsByLink(s, 'https://e-hentai.org/g/43/0123456789/'),
@@ -321,6 +324,69 @@ void main() {
     final book = await library.detailsById(s, '42');
     expect(book.title, '庭園');
     expect(book.pageCount, 13);
+  }, skip: sdk == null);
+
+  test('NH detail namespaces and all source tags survive queue serialization', () async {
+    const groups = {
+      'language': 'Languages',
+      'artist': 'Artists',
+      'group': 'Groups',
+      'parody': 'Parodies',
+      'character': 'Characters',
+      'tag': 'Tags',
+    };
+    final rows = [
+      for (final group in groups.keys)
+        for (var i = 0; i < 48; i++) {'type': group, 'name': '$group-$i'},
+    ];
+    final s = VeneraSource(
+      'nhentai', 'NH', 'many-tags',
+      Uri.parse(defaultVeneraIndex).resolve('nhentai.js').toString(),
+    );
+    final scripts = Platform.environment['EH2PDF_VENERA_TEST_LOGIN_SOURCES'];
+    final file = scripts == null ? null : File(p.join(scripts, 'nhentai.js'));
+    final source = file?.existsSync() == true ? file!.readAsStringSync() : '''
+      class Nhentai extends ComicSource {
+        key='nhentai';
+        comic={loadInfo:async id=>{
+          const data=JSON.parse((await this.sendAuthRequest('GET','https://example.test/galleries/'+id)).body);
+          const groups=new Map();
+          for(const t of data.tags){
+            const ns=${jsonEncode(groups)}[t.type];
+            if(!groups.has(ns)) groups.set(ns,[]);
+            groups.get(ns).push(t.name);
+          }
+          return new ComicDetails({title:'Atlas',tags:groups});
+        }};
+      }
+    ''';
+    cache(s.scriptUrl, s.version, '''
+      $source
+      Nhentai.prototype.sendAuthRequest=async()=>({status:200,body:JSON.stringify({
+        title:{pretty:'Atlas'},tags:${jsonEncode(rows)},num_pages:1,pages:[{thumbnail:'/1.jpg'}]
+      })});
+    ''');
+    final book = await library.detailsById(s, '42');
+    final expected = [
+      for (final row in rows) "${groups[row['type']]}:${row['name']}",
+    ];
+    expect(book.tags, expected);
+    final request = SourceRequest(
+      scriptUrl: s.scriptUrl, key: s.key, version: s.version,
+      comicId: '42', title: 'Atlas', metadata: book,
+    );
+    final restored = SourceRequest.fromJson(jsonDecode(jsonEncode(request.toJson())));
+    expect((await library.previewBook(restored)).tags, expected);
+    final queued = ConvertTask(
+      id: 'atlas', url: request.taskUri.toString(),
+      options: const ConvertOptions(), sourceRequest: restored,
+    );
+    final resumed = ConvertTask.fromJson({
+      ...queued.toJson(persist: true),
+      'title': 'Atlas',
+      'tags': expected.take(4).toList(),
+    });
+    expect(resumed.meta!.tags, expected);
   }, skip: sdk == null);
 
   test('MangaDex retains original Japanese and localized tags from the same response', () async {

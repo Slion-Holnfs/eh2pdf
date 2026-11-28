@@ -499,7 +499,7 @@ function bookMetadata(book, page = {}, detail = false) {
     const nameField = v?.name ?? v?.text ?? v?.label ?? v;
     const localized = localizedTitle(nameField,chineseLocales);
     const name = clean(nameField) || localizedTitle(nameField,['en','ja']) || localized;
-    if (!name || tags.size >= 256) return;
+    if (!name) return;
     const namespace = clean(v?.namespace ?? group);
     const label = namespace && !name.toLowerCase().startsWith(namespace.toLowerCase()+':') ? namespace+':'+name : name;
     tags.add(label);

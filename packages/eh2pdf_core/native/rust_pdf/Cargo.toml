@@ -23,6 +23,8 @@ sha2 = { version = "0.10.9", default-features = false }
 simd-adler32 = "0.3"
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 tiff = { version = "0.11", default-features = false }
+# The streaming central-directory iterator is versioned exactly by zip-rs.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2", "bzip2"] }
 zune-core = { version = "0.5", default-features = false }
 zune-jpeg = "0.5"
 

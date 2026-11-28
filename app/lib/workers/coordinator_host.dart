@@ -2,7 +2,6 @@
 library;
 
 import 'dart:async';
-import 'dart:io';
 import 'dart:isolate';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
@@ -84,9 +83,8 @@ class CoordinatorHost {
       try {
         await FontResolver.installBundledFont(Config.dataDirPath, () async {
           final data = await rootBundle.load('assets/fonts/DroidSansFallbackFull.ttf.gz');
-          final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-          return Isolate.run(() => gzip.decode(bytes));
-        });
+          return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        }, gzipEncoded: true);
       } catch (error, stack) {
         Diagnostics.log('warning', 'pdf', '安装内置 PDF 字体失败',
             error: error, stackTrace: stack);

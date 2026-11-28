@@ -124,8 +124,9 @@ extension _RuntimeArchives on _Runtime {
       await part.rename(zip.path);
     }
     try {
-      return await Unpacker().unpackSourceFile(zip, dir);
+      return await Unpacker().unpackSourceFile(zip, dir, checkCancelled: host.checkSession);
     } catch (_) {
+      host.checkSession();
       if (zip.existsSync()) zip.deleteSync();
       rethrow;
     }

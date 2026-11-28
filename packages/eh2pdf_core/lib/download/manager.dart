@@ -218,9 +218,12 @@ class DownloadManager {
         zip.parent,
         galleryId: u.gid,
         expectCount: meta.filecount,
+        checkCancelled: cancelToken == null ? null : () {
+          if (cancelToken.isCancelled) throw const DownloadInterrupt();
+        },
       );
     } finally {
-      _cleanupFile(zip.path);
+      if (cancelToken?.isCancelled != true) _cleanupFile(zip.path);
     }
     return DownloadResult(imagePaths: paths, provenance: 'official($dltype)');
   }
@@ -359,10 +362,15 @@ class DownloadManager {
           zip.parent,
           galleryId: u.gid,
           expectCount: meta.filecount,
+          checkCancelled: cancelToken == null ? null : () {
+            if (cancelToken.isCancelled) throw const DownloadInterrupt();
+          },
         );
       } finally {
-        _cleanupFile(partPath);
-        _cleanupFile(statePath);
+        if (cancelToken?.isCancelled != true) {
+          _cleanupFile(partPath);
+          _cleanupFile(statePath);
+        }
       }
       pool!.reportSuccess(key);
       final detail =

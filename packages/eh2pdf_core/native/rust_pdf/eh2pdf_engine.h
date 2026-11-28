@@ -228,6 +228,28 @@ engine_encrypt_pdf_cbc (
 
 /** <No documentation available> */
 int32_t
+engine_extract_gzip (
+    slice_ref_uint8_t source,
+    bool is_path,
+    slice_ref_uint8_t output,
+    uint64_t limit,
+    slice_mut_uint8_t error);
+
+/** <No documentation available> */
+int32_t
+engine_extract_zip (
+    slice_ref_uint8_t source,
+    uint8_t flags,
+    slice_ref_uint8_t staging,
+    int64_t gallery_id,
+    int64_t expected,
+    uint64_t limit,
+    slice_ref_uint8_t marker,
+    size_t * count,
+    slice_mut_uint8_t error);
+
+/** <No documentation available> */
+int32_t
 engine_password_hash_r6 (
     slice_mut_uint8_t password,
     slice_ref_uint8_t salt,
@@ -307,6 +329,13 @@ int32_t
 engine_probe_image (
     slice_ref_uint8_t path,
     ImageInfo_t * out,
+    slice_mut_uint8_t error);
+
+/** <No documentation available> */
+int32_t
+engine_validate_zip (
+    slice_ref_uint8_t source,
+    bool is_path,
     slice_mut_uint8_t error);
 
 /** <No documentation available> */

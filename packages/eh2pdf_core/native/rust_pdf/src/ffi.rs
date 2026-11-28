@@ -3,6 +3,8 @@ use safer_ffi::prelude::*;
 use std::panic::{catch_unwind, UnwindSafe};
 use zeroize::Zeroize;
 
+mod archive;
+
 #[derive_ReprC]
 #[repr(u8)]
 #[derive(Clone, Copy)]
@@ -80,7 +82,7 @@ fn report<T>(
             };
             (code, err.to_string())
         }
-        Err(_) => (-1, "panic while processing PDF page".to_owned()),
+        Err(_) => (-1, "native processing failed unexpectedly".to_owned()),
     };
     let error = error.as_slice();
     if !error.is_empty() {
@@ -94,7 +96,7 @@ fn report<T>(
 fn path_bytes(bytes: &[u8]) -> Result<&str> {
     let path = std::str::from_utf8(bytes)?;
     if path.is_empty() || path.as_bytes().contains(&0) {
-        return Err("invalid empty or NUL-containing PDF path".into());
+        return Err("invalid empty or NUL-containing path".into());
     }
     Ok(path)
 }

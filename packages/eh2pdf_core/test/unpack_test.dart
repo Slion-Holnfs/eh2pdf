@@ -1,9 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as ar;
 import 'package:eh2pdf_core/download/archive_crc.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:eh2pdf_core/pdf/native_pdf.dart' show extractNativeGzip;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -108,11 +110,62 @@ void main() {
     expect(cache.listSync().map((f) => p.basename(f.path)),
         unorderedEquals(['001.jpg', '002.webp']));
   });
+  test('cancellation before publication leaves cached pages and input intact', () async {
+    final dir = await Directory.systemTemp.createTemp('unpack_cancel_');
+    addTearDown(() => dir.delete(recursive: true));
+    final cached = File(p.join(dir.path, '001.jpg'))..writeAsStringSync('old');
+    final zip = File(p.join(dir.path, 'test.zip'))
+      ..writeAsBytesSync(_zip({'1.jpg': _jpg}));
+    var checked = false;
+    await expectLater(Unpacker().unpackSourceFile(zip, dir, galleryId: 42,
+        checkCancelled: () {
+          if (checked) throw const DownloadInterrupt();
+          checked = true;
+        }), throwsA(isA<DownloadInterrupt>()));
+    expect(await cached.readAsString(), 'old');
+    expect(dir.listSync().map((f) => p.basename(f.path)),
+        unorderedEquals(['001.jpg', 'test.zip']));
+  });
+
+  test('gzip counts concatenated members against one limit and refuses an existing output', () async {
+    final dir = await Directory.systemTemp.createTemp('unpack_gzip_limit_');
+    addTearDown(() => dir.delete(recursive: true));
+    final data = Uint8List.fromList([...gzip.encode([1, 2]), ...gzip.encode([3, 4])]);
+    final src = File(p.join(dir.path, 'data.gz'))..writeAsBytesSync(data);
+    final out = File(p.join(dir.path, 'staged'));
+    void extract(int limit) => extractNativeGzip(utf8.encode(src.path),
+        isPath: true, stagedOutput: out.path, maxTotalBytes: limit);
+    expect(() => extract(3), throwsStateError);
+    expect(await out.length(), lessThanOrEqualTo(3));
+    await out.delete();
+    extract(4);
+    expect(await out.readAsBytes(), [1, 2, 3, 4]);
+    expect(() => extract(3), throwsStateError);
+    expect(await out.readAsBytes(), [1, 2, 3, 4]);
+  });
+
+  test('bundled gzip font validates every member and publishes only complete data', () async {
+    final dir = await Directory.systemTemp.createTemp('unpack_font_');
+    addTearDown(() => dir.delete(recursive: true));
+    final a = gzip.encode(utf8.encode('first')), b = gzip.encode(utf8.encode('second'));
+    final font = File(p.join(dir.path, 'fonts', 'DroidSansFallback-bundled.ttf'));
+    final corrupt = Uint8List.fromList([...a, ...b])..[a.length+b.length-8] ^= 1;
+    await expectLater(FontResolver.installBundledFont(dir.path, () async => corrupt,
+        gzipEncoded: true), throwsStateError);
+    expect(await font.exists(), isFalse);
+    expect(await font.parent.list().toList(), isEmpty);
+    await FontResolver.installBundledFont(dir.path, () async => [...a, ...b],
+        gzipEncoded: true);
+    expect(await font.readAsString(), 'firstsecond');
+    await FontResolver.installBundledFont(dir.path, () => throw StateError('already cached'),
+        gzipEncoded: true);
+  });
+
   test('zip 炸弹防护(超上限抛错)', () async {
     final zip = _zip({'01_a.jpg': Uint8List.fromList(List.filled(64, 1))});
     final dir = await Directory.systemTemp.createTemp('unpack_test');
-    expect(
-      () => Unpacker(maxTotalBytes: 32).unpackToCache(zip, 999, dir.path),
+    await expectLater(
+      Unpacker(maxTotalBytes: 32).unpackToCache(zip, 999, dir.path),
       throwsStateError,
     );
     await dir.delete(recursive: true);

@@ -3,6 +3,7 @@
 library;
 
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -12,6 +13,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../client/eh.dart';
 import 'emoji.dart';
+import 'native_pdf.dart' show extractNativeGzip;
 
 class FontResolver {
   FontResolver({
@@ -55,10 +57,10 @@ class FontResolver {
   /// Make the Flutter asset available to pure Dart pack isolates. Atomic
   /// installation keeps simultaneous launches and interrupted writes safe.
   static Future<void> installBundledFont(
-      String dataDir, Future<List<int>> Function() load) async {
+      String dataDir, Future<List<int>> Function() load, {bool gzipEncoded = false}) async {
     final file = _bundledFont(dataDir);
     if (await file.exists()) return;
-    await _cacheFont(file.path, await load());
+    await _cacheFont(file.path, await load(), gzipEncoded: gzipEncoded);
   }
 
   /// CBDT/CBLC 位图字体由 pdf 包作为内嵌彩色图片绘制。
@@ -147,18 +149,28 @@ class FontResolver {
     return null;
   }
 
-  static Future<void> _cacheFont(String path, List<int> bytes) async {
+  static Future<void> _cacheFont(String path, List<int> bytes, {bool gzipEncoded = false}) async {
     final parent = File(path).parent;
     await parent.create(recursive: true);
     final staging = await parent.createTemp('.eh2pdf-font-');
     try {
       final file = File(p.join(staging.path, 'font'));
-      await file.writeAsBytes(bytes, flush: true);
+      if (gzipEncoded) {
+        final packed = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+        final transfer = TransferableTypedData.fromList([packed]);
+        await _unpackFont(transfer, file.path);
+      } else {
+        await file.writeAsBytes(bytes, flush: true);
+      }
       await file.rename(path);
     } finally {
       await staging.delete(recursive: true);
     }
   }
+
+  static Future<void> _unpackFont(TransferableTypedData input, String output) =>
+      Isolate.run(() => extractNativeGzip(input.materialize().asUint8List(),
+        isPath: false, stagedOutput: output, maxTotalBytes: 64 << 20));
 
   pw.Font _parseFont(Uint8List bytes) {
     // Font.ttf 延迟解析；提前筛掉不支持的 TTC、CFF 和损坏的候选文件，

@@ -9,6 +9,7 @@ import 'package:image/image.dart' as img;
 part 'native_avif.dart';
 part 'native_animation.dart';
 part 'native_cbz.dart';
+part 'native_unpack.dart';
 
 const _asset = 'package:eh2pdf_core/eh2pdf_pdf';
 const _errorCapacity = 1024;

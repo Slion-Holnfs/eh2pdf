@@ -8,6 +8,7 @@ mod jpeg;
 mod lossless;
 mod page;
 mod raster;
+mod unpack;
 
 type Error = Box<dyn std::error::Error>;
 type Result<T> = std::result::Result<T, Error>;

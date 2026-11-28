@@ -47,6 +47,38 @@ EH_EXPORT uint32_t eh2pdf_crc32(uint32_t previous, const uint8_t* bytes, size_t 
   return engine_crc32(previous, {bytes, length});
 }
 
+EH_EXPORT int32_t eh2pdf_zip_validate(
+    const uint8_t* input, size_t input_len, uint8_t is_path, uint8_t* error, size_t capacity) {
+  if (!valid_bytes(input, input_len) || is_path > 1) return -1;
+  uint8_t unused{};
+  return with_result(&unused, error, capacity, [&](auto*, auto message) {
+    return engine_validate_zip({input, input_len}, is_path != 0, message);
+  });
+}
+
+EH_EXPORT int32_t eh2pdf_zip_extract(
+    const uint8_t* input, size_t input_len, uint8_t flags,
+    const uint8_t* staging, size_t staging_len, int64_t gallery_id, int64_t expected,
+    uint64_t limit, const uint8_t* marker, size_t marker_len, size_t* count,
+    uint8_t* error, size_t capacity) {
+  if (!valid_bytes(input, input_len) || !valid_bytes(staging, staging_len) ||
+      !valid_bytes(marker, marker_len)) return -1;
+  return with_result(count, error, capacity, [&](auto* result, auto message) {
+    return engine_extract_zip({input, input_len}, flags, {staging, staging_len},
+                              gallery_id, expected, limit, {marker, marker_len}, result, message);
+  });
+}
+
+EH_EXPORT int32_t eh2pdf_gzip_extract(
+    const uint8_t* input, size_t input_len, uint8_t is_path, const uint8_t* output,
+    size_t output_len, uint64_t limit, uint8_t* error, size_t capacity) {
+  if (!valid_bytes(input, input_len) || !valid_bytes(output, output_len) || is_path > 1) return -1;
+  uint8_t unused{};
+  return with_result(&unused, error, capacity, [&](auto*, auto message) {
+    return engine_extract_gzip({input, input_len}, is_path != 0, {output, output_len}, limit, message);
+  });
+}
+
 EH_EXPORT int32_t eh2pdf_cbz_write(
     const uint8_t* output, size_t output_len, const uint8_t* entries, size_t entries_len,
     size_t page_count, const uint8_t* xml, size_t xml_len,

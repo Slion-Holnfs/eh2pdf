@@ -1,48 +1,33 @@
 /// 归档 zip 解包:安全上限、文件名规范化、按 EH 页码编号重排。
 library;
 
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart' as ar;
 import 'package:path/path.dart' as p;
 
-import '../magic.dart';
+import '../pdf/native_pdf.dart' show extractNativeZip, validateNativeZip;
 import '../staged_files.dart';
-import 'archive_crc.dart';
 
 /// 校验 ZIP 头与中央目录结构，不在下载线程中提前解压整包。
 /// 条目 CRC 在紧接其后的解包流程中逐项校验，避免归档路径重复解压。
 void validateZipStructure(Uint8List zipBytes) {
-  _checkEntries(ar.ZipDecoder().decodeBytes(zipBytes));
+  validateNativeZip(zipBytes, isPath: false);
 }
 
 Future<void> validateZipFile(File part) => Isolate.run(() {
-  final input = ar.InputFileStream(part.path);
-  try {
-    _checkEntries(ar.ZipDecoder().decodeStream(input));
-  } finally {
-    input.closeSync();
-  }
+  validateNativeZip(utf8.encode(part.path), isPath: true);
 });
-
-void _checkEntries(ar.Archive archive) {
-  if (!archive.files.any((entry) => entry.isFile)) {
-    throw StateError('归档内没有文件');
-  }
-}
 
 /// 从归档文件名解析页码。
 ///
 /// 归档来源的命名并不统一，常见形式包括 `001.jpg`、`01_hash.jpg`、
 /// `image_1.jpg` 与 `1185166-1-title.jpg`。优先识别开头页码；若开头是
 /// 当前画廊 ID，则取其后的数字；最后再从不超过预期页数的数字段中选择。
-int? parsePageNumber(
-  String filename, {
-  int? galleryId,
-  int? expectCount,
-}) {
+int? parsePageNumber(String filename, {int? galleryId, int? expectCount}) {
   final stem = p.basenameWithoutExtension(filename);
   final matches = RegExp(r'\d+').allMatches(stem).toList(growable: false);
   if (matches.isEmpty) return null;
@@ -84,116 +69,171 @@ class Unpacker {
     int gid,
     String cacheRoot, {
     int? expectCount,
-  }) async {
-    // ZIP 解码是明显的 CPU 峰值；TransferableTypedData 避免大归档跨
-    // isolate 再复制一份，并防止解包阻塞任务协调/界面事件。
-    final transfer = TransferableTypedData.fromList([zipBytes]);
-    return Isolate.run(() => _unpackArchive(
-        ar.ZipDecoder().decodeBytes(transfer.materialize().asUint8List()),
-        Directory(p.join(cacheRoot, '$gid')),
-        gid,
-        expectCount,
-        maxTotalBytes));
-  }
+  }) => _unpack(
+    null,
+    TransferableTypedData.fromList([zipBytes]),
+    Directory(p.join(cacheRoot, '$gid')),
+    gid,
+    expectCount,
+    null,
+  );
 
-  /// Reads a source archive from disk and writes only generated image names.
-  Future<List<String>> unpackSourceFile(File zip, Directory directory, {
+  Future<List<String>> unpackSourceFile(
+    File zip,
+    Directory directory, {
     int? galleryId,
     int? expectCount,
-  }) {
-    final limit = maxTotalBytes;
-    return Isolate.run(() async {
-      final stream = ar.InputFileStream(zip.path);
-      try {
-        return await _unpackArchive(ar.ZipDecoder().decodeStream(stream),
-            directory, galleryId, expectCount, limit);
-      } finally {
-        stream.closeSync();
+    void Function()? checkCancelled,
+  }) => _unpack(
+    zip.path,
+    null,
+    directory,
+    galleryId,
+    expectCount,
+    checkCancelled,
+  );
+
+  Future<List<String>> _unpack(
+    String? path,
+    TransferableTypedData? payload,
+    Directory directory,
+    int? galleryId,
+    int? expectCount,
+    void Function()? checkCancelled,
+  ) async {
+    checkCancelled?.call();
+    await directory.create(recursive: true);
+    final staging = await directory.createTemp('.eh2pdf-unpack-');
+    final marker = checkCancelled == null
+        ? null
+        : File(p.join(staging.path, 'cancel'));
+    Timer? poll;
+    Object? interruption;
+    StackTrace? interruptedAt;
+    void check() {
+      final error = interruption;
+      if (error != null) Error.throwWithStackTrace(error, interruptedAt!);
+      checkCancelled?.call();
+    }
+    try {
+      if (marker != null) {
+        poll = Timer.periodic(const Duration(milliseconds: 100), (timer) {
+          try {
+            check();
+          } catch (error, stack) {
+            interruption = error;
+            interruptedAt = stack;
+            // Keep trying if a transient I/O error prevents signalling the
+            // reader. The coordinator also checks before publishing.
+            try {
+              marker.createSync();
+              timer.cancel();
+            } on FileSystemException {
+              return;
+            }
+          }
+        });
       }
-    });
+      final count = await _stagePages(
+        path,
+        payload,
+        staging.path,
+        galleryId,
+        expectCount,
+        maxTotalBytes,
+        marker?.path,
+      );
+      check();
+      final paths = await _publishPages(
+        staging.path,
+        directory.path,
+        count,
+        galleryId != null,
+        marker?.path,
+      );
+      if (expectCount != null && paths.length != expectCount) {
+        stderr.writeln('[警告] 归档内文件数(${paths.length})与图廊页数($expectCount)不一致');
+      }
+      return paths;
+    } catch (_) {
+      check();
+      rethrow;
+    } finally {
+      poll?.cancel();
+      await staging.delete(recursive: true);
+    }
   }
 }
 
-Future<List<String>> _unpackArchive(ar.Archive archive, Directory dir, int? gid,
-    int? expectCount, int maxTotalBytes) async {
-  final entries = <({int index, int? page, ar.ArchiveFile file})>[];
-  var declaredTotal = 0;
-  for (final file in archive.files.where((f) => f.isFile)) {
-    declaredTotal += file.size;
-    if (declaredTotal > maxTotalBytes) {
-      throw StateError('归档解压后超出安全上限(${maxTotalBytes >> 30}GB)');
-    }
-    entries.add((
-      index: entries.length,
-      page:
-          parsePageNumber(file.name, galleryId: gid, expectCount: expectCount),
-      file: file
-    ));
+Future<int> _stagePages(
+  String? path,
+  TransferableTypedData? payload,
+  String staging,
+  int? galleryId,
+  int? expectCount,
+  int limit,
+  String? marker,
+) => Isolate.run(() {
+  final pages = Directory(p.join(staging, 'pages'))..createSync();
+  final bytes = payload?.materialize().asUint8List();
+  var sourcePath = path;
+  // Large legacy callers already own the compressed bytes. Spooling their
+  // snapshot avoids a further archive-sized allocation at the FFI boundary.
+  if (bytes != null && bytes.length > (1 << 20)) {
+    final source = File(p.join(staging, 'input.zip'))..writeAsBytesSync(bytes);
+    sourcePath = source.path;
   }
-  entries.sort((a, b) {
-    final an = a.page, bn = b.page;
-    if (an != null && bn != null) {
-      final byPage = an.compareTo(bn);
-      return byPage != 0 ? byPage : a.index.compareTo(b.index);
-    }
-    if (an == null && bn == null) {
-      final byName = a.file.name.compareTo(b.file.name);
-      return byName != 0 ? byName : a.index.compareTo(b.index);
-    }
-    return an == null ? 1 : -1;
-  });
+  return extractNativeZip(
+    sourcePath == null ? bytes! : utf8.encode(sourcePath),
+    isPath: sourcePath != null,
+    staging: pages.path,
+    galleryId: galleryId,
+    expectCount: expectCount,
+    maxTotalBytes: limit,
+    cancelMarker: marker,
+  );
+});
 
-  await dir.create(recursive: true);
-  final staging = await dir.createTemp('.eh2pdf-unpack-');
-  final files = <(String, String)>[];
-  var actualTotal = 0;
-  const imageExtensions = {
-    '.jpg',
-    '.jpeg',
-    '.png',
-    '.gif',
-    '.webp',
-    '.avif',
-    '.bmp',
-    '.tif',
-    '.tiff'
-  };
-  try {
-    // 每批最多四张解压页；验证完成前不替换缓存中的任何一页。
-    for (var i = 0; i < entries.length; i += 4) {
-      await Future.wait(entries.skip(i).take(4).map((entry) async {
-        final file = entry.file;
-        try {
-          final bytes = file.content;
-          actualTotal += bytes.length;
-          if (actualTotal > maxTotalBytes) {
-            throw StateError('归档实际解压内容超出安全上限(${maxTotalBytes >> 30}GB)');
-          }
-          if (file.crc32 != null && archiveCrc32(bytes) != file.crc32) {
-            throw StateError('归档校验失败：${file.name} CRC-32 不一致');
-          }
-          if (!imageExtensions.contains(p.extension(file.name).toLowerCase()) ||
-              !isImageMagic(bytes)) return;
-          final n = files.length + 1;
-          final stem = gid == null
-              ? 'archive-${n.toString().padLeft(6, '0')}'
-              : n.toString().padLeft(3, '0');
-          final name = '$stem.${detectImageExt(bytes)}';
-          final staged = p.join(staging.path, name);
-          files.add((staged, p.join(dir.path, name)));
-          await File(staged).writeAsBytes(bytes);
-        } finally {
-          file.clear();
-        }
-      }));
+Future<List<String>> _publishPages(
+  String staging,
+  String destination,
+  int count,
+  bool numbered,
+  String? marker,
+) => Isolate.run(() {
+  final pages = Directory(
+    p.join(staging, 'pages'),
+  ).listSync(followLinks: false);
+  if (count <= 0 || count != pages.length)
+    throw StateError('Incomplete staged archive');
+  final ordered = List<String>.filled(count, '');
+  final prefix = numbered ? '' : 'archive-';
+  for (final page in pages) {
+    final stem = p.basenameWithoutExtension(page.path);
+    final number = stem.startsWith(prefix)
+        ? int.tryParse(stem.substring(prefix.length))
+        : null;
+    if (page is! File ||
+        number == null ||
+        number < 1 ||
+        number > count ||
+        ordered[number - 1].isNotEmpty) {
+      throw StateError('Invalid staged archive page');
     }
-    if (files.isEmpty) throw StateError('归档内没有图片');
-    if (expectCount != null && files.length != expectCount) {
-      stderr.writeln('[警告] 归档内文件数(${files.length})与图廊页数($expectCount)不一致');
-    }
-    publishStagedFiles(files);
-    return [for (final pair in files) pair.$2];
-  } finally {
-    await staging.delete(recursive: true);
+    ordered[number - 1] = page.path;
   }
-}
+  final files = [
+    for (final path in ordered) (path, p.join(destination, p.basename(path))),
+  ];
+  final cancel = marker == null ? null : File(marker);
+  publishStagedFiles(
+    files,
+    checkCancelled: cancel == null
+        ? null
+        : () {
+            if (cancel.existsSync())
+              throw StateError('Archive extraction cancelled');
+          },
+  );
+  return [for (final pair in files) pair.$2];
+});

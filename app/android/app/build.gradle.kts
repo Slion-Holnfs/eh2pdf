@@ -77,6 +77,12 @@ flutter {
     source = "../.."
 }
 
+// Only the desktop browser-cookie importer opens SQLite. Android uses WebView's
+// CookieManager, so it does not need the native library from sqlite3_flutter_libs.
+configurations.configureEach {
+    exclude(group = "eu.simonbinder", module = "sqlite3-native-library")
+}
+
 dependencies {
     implementation("androidx.webkit:webkit:1.15.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")

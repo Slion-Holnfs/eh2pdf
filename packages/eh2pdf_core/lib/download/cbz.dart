@@ -4,6 +4,8 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as ar;
 import 'package:path/path.dart' as p;
@@ -142,11 +144,90 @@ String buildComicInfoXml({
   return b.toString();
 }
 
-// The exporter only adds in-memory, uncompressed entries. The ZIP encoder
-// still owns offsets, ZIP64 and directory generation.
-class _CbzEncoder extends ar.ZipEncoder {
+// A stored ZIP entry needs its CRC before the local header. Keep ordinary
+// pages in the transfer buffer. For larger pages, verify the second read
+// as it is written. Both passes use the same open file descriptor.
+class _StoredPage extends ar.InputFileStream {
+  _StoredPage(this.input, this.buffer) : super.withFileHandle(input);
+
+  final ar.FileHandle input;
+  final Uint8List buffer;
+  late final int crc = _transfer();
+
+  int _transfer([ar.OutputStream? output]) {
+    input.position = 0;
+    var crc = 0;
+    var remaining = length;
+    while (remaining > 0) {
+      final count = math.min(remaining, buffer.length);
+      var filled = 0;
+      while (filled < count) {
+        final target =
+            filled == 0 ? buffer : Uint8List.sublistView(buffer, filled);
+        final n = input.readInto(target, count - filled);
+        if (n == 0) throw _changed();
+        filled += n;
+      }
+      final chunk = count == buffer.length
+          ? buffer
+          : Uint8List.sublistView(buffer, 0, count);
+      crc = archiveCrc32(chunk, crc);
+      output?.writeBytes(chunk);
+      remaining -= count;
+    }
+    if (input.readInto(buffer, 1) != 0) throw _changed();
+    return crc;
+  }
+
+  FileSystemException _changed() =>
+      FileSystemException('CBZ input changed while reading', input.path);
+
+  void writeTo(ar.OutputStream output) {
+    if (length <= buffer.length) {
+      output.writeBytes(buffer, length: length);
+    } else if (_transfer(output) != crc) {
+      throw _changed();
+    }
+    skip(length);
+  }
+}
+
+class _CbzOutput extends ar.OutputFileStream {
+  _CbzOutput(String path)
+      : super.withFileHandle(
+          ar.FileHandle(path, mode: ar.FileAccess.write),
+          bufferSize: 64 * 1024,
+        );
+
   @override
-  int getFileCrc32(ar.ArchiveFile file) => archiveCrc32(file.content);
+  void writeStream(ar.InputStream stream) {
+    if (stream is _StoredPage) {
+      stream.writeTo(this);
+    } else {
+      super.writeStream(stream);
+    }
+  }
+}
+
+class _CbzEncoder extends ar.ZipEncoder {
+  late final _buffer = Uint8List(1024 * 1024);
+
+  Future<void> addPage(String path, String name) async {
+    final input = ar.FileHandle(path);
+    try {
+      final page = _StoredPage(input, _buffer);
+      final entry = ar.ArchiveFile.stream(name, page)
+        ..compression = ar.CompressionType.none
+        ..crc32 = page.crc;
+      add(entry, autoClose: false);
+    } finally {
+      await input.close();
+    }
+  }
+
+  @override
+  int getFileCrc32(ar.ArchiveFile file) =>
+      file.crc32 ?? archiveCrc32(file.content);
 }
 
 class CbzExporter {
@@ -175,7 +256,7 @@ class CbzExporter {
     final staging = await out.parent.createTemp('.eh2pdf-cbz-');
     try {
       final temp = File(p.join(staging.path, 'output.cbz'));
-      final output = ar.OutputFileStream(temp.path);
+      final output = _CbzOutput(temp.path);
       try {
         final encoder = _CbzEncoder()..startEncode(output);
         if (meta != null) {
@@ -201,8 +282,7 @@ class CbzExporter {
           final name = needsNumbers
               ? '${(i + 1).toString().padLeft(imagePaths.length.toString().length, '0')}${p.extension(names[i])}'
               : names[i];
-          final bytes = await File(imagePaths[i]).readAsBytes();
-          encoder.add(ar.ArchiveFile.noCompress(name, bytes.length, bytes));
+          await encoder.addPage(imagePaths[i], name);
         }
         encoder.endEncode();
       } finally {

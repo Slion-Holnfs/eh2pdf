@@ -1,10 +1,41 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as ar;
+import 'package:crypto/crypto.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('stored pages keep every byte across buffer boundaries', () async {
+    final dir = await Directory.systemTemp.createTemp('cbz_chunks_');
+    addTearDown(() => dir.delete(recursive: true));
+    const chunkSize = 1024 * 1024;
+    final inputs = <File>[];
+    final checksums = <int>[];
+    final hashes = <Digest>[];
+    for (final size in [0, chunkSize - 1, chunkSize, 2 * chunkSize + 17, 83]) {
+      final bytes = Uint8List(size);
+      for (var i = 0; i < size; i++) {
+        bytes[i] = (i + (i >> 16) + size) & 255;
+      }
+      inputs.add(File('${dir.path}/第$size页.jpg')..writeAsBytesSync(bytes));
+      checksums.add(ar.getCrc32(bytes));
+      hashes.add(sha256.convert(bytes));
+    }
+    final result = await CbzExporter.export(
+      imagePaths: inputs.map((file) => file.path).toList(),
+      outPath: '${dir.path}/book.cbz',
+    );
+    final archive = ar.ZipDecoder().decodeBytes(await result.readAsBytes());
+    expect(archive.files.map((f) => f.name),
+        inputs.map((f) => f.uri.pathSegments.last));
+    expect(archive.files.map((f) => f.compression),
+        everyElement(ar.CompressionType.none));
+    expect(archive.files.map((f) => f.crc32), checksums);
+    expect(archive.files.map((f) => sha256.convert(f.content)), hashes);
+  });
+
   test('staged pages keep their export names, order and original output on error', () async {
     final dir = await Directory.systemTemp.createTemp('cbz_names_');
     addTearDown(() => dir.delete(recursive: true));

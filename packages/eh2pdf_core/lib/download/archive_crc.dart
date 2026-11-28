@@ -9,10 +9,10 @@ import 'dart:typed_data';
 )
 external int _crc32(int previous, Pointer<Uint8> data, int size);
 
-/// Update in bounded leaf calls. The VM can move the underlying Dart buffer
-/// between calls and the native engine never retains a pointer to it.
-int archiveCrc32(Uint8List bytes) {
-  var crc = 0;
+/// Extend [previous] with [bytes] in bounded leaf calls. The VM can move the
+/// underlying buffer between calls and the native engine never retains it.
+int archiveCrc32(Uint8List bytes, [int previous = 0]) {
+  var crc = previous;
   for (var start = 0; start < bytes.length;) {
     final end = math.min(start + 64 * 1024, bytes.length);
     final chunk = Uint8List.sublistView(bytes, start, end);

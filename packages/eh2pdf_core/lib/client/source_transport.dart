@@ -6,7 +6,7 @@ import 'package:dio/io.dart';
 import 'package:socks5_proxy/socks_client.dart';
 
 import '../models.dart' show automaticProxySetting;
-import 'go_http.dart';
+import 'native_http.dart';
 import 'source_redirects.dart';
 
 /// RequestOptions.extra key for a source session check immediately before a
@@ -47,8 +47,8 @@ bool isEarlyTlsDisconnect(Object error) {
       message.contains('connection reset');
 }
 
-/// General HTTP traffic uses Go. An explicit Dart override can provide an
-/// application-owned connection factory or trust store that Go cannot import.
+/// Ordinary source requests use the pooled native transport. A Dart override
+/// can supply its own connection factory and trust store.
 HttpClientAdapter sourceHttpTransport(
   String? proxy, {
   bool systemProxy = false,
@@ -69,16 +69,16 @@ HttpClientAdapter sourceHttpTransport(
     },
   );
   if (overrides != null) return dartTransport();
-  final go = GoHttpClientAdapter(proxy: proxy, systemProxy: systemProxy);
-  return picacg ? _PicacgTlsRecovery(go, proxy, dartTransport) : go;
+  final primary = NativeHttpClientAdapter(proxy: proxy, systemProxy: systemProxy);
+  return picacg ? _PicacgTlsRecovery(primary, proxy, dartTransport) : primary;
 }
 
 /// Keep the existing verified address/tunnel retry for a Picacg connection
-/// terminated during its initial TLS handshake. Go reports this specific cause
+/// terminated during its initial TLS handshake. The primary transport reports this cause
 /// before giving the request a connection or subscribing to an upload.
 class _PicacgTlsRecovery implements HttpClientAdapter {
-  _PicacgTlsRecovery(this.go, this.proxy, this.createRecovery);
-  final HttpClientAdapter go;
+  _PicacgTlsRecovery(this.primary, this.proxy, this.createRecovery);
+  final HttpClientAdapter primary;
   final String? proxy;
   final HttpClientAdapter Function() createRecovery;
   HttpClientAdapter? _recovery;
@@ -100,7 +100,7 @@ class _PicacgTlsRecovery implements HttpClientAdapter {
     var cancelled = false;
     cancel?.then((_) => cancelled = true);
     try {
-      return await go.fetch(options, body, cancel);
+      return await primary.fetch(options, body, cancel);
     } on DioException catch (error) {
       final cause = error.error;
       if (_closed ||
@@ -136,7 +136,7 @@ class _PicacgTlsRecovery implements HttpClientAdapter {
   @override
   void close({bool force = false}) {
     _closed = true;
-    go.close(force: force);
+    primary.close(force: force);
     _recovery?.close(force: force);
   }
 }
@@ -296,7 +296,7 @@ Future<ConnectionTask<Socket>> _verifiedTls(
   SecurityContext? context, {
   required bool retryAddressesOnly,
 }) async {
-  // The Go primary has already tried the hostname on the recovery path.
+  // The primary transport has already tried the hostname on the recovery path.
   final first = retryAddressesOnly
       ? null
       : await SecureSocket.startConnect(

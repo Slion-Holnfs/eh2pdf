@@ -5,7 +5,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:eh2pdf_core/client/go_http.dart';
+import 'package:eh2pdf_core/client/native_http.dart';
 import 'package:eh2pdf_core/client/source_dio.dart';
 import 'package:eh2pdf_core/diagnostics.dart';
 import 'package:test/test.dart';
@@ -24,7 +24,7 @@ Matcher _failure(DioExceptionType type) =>
     isA<DioException>().having((e) => e.type, 'type', type);
 
 Future<void> _waitForHeaders(String url) async {
-  final adapter = GoHttpClientAdapter(proxy: 'direct');
+  final adapter = NativeHttpClientAdapter(proxy: 'direct');
   try {
     final response = await adapter.fetch(RequestOptions(path: url), null, null);
     await response.stream.drain<void>();
@@ -47,7 +47,7 @@ void main() {
         request.response.add(bytes);
         await request.response.close();
       });
-      final adapter = GoHttpClientAdapter(proxy: 'direct');
+      final adapter = NativeHttpClientAdapter(proxy: 'direct');
       addTearDown(() => adapter.close(force: true));
       final bytes = Uint8List(128 * 1024 + 9);
       for (var i = 0; i < bytes.length; i++) {
@@ -80,14 +80,14 @@ void main() {
         r.response.write('ok');
         await r.response.close();
       });
-      final one = GoHttpClientAdapter(proxy: 'direct', userAgent: 'one');
-      final two = GoHttpClientAdapter(proxy: 'direct', userAgent: 'two');
+      final one = NativeHttpClientAdapter(proxy: 'direct', userAgent: 'one');
+      final two = NativeHttpClientAdapter(proxy: 'direct', userAgent: 'two');
       addTearDown(() {
         one.close(force: true);
         two.close(force: true);
       });
       Future<String> read(
-        GoHttpClientAdapter adapter,
+        NativeHttpClientAdapter adapter,
         Map<String, dynamic> headers,
       ) async {
         final reply = await adapter.fetch(
@@ -170,7 +170,7 @@ void main() {
           socket.close();
         });
       });
-      final a = GoHttpClientAdapter(proxy: 'direct');
+      final a = NativeHttpClientAdapter(proxy: 'direct');
       addTearDown(() => a.close(force: true));
       final reply = await a.fetch(
         RequestOptions(path: 'http://127.0.0.1:${server.port}/'),
@@ -191,7 +191,7 @@ void main() {
       final unused = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final port = unused.port;
       await unused.close();
-      final a = GoHttpClientAdapter(
+      final a = NativeHttpClientAdapter(
         proxy: 'http://member:private-password@127.0.0.1:$port',
       );
       addTearDown(() => a.close(force: true));
@@ -238,7 +238,7 @@ void main() {
       r.response.contentLength = 0;
       await r.response.close();
     });
-    final a = GoHttpClientAdapter(proxy: 'direct');
+    final a = NativeHttpClientAdapter(proxy: 'direct');
     addTearDown(() => a.close(force: true));
     final reply = await a.fetch(
       RequestOptions(
@@ -270,7 +270,7 @@ void main() {
           socket.close();
         });
       });
-      final a = GoHttpClientAdapter(proxy: 'direct');
+      final a = NativeHttpClientAdapter(proxy: 'direct');
       addTearDown(() => a.close(force: true));
       final response = await a.fetch(
         RequestOptions(
@@ -283,7 +283,7 @@ void main() {
         null,
         null,
       );
-      expect(GoHttpClientAdapter.hasCompleteBody(response), isTrue);
+      expect(NativeHttpClientAdapter.hasCompleteBody(response), isTrue);
       expect(await utf8.decodeStream(response.stream), 'ok');
       expect(
         await wire.future,
@@ -319,7 +319,7 @@ void main() {
         await request.response.close();
       });
       final dio = Dio()
-        ..httpClientAdapter = GoHttpClientAdapter(
+        ..httpClientAdapter = NativeHttpClientAdapter(
           proxy: 'direct',
           userAgent: 'source-client',
         );
@@ -362,7 +362,7 @@ void main() {
       await request.response.close();
     });
     final dio = SourceDioClient(BaseOptions())
-      ..httpClientAdapter = GoHttpClientAdapter(proxy: 'direct');
+      ..httpClientAdapter = NativeHttpClientAdapter(proxy: 'direct');
     addTearDown(() => dio.close(force: true));
     final options = Options(responseType: ResponseType.stream);
     final typed = await dio.getUri<ResponseBody>(_uri(server), options: options);
@@ -394,7 +394,7 @@ void main() {
       r.response.headers.set('location', _uri(destination, '/land'));
       await r.response.close();
     });
-    final a = GoHttpClientAdapter(proxy: 'direct');
+    final a = NativeHttpClientAdapter(proxy: 'direct');
     addTearDown(() => a.close(force: true));
     final response = await a.fetch(
       RequestOptions(
@@ -430,7 +430,7 @@ void main() {
       r.response.write('last');
       await r.response.close();
     });
-    final a = GoHttpClientAdapter(proxy: 'direct');
+    final a = NativeHttpClientAdapter(proxy: 'direct');
     addTearDown(() => a.close(force: true));
     final token = Completer<void>();
     final slow = await a.fetch(
@@ -438,7 +438,7 @@ void main() {
       null,
       token.future,
     );
-    expect(GoHttpClientAdapter.hasCompleteBody(slow), isFalse);
+    expect(NativeHttpClientAdapter.hasCompleteBody(slow), isFalse);
     final other = a.fetch(
       RequestOptions(path: _uri(server).toString()),
       null,
@@ -480,7 +480,7 @@ void main() {
       r.response.add(Uint8List(99999));
       await r.response.close();
     });
-    final a = GoHttpClientAdapter(proxy: 'direct');
+    final a = NativeHttpClientAdapter(proxy: 'direct');
     addTearDown(() {
       release.complete();
       a.close(force: true);
@@ -524,7 +524,7 @@ void main() {
       final input = StreamController<Uint8List>(
         onListen: () => listened = true,
       );
-      final a = GoHttpClientAdapter(proxy: 'direct');
+      final a = NativeHttpClientAdapter(proxy: 'direct');
       addTearDown(() => a.close(force: true));
       final request = a.fetch(
         RequestOptions(
@@ -557,7 +557,7 @@ void main() {
       if (r.uri.path == '/body') r.response.write('done');
       await r.response.close();
     });
-    final a = GoHttpClientAdapter(proxy: 'direct');
+    final a = NativeHttpClientAdapter(proxy: 'direct');
     addTearDown(() {
       release.complete();
       a.close(force: true);

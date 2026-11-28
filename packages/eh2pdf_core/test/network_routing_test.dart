@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:eh2pdf_core/client/go_http.dart';
+import 'package:eh2pdf_core/client/native_http.dart';
 import 'package:eh2pdf_core/client/source_dns.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
@@ -42,7 +42,7 @@ class _LocalTls extends HttpOverrides {
 
 void main() {
   test(
-    'gallery, cover and source requests use Go for ordinary connections',
+    'gallery, cover and source requests use the native transport for ordinary connections',
     () {
       final gallery = EhClient(session: EhSession(), limiter: RateLimiter());
       final cover = EhClient.buildDio(proxy: 'http://127.0.0.1:8080');
@@ -55,7 +55,7 @@ void main() {
         cover.httpClientAdapter,
         source,
       ]) {
-        expect(adapter, isA<GoHttpClientAdapter>());
+        expect(adapter, isA<NativeHttpClientAdapter>());
       }
     },
   );

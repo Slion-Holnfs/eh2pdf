@@ -5,7 +5,7 @@ import 'package:dio/io.dart';
 import 'package:dio/src/response/response_stream_handler.dart'
     show handleResponseStream;
 
-import 'go_http.dart';
+import 'native_http.dart';
 
 class SourceDioClient extends DioForNative {
   SourceDioClient(super.baseOptions) {
@@ -26,7 +26,7 @@ class SourceDioClient extends DioForNative {
     // A streaming GET or HEAD has no payload to transform in either direction.
     // Dio schedules cancellable operations before dispatch, allowing same-turn
     // cancellation to prevent the request from reaching the server.
-    if (transport is GoHttpClientAdapter &&
+    if (transport is NativeHttpClientAdapter &&
         (options.method == 'GET' || options.method == 'HEAD') &&
         options.data == null &&
         options.cancelToken == null &&
@@ -42,7 +42,7 @@ class SourceDioClient extends DioForNative {
   }
 
   Future<Response<T>> _receive<T>(
-    GoHttpClientAdapter transport,
+    NativeHttpClientAdapter transport,
     RequestOptions options,
   ) async {
     ResponseBody? body;
@@ -68,7 +68,7 @@ class SourceDioClient extends DioForNative {
         extra: body.extra,
       );
       if (accepted || options.receiveDataWhenStatusError) {
-        if (!GoHttpClientAdapter.hasCompleteBody(body) ||
+        if (!NativeHttpClientAdapter.hasCompleteBody(body) ||
             options.onReceiveProgress != null) {
           body.stream = handleResponseStream(options, body);
         }

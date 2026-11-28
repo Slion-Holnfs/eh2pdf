@@ -1,10 +1,11 @@
+mod continue_h2;
 mod pool;
 mod proxy;
 mod socket;
 mod spelling;
-mod tls;
 #[cfg(test)]
 mod tests;
+mod tls;
 
 use crate::wire::Event;
 use bytes::Bytes;
@@ -80,6 +81,7 @@ impl Transport {
         url: &Url,
         proxy_auth: Option<&HeaderValue>,
         persistent: bool,
+        expect_continue: bool,
     ) -> Result<Connection, Event> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(Event::RequestError);
@@ -104,44 +106,18 @@ impl Transport {
             .build()
             .map_err(|_| Event::RequestError)?;
         let forward = url.scheme() == "http" && proxy.is_some_and(Proxy::is_http);
-        let mut channel = if persistent {
-            self.cached(&route).await
-        } else {
-            None
-        };
-        if channel.is_none() {
-            let secure = url.scheme() == "https";
-            let mut gate = None;
-            if persistent && secure {
-                if let Some(mutex) = self.pool.gate(&route) {
-                    gate = Some(mutex.lock_owned().await);
-                    channel = self.cached(&route).await;
-                    if self.pool.known_http1(&route) {
-                        gate.take();
-                    }
-                }
-            }
-            if channel.is_none() {
-                let (stream, h2) = self
-                    .open(proxy, host, port, secure, route.proxy_auth.as_ref())
-                    .await?;
-                let mut fresh = if h2 {
-                    self.http2(stream).await?
-                } else {
-                    self.http1(stream).await?
-                };
-                fresh.ready().await.map_err(|_| Event::ConnectError)?;
-                if persistent && secure {
-                    match &fresh {
-                        Channel::Two(c) => self.pool.put(route.clone(), Channel::Two(c.clone())),
-                        Channel::One(_) => self.pool.record_http1(route.clone()),
-                    }
-                }
-                channel = Some(fresh);
-            }
-            drop(gate);
-        }
-        let channel = channel.ok_or(Event::ConnectError)?;
+        let secure = url.scheme() == "https";
+        let channel = self
+            .acquire(
+                proxy,
+                host,
+                port,
+                secure,
+                &route,
+                persistent,
+                expect_continue,
+            )
+            .await?;
         Ok(Connection {
             channel,
             route,
@@ -152,8 +128,59 @@ impl Transport {
         })
     }
 
-    async fn cached(&self, route: &Route) -> Option<Channel> {
-        while let Some(mut channel) = self.pool.take(route) {
+    async fn acquire(
+        &self,
+        proxy: Option<&Proxy>,
+        host: &str,
+        port: u16,
+        secure: bool,
+        route: &Arc<Route>,
+        persistent: bool,
+        expect_continue: bool,
+    ) -> Result<Sender, Event> {
+        if persistent {
+            if let Some(channel) = self.cached(route, expect_continue).await {
+                return Ok(Sender::Pooled(channel));
+            }
+        }
+        // HTTP/2 Expect requests use h2's public informational-response API.
+        // An ordinary pooled Hyper H2 sender cannot expose interim statuses.
+        let mut gate = None;
+        if persistent && secure && !expect_continue {
+            if let Some(mutex) = self.pool.gate(route) {
+                gate = Some(mutex.lock_owned().await);
+                if let Some(channel) = self.cached(route, false).await {
+                    return Ok(Sender::Pooled(channel));
+                }
+                if self.pool.known_http1(route) {
+                    gate.take();
+                }
+            }
+        }
+        let (stream, h2) = self
+            .open(proxy, host, port, secure, route.proxy_auth.as_ref())
+            .await?;
+        if h2 && expect_continue {
+            return continue_h2::connect(stream).await.map(Sender::Expect);
+        }
+        let mut channel = if h2 {
+            self.http2(stream).await?
+        } else {
+            self.http1(stream).await?
+        };
+        channel.ready().await.map_err(|_| Event::ConnectError)?;
+        if persistent && secure {
+            match &channel {
+                Channel::Two(c) => self.pool.put(route.clone(), Channel::Two(c.clone())),
+                Channel::One(_) => self.pool.record_http1(route.clone()),
+            }
+        }
+        drop(gate);
+        Ok(Sender::Pooled(channel))
+    }
+
+    async fn cached(&self, route: &Route, http1_only: bool) -> Option<Channel> {
+        while let Some(mut channel) = self.pool.take(route, http1_only) {
             if channel.ready().await.is_ok() {
                 return Some(channel);
             }
@@ -230,8 +257,13 @@ impl Transport {
     }
 }
 
+enum Sender {
+    Pooled(Channel),
+    Expect(continue_h2::Connection),
+}
+
 pub(crate) struct Connection {
-    channel: Channel,
+    channel: Sender,
     route: Arc<Route>,
     pool: Arc<Pool>,
     target: Uri,
@@ -241,10 +273,10 @@ pub(crate) struct Connection {
 
 impl Connection {
     pub(crate) fn is_http1(&self) -> bool {
-        matches!(self.channel, Channel::One(_))
+        matches!(self.channel, Sender::Pooled(Channel::One(_)))
     }
     pub(crate) async fn send(
-        mut self,
+        self,
         mut request: Request<RequestBody>,
         spellings: Vec<(HeaderName, String)>,
     ) -> Result<Response<ResponseBody>, Event> {
@@ -269,7 +301,7 @@ impl Connection {
             }
         }
         let (response, owner) = match self.channel {
-            Channel::One(ref mut conn) => {
+            Sender::Pooled(Channel::One(mut conn)) => {
                 conn.spellings.set(spellings);
                 request.headers_mut().insert(
                     header::HOST,
@@ -288,57 +320,88 @@ impl Connection {
                         .build()
                         .map_err(|_| Event::RequestError)?
                 };
-                let response = conn
+                let mut response = conn
                     .sender
                     .send_request(request)
                     .await
                     .map_err(|_| Event::ResponseError)?;
+                conn.spellings.restore_reason(&mut response);
                 (
                     response,
                     Owner::Http1 {
-                        channel: self.channel,
+                        channel: Channel::One(conn),
                         pool: self.pool,
                         route: self.route,
                         persistent: self.persistent,
                     },
                 )
             }
-            Channel::Two(ref mut conn) => {
+            sender => {
                 let mut parts = self.target.into_parts();
                 parts.authority = Some(host);
                 *request.uri_mut() = Uri::from_parts(parts).map_err(|_| Event::RequestError)?;
                 *request.version_mut() = Version::HTTP_2;
-                // The HTTP/2 encoder strips fixed connection-specific fields.
-                // Remove fields additionally nominated by Connection, before
-                // the encoder removes the list naming them.
-                let nominated: Vec<_> = request
-                    .headers()
-                    .get_all(header::CONNECTION)
-                    .iter()
-                    .filter_map(|v| v.to_str().ok())
-                    .flat_map(|v| v.split(','))
-                    .filter_map(|v| HeaderName::from_bytes(v.trim().as_bytes()).ok())
-                    .collect();
-                for name in nominated {
-                    request.headers_mut().remove(name);
+                match sender {
+                    Sender::Pooled(Channel::Two(mut conn)) => {
+                        let response = conn
+                            .sender
+                            .send_request(request)
+                            .await
+                            .map_err(|_| Event::ResponseError)?;
+                        (response, Owner::Http2(Channel::Two(conn)))
+                    }
+                    Sender::Expect(conn) => {
+                        strip_h2_connection_headers(request.headers_mut());
+                        return conn.send(request).await.map(|response| {
+                            response.map(|body| ResponseBody {
+                                body: Source::Expect(body),
+                                owner: None,
+                            })
+                        });
+                    }
+                    Sender::Pooled(Channel::One(_)) => unreachable!(),
                 }
-                let response = conn
-                    .sender
-                    .send_request(request)
-                    .await
-                    .map_err(|_| Event::ResponseError)?;
-                (response, Owner::Http2(self.channel))
             }
         };
         let (parts, body) = response.into_parts();
         let mut body = ResponseBody {
-            body,
+            body: Source::Hyper(body),
             owner: Some(owner),
         };
-        if body.body.is_end_stream() {
+        if body.is_end_stream() {
             body.finished();
         }
         Ok(Response::from_parts(parts, body))
+    }
+}
+
+// Hyper removes hop-by-hop fields on ordinary H2 requests; the lower-level
+// h2 sender expects its caller to apply the same RFC 9113 rules.
+fn strip_h2_connection_headers(headers: &mut http::HeaderMap) {
+    let mut nominated = Vec::new();
+    for value in headers.get_all(header::CONNECTION) {
+        if let Ok(names) = value.to_str() {
+            nominated.extend(
+                names
+                    .split(',')
+                    .filter_map(|s| HeaderName::from_bytes(s.trim().as_bytes()).ok()),
+            );
+        }
+    }
+    for key in nominated {
+        headers.remove(key);
+    }
+    for key in [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(key);
+    }
+    if headers.get_all(header::TE).iter().any(|v| v != "trailers") {
+        headers.remove(header::TE);
     }
 }
 
@@ -353,8 +416,13 @@ enum Owner {
     Http2(Channel),
 }
 
+enum Source {
+    Hyper(Incoming),
+    Expect(continue_h2::ResponseBody),
+}
+
 pub(crate) struct ResponseBody {
-    body: Incoming,
+    body: Source,
     owner: Option<Owner>,
 }
 
@@ -375,26 +443,39 @@ impl ResponseBody {
 
 impl Body for ResponseBody {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = BoxError;
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        let frame = Pin::new(&mut self.body).poll_frame(cx);
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let frame = match &mut self.body {
+            Source::Hyper(body) => Pin::new(body)
+                .poll_frame(cx)
+                .map(|f| f.map(|r| r.map_err(BoxError::from))),
+            Source::Expect(body) => Pin::new(body)
+                .poll_frame(cx)
+                .map(|f| f.map(|r| r.map_err(BoxError::from))),
+        };
         match &frame {
             Poll::Ready(Some(Err(_))) => {
                 self.owner.take();
             }
             Poll::Ready(None) => self.finished(),
-            Poll::Ready(Some(Ok(_))) if self.body.is_end_stream() => self.finished(),
+            Poll::Ready(Some(Ok(_))) if self.is_end_stream() => self.finished(),
             _ => {}
         }
         frame
     }
     fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
+        match &self.body {
+            Source::Hyper(b) => b.is_end_stream(),
+            Source::Expect(b) => b.is_end_stream(),
+        }
     }
     fn size_hint(&self) -> SizeHint {
-        self.body.size_hint()
+        match &self.body {
+            Source::Hyper(b) => b.size_hint(),
+            Source::Expect(b) => b.size_hint(),
+        }
     }
 }

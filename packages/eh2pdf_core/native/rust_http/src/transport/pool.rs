@@ -115,12 +115,11 @@ impl Pool {
         idle.http1.push_back((route, Instant::now() + IDLE));
     }
 
-    pub fn take(&self, route: &Route) -> Option<Channel> {
+    pub fn take(&self, route: &Route, http1_only: bool) -> Option<Channel> {
         let mut idle = self.0.lock().unwrap();
-        let index = idle
-            .entries
-            .iter()
-            .rposition(|e| e.route.as_ref() == route)?;
+        let index = idle.entries.iter().rposition(|e| {
+            e.route.as_ref() == route && (!http1_only || matches!(e.channel, Channel::One(_)))
+        })?;
         let mut entry = idle.entries.remove(index)?;
         if entry.expires <= Instant::now() || entry.channel.is_closed() {
             return None;

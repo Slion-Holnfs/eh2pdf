@@ -32,7 +32,7 @@ async fn get(
 ) -> Result<Response<ResponseBody>, Event> {
     let url = Url::parse(address).unwrap();
     let auth = auth.map(|s| HeaderValue::from_str(s).unwrap());
-    let connection = tr.connect(&url, auth.as_ref(), true).await?;
+    let connection = tr.connect(&url, auth.as_ref(), true, false).await?;
     let mut req = Request::builder().method("GET").uri(address);
     if let Some(auth) = auth {
         req = req.header(header::PROXY_AUTHORIZATION, auth);

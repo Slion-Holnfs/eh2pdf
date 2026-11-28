@@ -1592,7 +1592,7 @@ class _DownloadOutputSettingsPage extends StatelessWidget {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('统一图片尺寸'),
-                    subtitle: const Text('按画廊主流尺寸等比例规范化'),
+                    subtitle: const Text('关闭压缩时只调整页面排版，超过安全像素上限才缩小'),
                     value: draft.normalizeImageSize,
                     onChanged: draft.setNormalizeImageSize,
                   ),
@@ -1610,7 +1610,7 @@ class _DownloadOutputSettingsPage extends StatelessWidget {
                         key: const ValueKey('compressImagesSwitch'),
                         contentPadding: EdgeInsets.zero,
                         title: const Text('导出图片压缩'),
-                        subtitle: const Text('作用于 PDF 正文与同时导出的 CBZ，不改原图'),
+                        subtitle: const Text('开启后作用于 PDF 正文与同时导出的 CBZ（保留动图），不改原图'),
                         value: draft.compressImages,
                         onChanged: draft.setCompressImages,
                       ),

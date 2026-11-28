@@ -1043,12 +1043,11 @@ async function runSource(operation, args) {
   const web = account?.loginWithWebview;
   if (operation === 'capabilities') return capabilities(source);
   if (operation === 'fields') return account?.login ? ['账号','密码'] : (account?.loginWithCookies?.fields ?? []);
-  if (wnacgBrowser && operation === 'webFields') return {fields:['Cookie']};
-  const wnLogin = wnacgBrowser && ['webUrl','browserLogin','webLogin','probeAccount'].includes(operation);
+  const wnLogin = wnacgBrowser && ['webUrl','webFields','browserLogin','webLogin','probeAccount'].includes(operation);
   if (wnLogin && Number(source.loadSetting('domainSelection') ?? 0) !== 0) await source.init?.();
   if (operation === 'webUrl') return web?.url;
   if (operation === 'webFields') return {
-    url:web?.url, fields:account?.loginWithCookies?.validate ? account.loginWithCookies.fields : null,
+    url:web?.url, fields:wnacgBrowser ? ['Cookie'] : (account?.loginWithCookies?.validate ? account.loginWithCookies.fields : null),
   };
   if (operation === 'settings') return settingsFor(source);
   if (operation === 'sourceSettings') {

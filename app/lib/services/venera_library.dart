@@ -881,14 +881,17 @@ class VeneraLibrary {
       _signIn(s, 'login', values);
   Future<String> webLoginUrl(VeneraSource s) async =>
       _loginUri(await _call(s, 'webUrl') as String).toString();
-  Future<List<String>> webLoginFields(VeneraSource s) async {
+  Future<List<String>> webLoginFields(VeneraSource s) async =>
+      (await webLoginForm(s)).fields;
+
+  Future<({List<String> fields, Uri? url})> webLoginForm(VeneraSource s) async {
     final spec = await _call(s, 'webFields') as Map;
     final fields = (spec['fields'] as List?)?.cast<String>();
     final rawUrl = spec['url'] as String?;
     final url = rawUrl == null ? null : _loginUri(rawUrl);
-    if (fields != null && fields.isNotEmpty) return fields;
+    if (fields != null && fields.isNotEmpty) return (fields: fields, url: url);
     if (url == null) throw const FormatException('登录地址无效');
-    return _webFields(url);
+    return (fields: _webFields(url), url: url);
   }
 
   Future<void> loginWebSession(

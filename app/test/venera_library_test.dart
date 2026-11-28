@@ -442,7 +442,9 @@ class Fixture extends ComicSource {
       final caps = await library.capabilities(source);
       expect(caps.formLogin, isFalse);
       expect(caps.webLogin, isTrue);
-      expect(await library.webLoginFields(source), ['Cookie']);
+      final loginForm = await library.webLoginForm(source);
+      expect(loginForm.fields, ['Cookie']);
+      expect(loginForm.url.toString(), await library.webLoginUrl(source));
       expect(
         (await library.capabilities(seedSource('wnacg', fields))).formLogin,
         isTrue,
@@ -1168,7 +1170,17 @@ class Fixture extends ComicSource {
       };
       comic={loadInfo:id=>({title:this.loadData('stored')})};
     ''');
-    expect(await library.webLoginFields(source), ['session', 'optional']);
+    final form = await library.webLoginForm(source);
+    expect(form.fields, ['session', 'optional']);
+    expect(form.url, Uri.parse('$root/login'));
+    final fieldsOnly = seedSource('fieldsOnly', '''
+      account={loginWithCookies:{fields:['token'],validate:([token])=>token==='test'}};
+    ''');
+    final manual = await library.webLoginForm(fieldsOnly);
+    expect(manual.url, isNull);
+    expect(manual.fields, ['token']);
+    await library.loginWebSession(fieldsOnly, {'token': 'test'});
+    expect(library.isSignedIn(fieldsOnly), isTrue);
     await expectLater(
       library.loginWebSession(source, {'session': 'bad'}),
       throwsStateError,

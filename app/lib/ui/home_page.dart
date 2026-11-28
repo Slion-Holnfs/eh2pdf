@@ -1093,8 +1093,7 @@ class _SelectionActionBarState extends State<_SelectionActionBar> {
       if (selected.contains(id)) selectedVisibleCount++;
     }
     final selectedTasks = <ConvertTask>[
-      for (final id in selected)
-        ?AppState.instance.taskById(id),
+      for (final id in selected) ?AppState.instance.taskById(id),
     ];
     return (
       selectedCount: selected.length,
@@ -1717,6 +1716,7 @@ class _TaskCardHostState extends State<_TaskCardHost> {
   bool _selectionMode = false;
   bool _tickersEnabled = true;
   bool _dirtyWhileHidden = false;
+  _TaskCard? _card;
 
   void _syncState() {
     _task = _taskListenable.value;
@@ -1767,6 +1767,7 @@ class _TaskCardHostState extends State<_TaskCardHost> {
 
   @override
   void dispose() {
+    _card = null;
     _taskListenable.removeListener(_onTaskChanged);
     widget.selectedListenable.removeListener(_onSelectionChanged);
     super.dispose();
@@ -1805,13 +1806,25 @@ class _TaskCardHostState extends State<_TaskCardHost> {
   @override
   Widget build(BuildContext context) {
     final task = _task;
-    if (task == null) return const SizedBox.shrink();
-    return _TaskCard(
+    if (task == null) {
+      _card = null;
+      return const SizedBox.shrink();
+    }
+    final cached = _card;
+    if (cached != null &&
+        identical(cached.task, task) &&
+        cached.selected == _selected &&
+        cached.selectionMode == _selectionMode) {
+      return cached;
+    }
+    final card = _TaskCard(
       task: task,
       selected: _selected,
       selectionMode: _selectionMode,
       onSelectChanged: _handleSelectChanged,
     );
+    _card = card;
+    return card;
   }
 }
 

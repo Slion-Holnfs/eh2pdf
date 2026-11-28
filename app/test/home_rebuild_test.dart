@@ -365,6 +365,17 @@ void main() {
       expect(find.text('队列 2'), findsOneWidget);
       expect(find.text('进行 1 · 完成 1'), findsOneWidget);
 
+      Widget findTaskCard(String id) => tester.widget(
+        find.descendant(
+          of: find.byKey(ValueKey(id)),
+          matching: find.byWidgetPredicate(
+            (widget) => widget.runtimeType.toString() == '_TaskCard',
+          ),
+        ),
+      );
+      final oldCardBefore = findTaskCard('t-old');
+      final midCardBefore = findTaskCard('t-mid');
+
       final counter = _RebuildCounter({'t-old', 't-mid', 't-new'})..attach();
       addTearDown(counter.detach);
 
@@ -390,8 +401,8 @@ void main() {
         lessThan(tester.getTopLeft(find.byKey(const ValueKey('t-mid'))).dy),
       );
       expect(counter.homePage, 0);
-      expect(counter.cardCount('t-old'), 0);
-      expect(counter.cardCount('t-mid'), 0);
+      expect(findTaskCard('t-old'), same(oldCardBefore));
+      expect(findTaskCard('t-mid'), same(midCardBefore));
 
       await tester.ensureVisible(find.text('已完成 (1)'));
       await tester.tap(find.text('已完成 (1)'));

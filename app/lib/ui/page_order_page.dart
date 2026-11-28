@@ -20,7 +20,9 @@ class _PageOrderPageState extends State<PageOrderPage>
     with SingleTickerProviderStateMixin {
   static const Duration _swapDuration = Duration(milliseconds: 220);
 
-  late List<int> _order;
+  List<int>? _order;
+  int _misplacedCount = 0;
+  late int _lastPageCount;
   late final AnimationController _swapController;
   late final CurvedAnimation _swapCurve;
   final Map<int, BuildContext> _mountedItems = <int, BuildContext>{};
@@ -29,15 +31,52 @@ class _PageOrderPageState extends State<PageOrderPage>
 
   List<String> get _pages => widget.task.reviewPages;
 
-  List<int> _initOrder() => List<int>.generate(_pages.length, (i) => i);
+  int get _pageCount => _pages.length;
 
-  bool get _modified =>
-      Iterable<int>.generate(_order.length).any((i) => _order[i] != i);
+  int _originalIndexAt(int index) => _order?[index] ?? index;
+
+  bool get _modified => _misplacedCount > 0;
+
+  List<int> _ensureOrder() =>
+      _order ??= List<int>.generate(_pageCount, (i) => i, growable: false);
+
+  List<int> _buildSubmittedOrder() {
+    final order = _order;
+    if (order == null) {
+      return List<int>.generate(_pageCount, (i) => i);
+    }
+    return List<int>.of(order);
+  }
+
+  void _moveOrderItem(int oldIdx, int newIdx) {
+    if (oldIdx == newIdx) return;
+    final order = _ensureOrder();
+    void writeIndex(int index, int value) {
+      final prev = order[index];
+      if (prev == value) return;
+      if (prev == index) {
+        _misplacedCount++;
+      } else if (value == index) {
+        _misplacedCount--;
+      }
+      order[index] = value;
+    }
+
+    final moved = order[oldIdx];
+    final step = oldIdx < newIdx ? 1 : -1;
+    for (var i = oldIdx; i != newIdx; i += step) {
+      writeIndex(i, order[i + step]);
+    }
+    writeIndex(newIdx, moved);
+    if (_misplacedCount == 0) {
+      _order = null;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _order = _initOrder();
+    _lastPageCount = _pageCount;
     _swapController = AnimationController(
       vsync: this,
       duration: _swapDuration,
@@ -52,13 +91,11 @@ class _PageOrderPageState extends State<PageOrderPage>
   @override
   void didUpdateWidget(covariant PageOrderPage old) {
     super.didUpdateWidget(old);
-    if (old.task.id != widget.task.id ||
-        old.task.reviewPages.length != _pages.length) {
-      _swapOffsets.clear();
-      if (_swapController.isAnimating) {
-        _swapController.stop();
-      }
-      _order = _initOrder();
+    if (widget.task.id != old.task.id || _pageCount != _lastPageCount) {
+      _clearSwapAnimation(notify: false);
+      _order = null;
+      _misplacedCount = 0;
+      _lastPageCount = _pageCount;
     }
   }
 
@@ -117,32 +154,47 @@ class _PageOrderPageState extends State<PageOrderPage>
   }
 
   void _onReorder(int oldIdx, int newIdx) {
-    if (_submitting) return;
+    if (_submitting ||
+        oldIdx < 0 ||
+        oldIdx >= _pageCount ||
+        newIdx < 0 ||
+        newIdx >= _pageCount) {
+      return;
+    }
+    if (oldIdx == newIdx) {
+      _clearSwapAnimation();
+      return;
+    }
     _clearSwapAnimation(notify: false);
-    setState(() {
-      _order.insert(newIdx, _order.removeAt(oldIdx));
-    });
+    setState(() => _moveOrderItem(oldIdx, newIdx));
   }
 
   void _move(int i, int delta) {
     final dst = i + delta;
-    if (_submitting || dst < 0 || dst >= _order.length) return;
+    if (_submitting ||
+        delta == 0 ||
+        i < 0 ||
+        i >= _pageCount ||
+        dst < 0 ||
+        dst >= _pageCount) {
+      return;
+    }
     if (delta.abs() != 1 || MediaQuery.disableAnimationsOf(context)) {
       _clearSwapAnimation(notify: false);
-      setState(() => _order.insert(dst, _order.removeAt(i)));
+      setState(() => _moveOrderItem(i, dst));
       return;
     }
     final upperIdx = i < dst ? i : dst;
     final lowerIdx = i < dst ? dst : i;
-    final upperOrig = _order[upperIdx];
-    final lowerOrig = _order[lowerIdx];
+    final upperOrig = _originalIndexAt(upperIdx);
+    final lowerOrig = _originalIndexAt(lowerIdx);
     final rawUpperH = _measureItemHeight(upperOrig);
     final rawLowerH = _measureItemHeight(lowerOrig);
     final upperH = rawUpperH ?? rawLowerH;
     final lowerH = rawLowerH ?? rawUpperH;
     if (upperH == null || lowerH == null) {
       _clearSwapAnimation(notify: false);
-      setState(() => _order.insert(dst, _order.removeAt(i)));
+      setState(() => _moveOrderItem(upperIdx, lowerIdx));
       return;
     }
 
@@ -159,7 +211,7 @@ class _PageOrderPageState extends State<PageOrderPage>
     _swapOffsets[upperOrig] = (_swapOffsets[upperOrig] ?? 0.0) - lowerH;
     _swapOffsets.removeWhere((_, dy) => dy.abs() < 0.5);
 
-    setState(() => _order.insert(dst, _order.removeAt(i)));
+    setState(() => _moveOrderItem(upperIdx, lowerIdx));
     if (_swapOffsets.isEmpty) {
       if (_swapController.isAnimating) {
         _swapController.stop();
@@ -173,19 +225,20 @@ class _PageOrderPageState extends State<PageOrderPage>
   void _reset() {
     if (_submitting || !_modified) return;
     _clearSwapAnimation(notify: false);
-    setState(() => _order = _initOrder());
+    setState(() {
+      _order = null;
+      _misplacedCount = 0;
+    });
   }
 
   Future<void> _confirm() async {
-    if (_submitting || _order.isEmpty) return;
+    if (_submitting || _pageCount == 0) return;
+    final order = _buildSubmittedOrder();
     _clearSwapAnimation(notify: false);
     setState(() => _submitting = true);
     try {
       await Future<void>.sync(
-        () => AppState.instance.confirmPageOrder(
-          widget.task.id,
-          List<int>.of(_order),
-        ),
+        () => AppState.instance.confirmPageOrder(widget.task.id, order),
       );
       if (mounted) Navigator.of(context).pop();
     } catch (e, stackTrace) {
@@ -218,7 +271,7 @@ class _PageOrderPageState extends State<PageOrderPage>
   Widget _buildPreview(BuildContext ctx, int idx, ValueChanged<int> onPage) {
     final cs = Theme.of(ctx).colorScheme;
     final size = MediaQuery.sizeOf(ctx);
-    final path = _pages[_order[idx]];
+    final path = _pages[_originalIndexAt(idx)];
     final viewer = InteractiveViewer(
       key: ValueKey<int>(idx),
       minScale: 1,
@@ -284,10 +337,10 @@ class _PageOrderPageState extends State<PageOrderPage>
                   final nextBtn = _iconBtn(
                     '下一页',
                     Icons.chevron_right,
-                    idx < _order.length - 1 ? () => onPage(idx + 1) : null,
+                    idx < _pageCount - 1 ? () => onPage(idx + 1) : null,
                   );
                   final pageLabel = Text(
-                    '第 ${idx + 1} / ${_order.length} 页',
+                    '第 ${idx + 1} / $_pageCount 页',
                     textAlign: TextAlign.center,
                   );
                   final stacked =
@@ -327,7 +380,7 @@ class _PageOrderPageState extends State<PageOrderPage>
   Widget _buildItem(ThemeData theme, int i, int cacheW, bool compact) {
     final cs = theme.colorScheme;
     final tt = theme.textTheme;
-    final orig = _order[i];
+    final orig = _originalIndexAt(i);
     final path = _pages[orig];
     final actions = <Widget>[
       _iconBtn('查看大图', Icons.zoom_in, () => _openPreview(i)),
@@ -339,7 +392,7 @@ class _PageOrderPageState extends State<PageOrderPage>
       _iconBtn(
         '下移',
         Icons.arrow_downward,
-        i < _order.length - 1 && !_submitting ? () => _move(i, 1) : null,
+        i < _pageCount - 1 && !_submitting ? () => _move(i, 1) : null,
       ),
     ];
     final thumb = ClipRRect(
@@ -489,7 +542,7 @@ class _PageOrderPageState extends State<PageOrderPage>
     final title = widget.task.displayTitle.trim();
     final hPad = maxW > 880 ? (maxW - 880) / 2 + 16 : 12.0;
     final compact = maxW < 560 || MediaQuery.textScalerOf(ctx).scale(14) > 22;
-    final list = _order.isEmpty
+    final list = _pageCount == 0
         ? const Center(child: Text('暂无可校序图片'))
         : ReorderableListView.builder(
             padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 24),
@@ -512,13 +565,13 @@ class _PageOrderPageState extends State<PageOrderPage>
                       ),
                     ),
                   Text(
-                    '共 ${_order.length} 页${_modified ? '（已调整）' : ''} · 拖动或点箭头调整，关闭返回保留待校序任务',
+                    '共 $_pageCount 页${_modified ? '（已调整）' : ''} · 拖动或点箭头调整，关闭返回保留待校序任务',
                     style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                   ),
                 ],
               ),
             ),
-            itemCount: _order.length,
+            itemCount: _pageCount,
             onReorderItem: _onReorder,
             itemBuilder: (ctx, i) => _buildItem(theme, i, cacheW, compact),
           );
@@ -544,7 +597,7 @@ class _PageOrderPageState extends State<PageOrderPage>
                   label: const Text('恢复初始顺序'),
                 );
                 final confirmBtn = FilledButton.icon(
-                  onPressed: _submitting || _order.isEmpty ? null : _confirm,
+                  onPressed: _submitting || _pageCount == 0 ? null : _confirm,
                   style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
                   icon: _submitting
                       ? const SizedBox(

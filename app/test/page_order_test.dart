@@ -124,4 +124,157 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'adjacent inverse moves, multi-item reorder inversion and task reset keep reset button accurate',
+    (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('page-order-state-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final bytes = img.encodePng(img.Image(width: 20, height: 30));
+      final paths = [
+        for (final name in ['p1', 'p2', 'p3', 'p4'])
+          (File('${tmp.path}/$name.png')..writeAsBytesSync(bytes)).path,
+      ];
+      ConvertTask makeTask(String id, List<String> pageFiles) =>
+          ConvertTask.fromJson({
+            'id': id,
+            'url': tmp.uri.toString(),
+            'local_folder': tmp.path,
+            'stage': 'review_pages',
+            'state': 'awaitingConfirm',
+            'page_files': pageFiles,
+          });
+
+      final taskNotifier = ValueNotifier<ConvertTask>(
+        makeTask('review-a', paths),
+      );
+      addTearDown(taskNotifier.dispose);
+
+      await tester.binding.setSurfaceSize(const Size(640, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ValueListenableBuilder<ConvertTask>(
+            valueListenable: taskNotifier,
+            builder: (ctx, task, _) => PageOrderPage(task: task),
+          ),
+        ),
+      );
+
+      OutlinedButton resetButton() => tester.widget<OutlinedButton>(
+        find.ancestor(
+          of: find.text('恢复初始顺序'),
+          matching: find.byWidgetPredicate((w) => w is OutlinedButton),
+        ),
+      );
+
+      Finder cardAction(String filename, String tooltip) => find.descendant(
+        of: find.ancestor(of: find.text(filename), matching: find.byType(Card)),
+        matching: find.byTooltip(tooltip),
+      );
+
+      void expectOrder(List<String> names) {
+        for (var i = 0; i < names.length - 1; i++) {
+          expect(
+            tester.getCenter(find.text(names[i])).dy,
+            lessThan(tester.getCenter(find.text(names[i + 1])).dy),
+          );
+        }
+      }
+
+      void reorderItem(int oldIdx, int newIdx) {
+        final listView = tester.widget<ReorderableListView>(
+          find.byType(ReorderableListView),
+        );
+        listView.onReorderItem!(oldIdx, newIdx);
+      }
+
+      expectOrder(['p1.png', 'p2.png', 'p3.png', 'p4.png']);
+      expect(resetButton().onPressed, isNull);
+      expect(find.textContaining('已调整'), findsNothing);
+
+      await tester.tap(cardAction('p2.png', '上移'));
+      await tester.pumpAndSettle();
+      expectOrder(['p2.png', 'p1.png', 'p3.png', 'p4.png']);
+      expect(resetButton().onPressed, isNotNull);
+      expect(find.textContaining('已调整'), findsOneWidget);
+
+      await tester.tap(cardAction('p2.png', '下移'));
+      await tester.pumpAndSettle();
+      expectOrder(['p1.png', 'p2.png', 'p3.png', 'p4.png']);
+      expect(resetButton().onPressed, isNull);
+      expect(find.textContaining('已调整'), findsNothing);
+
+      await tester.tap(cardAction('p3.png', '上移'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tap(cardAction('p3.png', '下移'));
+      await tester.pumpAndSettle();
+      expectOrder(['p1.png', 'p2.png', 'p3.png', 'p4.png']);
+      expect(resetButton().onPressed, isNull);
+      expect(find.textContaining('已调整'), findsNothing);
+
+      reorderItem(0, 3);
+      await tester.pump();
+      expectOrder(['p2.png', 'p3.png', 'p4.png', 'p1.png']);
+      expect(resetButton().onPressed, isNotNull);
+      expect(find.textContaining('已调整'), findsOneWidget);
+
+      reorderItem(3, 0);
+      await tester.pump();
+      expectOrder(['p1.png', 'p2.png', 'p3.png', 'p4.png']);
+      expect(resetButton().onPressed, isNull);
+      expect(find.textContaining('已调整'), findsNothing);
+
+      reorderItem(3, 0);
+      await tester.pump();
+      expect(resetButton().onPressed, isNotNull);
+      reorderItem(3, 1);
+      await tester.pump();
+      expect(resetButton().onPressed, isNotNull);
+      reorderItem(3, 2);
+      await tester.pump();
+      expectOrder(['p4.png', 'p3.png', 'p2.png', 'p1.png']);
+      expect(resetButton().onPressed, isNotNull);
+
+      reorderItem(3, 0);
+      await tester.pump();
+      expectOrder(['p1.png', 'p4.png', 'p3.png', 'p2.png']);
+      expect(resetButton().onPressed, isNotNull);
+      reorderItem(3, 1);
+      await tester.pump();
+      expectOrder(['p1.png', 'p2.png', 'p4.png', 'p3.png']);
+      expect(resetButton().onPressed, isNotNull);
+      reorderItem(3, 2);
+      await tester.pump();
+      expectOrder(['p1.png', 'p2.png', 'p3.png', 'p4.png']);
+      expect(resetButton().onPressed, isNull);
+      expect(find.textContaining('已调整'), findsNothing);
+
+      reorderItem(1, 1);
+      await tester.pump();
+      expect(resetButton().onPressed, isNull);
+
+      reorderItem(0, 2);
+      await tester.pump();
+      expectOrder(['p2.png', 'p3.png', 'p1.png', 'p4.png']);
+      expect(resetButton().onPressed, isNotNull);
+
+      taskNotifier.value = makeTask('review-b', paths);
+      await tester.pump();
+      expectOrder(['p1.png', 'p2.png', 'p3.png', 'p4.png']);
+      expect(resetButton().onPressed, isNull);
+
+      reorderItem(0, 2);
+      await tester.pump();
+      expect(resetButton().onPressed, isNotNull);
+
+      taskNotifier.value = makeTask('review-b', paths.sublist(0, 3));
+      await tester.pump();
+      expectOrder(['p1.png', 'p2.png', 'p3.png']);
+      expect(resetButton().onPressed, isNull);
+      expect(find.textContaining('共 3 页'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

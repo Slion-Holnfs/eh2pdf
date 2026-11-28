@@ -114,15 +114,21 @@ class VeneraDetails extends VeneraBook {
 
   VeneraDetails withFallback(VeneraBook? book) {
     if (book == null) return this;
-    // Some catalogs return bare tags in lists and put the very same tags in
-    // a generic Tags group in details. Keep the detail grouping and carry
-    // list translations and highlights across to the corresponding tag.
-    const generic = {'tag', 'tags', '标签', '標籤'};
+    // Some list parsers flatten both tags and categories. Restore their
+    // detail group, preferring Tags when the same word belongs to both.
+    const tagGroups = {'tag', 'tags', '标签', '標籤'};
+    const categoryGroups = {'category', 'categories', '分类', '分類'};
     final aliases = <String, String>{};
     for (final tag in tags) {
       final colon = tag.indexOf(':');
-      if (colon > 0 && generic.contains(tag.substring(0, colon).trim().toLowerCase())) {
-        aliases.putIfAbsent(tag.substring(colon + 1).trim(), () => tag);
+      if (colon <= 0) continue;
+      final group = tag.substring(0, colon).trim().toLowerCase();
+      final leaf = tag.substring(colon + 1).trim();
+      if (leaf.contains(':')) continue;
+      if (tagGroups.contains(group)) {
+        aliases[leaf] = tag;
+      } else if (categoryGroups.contains(group)) {
+        aliases.putIfAbsent(leaf, () => tag);
       }
     }
     String canonical(String tag) => aliases[tag] ?? tag;

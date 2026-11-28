@@ -618,6 +618,49 @@ void main() {
 
   final officialScripts =
       Platform.environment['EH2PDF_VENERA_TEST_LOGIN_SOURCES'];
+  test('Komga exports all detail tags after its twelve-tag list preview', () async {
+    final url = Uri.parse(defaultVeneraIndex).resolve('komga.js').toString();
+    final s = VeneraSource('komga', 'Komga', 'fixture', url);
+    final script = File(p.join(officialScripts!, 'komga.js')).readAsStringSync();
+    cache(url, s.version, '''
+      const record={id:'atlas',metadata:{title:'Atlas',tags:Array.from({length:300},(_,i)=>'Tree'+i)},
+        media:{status:'READY',mediaType:'application/zip',pagesCount:2}};
+      $script
+      Komga.prototype.buildUrl=path=>'$root'+path;
+      Komga.prototype.getJson=async()=>record;
+      Komga.prototype.init=function(){this.search.load=()=>({comics:[this.parseBook(record)],maxPage:1});};
+    ''');
+    final row = (await library.searchPage(s, 'atlas', 1)).books.single;
+    expect(row.tags, hasLength(12));
+    final exported = (await library.detailsById(s, row.id)).withFallback(row);
+    expect(exported.tags, unorderedEquals([for (var i = 0; i < 300; i++) '标签:Tree$i']));
+  }, skip: sdk == null || officialScripts == null);
+
+  test('Picacg merges flat preview tags and categories into their detail groups', () async {
+    final url = Uri.parse(defaultVeneraIndex).resolve('picacg.js').toString();
+    final s = VeneraSource('picacg', 'Picacg', 'fixture', url);
+    final script = File(p.join(officialScripts!, 'picacg.js')).readAsStringSync();
+    cache(url, s.version, '''
+      const record={_id:'atlas',title:'Atlas',author:'Ada',_creator:{name:'Leaf'},pagesCount:2,
+        updated_at:'2025-09-01',thumb:{fileServer:'$root',path:'cover.jpg'},
+        tags:Array.from({length:290},(_,i)=>'Hill'+i),categories:['Nature']};
+      $script
+      Picacg.prototype.init=function(){
+        this.search.load=()=>({comics:[this.parseComic(record)],maxPage:1});
+        this.buildHeaders=()=>({});
+        Network.get=async url=>({status:200,body:JSON.stringify({data:
+          url.includes('/eps?')?{eps:{pages:1,docs:[]}}:
+          url.endsWith('/recommendation')?{comics:[]}:{comic:record}})});
+      };
+    ''');
+    final row = (await library.searchPage(s, 'atlas', 1)).books.single;
+    expect(row.tags, containsAll(['Hill289', 'Nature']));
+    final exported = (await library.detailsById(s, row.id)).withFallback(row);
+    expect(exported.tags, unorderedEquals([
+      'Author:Ada', 'Categories:Nature', for (var i = 0; i < 290; i++) 'Tags:Hill$i',
+    ]));
+  }, skip: sdk == null || officialScripts == null);
+
   test('official JM keeps album totals in search, favorites and details without enumerating chapters', () async {
     final url = Uri.parse(defaultVeneraIndex).resolve('jm.js').toString();
     final s = VeneraSource('jm', 'JM', 'fixture', url);

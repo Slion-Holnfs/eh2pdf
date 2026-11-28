@@ -10,6 +10,14 @@ import 'package:eh2pdf_app/services/venera_library.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:pointycastle/export.dart' as pc;
+
+String _jmCiphertext(String secret, Object payload) {
+  final key = utf8.encode(md5.convert(utf8.encode(secret)).toString());
+  final cipher = pc.PaddedBlockCipher('AES/ECB/PKCS7')
+    ..init(true, pc.PaddedBlockCipherParameters(pc.KeyParameter(key), null));
+  return base64Encode(cipher.process(utf8.encode(jsonEncode(payload))));
+}
 
 Future<String> _loginUrlInCoordinator(
   String? base,
@@ -35,6 +43,7 @@ void main() {
   final dailyAccounts = <String?>[];
   var signResult = 0;
   Completer<void>? dailyStarted, finishDaily;
+  Future<void> Function(HttpRequest)? jmEndpoint;
 
   void cache(String url, String version, String js) {
     final scripts = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
@@ -75,11 +84,14 @@ void main() {
     newsChallenge = false;
     signResult = 0;
     dailyStarted = finishDaily = null;
+    jmEndpoint = null;
     server.listen((req) async {
       final path = req.uri.path;
       (received[path] ??= []).add(req.headers.value('cookie') ?? '');
       final res = req.response;
-      if (req.method == 'CONNECT') {
+      if (path.startsWith('/jm-fixture/')) {
+        await jmEndpoint!(req);
+      } else if (req.method == 'CONNECT') {
         res.statusCode = HttpStatus.badGateway;
       } else if (path == '/set') {
         res.cookies.add(Cookie('sid', 'fixture')..path = '/');
@@ -136,8 +148,6 @@ void main() {
         if (dailyStarted?.isCompleted == false) dailyStarted!.complete();
         await finishDaily?.future;
         res.write(jsonEncode({'errno': signResult, 'msg': '签到完成'}));
-      } else if (path == '/daily-record') {
-        res.write('{"daily_id":12}');
       } else if (path == '/daily-search') {
         res.write('{"data":{"list":[]}}');
       } else if (path == '/dawn-news') {
@@ -728,45 +738,273 @@ void main() {
     expect(dailyAccounts, ['Bearer A', 'Bearer A', 'Bearer B']);
   }, skip: sdk == null || officialScripts == null);
 
-  test(
-    'official JM manual and automatic check-in share the account date',
-    () async {
-      final s = withOfficialScript('jm', '''
-      JM.prototype.init = function(){
-        this.account.login = name => this.saveData('uid',name);
-        this.search = {load:()=>{this.getApiHeaders(1); return {comics:[],maxPage:1};}};
+  group('official JM check-in', () {
+    late VeneraSource s;
+    late List<String> messages, calls;
+    late Object record, submission;
+    late bool encrypt, markOnSubmit;
+    late int submitStatus;
+    late String mirror;
+    late List<DiagnosticEntry> logs;
+
+    Future<void> manual() => library.runSettingAction(
+      s,
+      'dailyCheckIn',
+      onMessage: messages.add,
+      onDialog: (_, _, _) async => null,
+    );
+    Future<void> login() => library.login(s, ['71', 'fixture']);
+
+    setUp(() {
+      messages = [];
+      calls = [];
+      logs = [];
+      final previousSink = Diagnostics.sink;
+      Diagnostics.sink = logs.add;
+      addTearDown(() => Diagnostics.sink = previousSink);
+      encrypt = true;
+      markOnSubmit = false;
+      submitStatus = 200;
+      mirror = 'fixture.jm.test';
+      record = {'daily_id': 12};
+      submission = {'msg': 'Jcoin:10 EXP:10'};
+      // Only redirect the wire. The real SDK and catalog perform login,
+      // mirror discovery, signing, encryption, search and the setting action.
+      s = withOfficialScript('jm', '''
+        for (const name of ['sendRequest','fetchBytes']) {
+          const send = Network[name].bind(Network);
+          Network[name] = (method,url,...args) =>
+            send(method,'$root/jm-fixture/'+url.slice('https://'.length),...args);
+        }
+      ''');
+      jmEndpoint = (req) async {
+        final route = req.uri.pathSegments.last;
+        final host = req.uri.pathSegments[1];
+        final res = req.response;
+        calls.add(route);
+        if (route == 'newsvr-2025.txt') {
+          res.write(
+            _jmCiphertext('diosfjckwpqpdfjkvnqQjsik', {
+              'Server': [mirror],
+            }),
+          );
+          return;
+        }
+        final time = req.headers.value('tokenparam')!.split(',').first;
+        const apiKey = '185Hcomic3PAPP7R';
+        Object envelope(Object value) => {
+          'code': 200,
+          'data': _jmCiphertext('$time$apiKey', value),
+        };
+        if (route == 'login') {
+          final body = await utf8.decoder.bind(req).join();
+          expect(Uri.splitQueryString(body)['username'], '71');
+          res.cookies.add(
+            Cookie('session', 'fixture')..path = '/jm-fixture/$host/',
+          );
+          res.write(jsonEncode(envelope({'uid': '71'})));
+        } else if (route == 'setting' || route == 'search') {
+          res.write(
+            jsonEncode(
+              envelope(
+                route == 'setting'
+                    ? {'img_host': 'images.example.test'}
+                    : {'total': 0, 'content': []},
+              ),
+            ),
+          );
+        } else {
+          expect(['daily', 'daily_chk'], contains(route));
+          expect(
+            req.headers.value('token'),
+            md5.convert(utf8.encode('$time$apiKey')).toString(),
+          );
+          expect(
+            req.cookies.any((c) => c.name == 'session' && c.value == 'fixture'),
+            isTrue,
+          );
+          Object reply;
+          if (route == 'daily') {
+            expect(req.method, 'GET');
+            expect(req.uri.queryParameters, {'user_id': '71'});
+            reply = record;
+          } else {
+            expect(req.method, 'POST');
+            expect(
+              req.headers.contentType?.mimeType,
+              'application/x-www-form-urlencoded',
+            );
+            expect(Uri.splitQueryString(await utf8.decoder.bind(req).join()), {
+              'user_id': '71',
+              'daily_id': '12',
+            });
+            res.statusCode = submitStatus;
+            reply = submission;
+            if (markOnSubmit) {
+              final day = DateTime.now()
+                  .toUtc()
+                  .add(const Duration(hours: 8))
+                  .day;
+              record = {
+                'code': 200,
+                'data': {
+                  'daily_id': 12,
+                  'record': [
+                    [
+                      {'date': '$day', 'signed': true},
+                    ],
+                  ],
+                },
+              };
+            }
+          }
+          res.write(jsonEncode(encrypt ? envelope(reply) : reply));
+        }
       };
-      JM.prototype.get = async function(){this.getApiHeaders(1); return (await Network.get('$root/daily-record')).body;};
-      JM.prototype.post = async function(){this.getApiHeaders(1); return (await Network.post('$root/daily-submit')).body;};
-    ''');
+    });
+
+    test('signed requests use the login route and a confirmed day is idempotent', () async {
       final fields = await library.sourceSettings(s);
       expect(fields['dailyCheckInTask']['title'], '每日自动签到');
       expect(fields['dailyCheckIn']['buttonText'], '签到');
-      final messages = <String>[];
-      Future<void> manual() => library.runSettingAction(
-        s,
-        'dailyCheckIn',
-        onMessage: messages.add,
-        onDialog: (_, _, _) async => null,
-      );
       await expectLater(manual(), throwsStateError);
-      expect(dailyAccounts, isEmpty);
-      await library.login(s, ['A', 'fixture']);
+      expect(calls, isEmpty);
+      await login();
       await library.search(s, 'disabled', 1);
-      expect(dailyAccounts, isEmpty);
+      expect(calls, isNot(contains('daily')));
       await manual();
-      expect(messages.last, '签到完成');
+      expect(messages.last, 'Jcoin:10 EXP:10');
       await library.saveSettings(s, {'dailyCheckInTask': true});
       await library.search(s, 'already', 1);
-      await expectLater(manual(), throwsStateError);
-      expect(dailyAccounts, hasLength(1));
+      await manual();
+      expect(messages.last, '今日已签到');
+      expect(calls.where((r) => r == 'daily_chk'), hasLength(1));
       await library.logout(s);
-      await library.login(s, ['new', 'fixture']);
+      await login();
       await library.search(s, 'auto', 1);
-      expect(dailyAccounts, hasLength(2));
-    },
-    skip: sdk == null || officialScripts == null,
-  );
+      expect(calls.where((r) => r == 'daily_chk'), hasLength(2));
+    });
+
+    test(
+      'manual check-in honors startup discovery and the selected route',
+      () async {
+        await library.saveSettings(s, {'refreshDomainsOnStart': false});
+        await login();
+        expect(calls, isNot(contains('newsvr-2025.txt')));
+        mirror = 'www.cdntwice.org'; // This account's signed-in fallback route.
+        await library.saveSettings(s, {'refreshDomainsOnStart': true});
+        submitStatus = 401;
+        await expectLater(
+          manual(),
+          throwsA(
+            predicate((e) => '$e'.contains('提交签到 · 请重新登录当前 JM 账号 · HTTP 401')),
+          ),
+        );
+        expect(calls.where((r) => r == 'newsvr-2025.txt'), hasLength(1));
+        expect(calls.where((r) => r == 'daily'), hasLength(1));
+        submitStatus = 200;
+        await manual();
+        expect(messages.last, 'Jcoin:10 EXP:10');
+        expect(calls.where((r) => r == 'newsvr-2025.txt'), hasLength(1));
+      },
+    );
+
+    test(
+      'object calendar, failed submission and duplicate preserve account state',
+      () async {
+        await login();
+        encrypt = false;
+        record = {
+          'code': 200,
+          'data': {'daily_id': '12'},
+        };
+        submission = {
+          'code': 403,
+          'data': [],
+          'errorMsg': 'private-test-value',
+        };
+        await expectLater(
+          manual(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.toString(),
+              'safe stage and code',
+              contains('提交签到 · 站点拒绝此请求 · HTTP 200 · JM 403'),
+            ),
+          ),
+        );
+        expect(
+          logs.any((l) => l.level == 'error' && l.message.contains('JM 403')),
+          isTrue,
+        );
+        expect(logs.join(), isNot(contains('private-test-value')));
+        submission = {
+          'code': 200,
+          'data': {'msg': '今天已經簽到過了'},
+        };
+        await manual();
+        expect(messages.last, '今日已签到');
+        await manual();
+        expect(calls.where((r) => r == 'daily_chk'), hasLength(2));
+      },
+    );
+
+    test(
+      'unconfirmed automated responses allow a retry and never replay a POST',
+      () async {
+        await login();
+        await library.saveSettings(s, {'dailyCheckInTask': true});
+        encrypt = false;
+        record = {
+          'code': 200,
+          'data': {'daily_id': 12},
+        };
+        submission = {'code': 200, 'data': []};
+        await library.search(s, 'auto', 1);
+        expect(calls.where((r) => r == 'daily'), hasLength(2));
+        expect(calls.where((r) => r == 'daily_chk'), hasLength(1));
+        expect(
+          logs.any((l) => l.level == 'warning' && l.message.contains('提交签到')),
+          isTrue,
+        );
+        markOnSubmit = true;
+        await manual();
+        expect(messages.last, '今日已签到');
+        await manual();
+        expect(calls.where((r) => r == 'daily_chk'), hasLength(2));
+      },
+    );
+
+    test(
+      'an expired session or invalid record never submits or stamps the day',
+      () async {
+        await login();
+        encrypt = false;
+        record = {'code': 200, 'data': [], 'errorMsg': '請先登入會員'};
+        await expectLater(
+          manual(),
+          throwsA(predicate((e) => '$e'.contains('请重新登录当前 JM 账号'))),
+        );
+        record = {'code': 200, 'data': 'invalid base64'};
+        await expectLater(
+          manual(),
+          throwsA(predicate((e) => '$e'.contains('查询签到记录 · 站点返回无法识别的数据'))),
+        );
+        final day = DateTime.now().toUtc().add(const Duration(hours: 8)).day;
+        record = {
+          'daily_id': 12,
+          'record': [
+            [
+              {'date': day, 'signed': true},
+            ],
+          ],
+        };
+        await manual();
+        expect(messages.last, '今日已签到');
+        expect(calls, isNot(contains('daily_chk')));
+      },
+    );
+  }, skip: sdk == null || officialScripts == null);
 
   test('official EH dawn event completes after a result and uses its UTC day stamp', () async {
     final s = withOfficialScript('ehentai', '''

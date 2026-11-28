@@ -34,6 +34,7 @@ part 'venera_diagnostics.dart';
 part 'venera_gallery_metadata.dart';
 part 'venera_page_counts.dart';
 part 'venera_host.dart';
+part 'venera_jm_checkin.dart';
 part 'venera_runtime.dart';
 
 typedef VeneraSettingDialog = Future<int?> Function(
@@ -1109,15 +1110,16 @@ Future<dynamic> _runSource(
         e,
         st,
         sensitive: _privateOperation(op),
-        safeReason: _privateOperation(op) ? _loginDiagnosticReason(e) : null,
+        safeReason: _privateOperation(op) ? _privateDiagnosticReason(e) : null,
       );
     }
     rethrow;
   }
 }
 
-String? _loginDiagnosticReason(Object error) {
-  if (error is PicacgLoginException ||
+String? _privateDiagnosticReason(Object error) {
+  if (error is _JmCheckInFailure ||
+      error is PicacgLoginException ||
       error is VeneraLoginConnectionException) {
     return error.toString();
   }
@@ -1282,7 +1284,8 @@ Future<dynamic> _invokeSource(
         }
       case 'error':
         result.completeError(
-          interrupted ?? StateError(event[1]),
+          interrupted ??
+              (event[1] is _JmCheckInFailure ? event[1] : StateError(event[1])),
           event.length > 2 ? StackTrace.fromString(event[2] as String) : null,
         );
       case 'loginConnection':
@@ -1501,7 +1504,11 @@ Future<void> _sourceWorker(List request) async {
           (request[2] == 'browserLogin' || request[2] == 'webLogin');
       response = [
         'error',
-        webLogin ? message.split('\n').first : message,
+        if (request[2] == 'settingAction' &&
+            runtime.host.jmCheckInFailure != null)
+          runtime.host.jmCheckInFailure
+        else
+          webLogin ? message.split('\n').first : message,
         stack,
       ];
     }

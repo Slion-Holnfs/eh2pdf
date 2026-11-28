@@ -120,6 +120,7 @@ class _Runtime {
       vm.evaluate('prepareHitomiChapter(__source); void 0;');
     }
     if (source._official('jm')) {
+      vm.evaluate(_jmCheckInBridge, name: 'eh2pdf/jm-checkin.js');
       vm.evaluate(
         'preserveListCounts(__source,"total_photos"); preserveJmCounts(__source); void 0;',
       );

@@ -65,6 +65,7 @@ class _Host {
   final String? proxy;
   VeneraLoginConnectionException? loginConnectionError;
   PicacgLoginException? picacgLoginError;
+  _JmCheckInFailure? jmCheckInFailure;
   void Function()? onCountProgress;
   void Function(int)? onDownloadChunk;
   bool Function()? claimDaily;
@@ -165,8 +166,19 @@ class _Host {
       case 'claim_daily':
         checkSession();
         return claimDaily?.call() ?? false;
+      case 'jm_checkin_failure':
+        if (source?._official('jm') != true) {
+          throw UnsupportedError('jm_checkin_failure');
+        }
+        jmCheckInFailure = _JmCheckInFailure.fromReport(m);
+        return jmCheckInFailure!.message;
       case 'daily_failure':
-        Diagnostics.log('warning', _logScope, '每日任务未完成，将在下次使用图源时重试');
+        Diagnostics.log(
+          'warning',
+          _logScope,
+          '每日任务未完成，将在下次使用图源时重试',
+          error: jmCheckInFailure,
+        );
         return null;
       case 'daily_finished':
         onDailyFinished?.call();

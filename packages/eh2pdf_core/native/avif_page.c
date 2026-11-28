@@ -6,6 +6,21 @@
 #define EH_EXPORT __attribute__((visibility("default")))
 #endif
 
+// Install a finalizer on this slot before starting a potentially long decode.
+// Its pixel pointer remains reachable if Dart cancels the worker during the call.
+EH_EXPORT uint8_t **eh2pdf_avif_output_new(void) {
+    uint8_t **slot = avifAlloc(sizeof(*slot));
+    if (slot) *slot = NULL;
+    return slot;
+}
+
+EH_EXPORT void eh2pdf_avif_output_free(void *value) {
+    uint8_t **slot = value;
+    if (!slot) return;
+    avifFree(*slot);
+    avifFree(slot);
+}
+
 // A null output requests dimensions only. The caller owns successful RGBA
 // output and releases it with eh2pdf_avif_free.
 EH_EXPORT int eh2pdf_avif_page(const uint8_t *bytes, size_t size, uint32_t dimensions[2], uint8_t **pixels) {

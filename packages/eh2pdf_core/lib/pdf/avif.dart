@@ -17,24 +17,32 @@ external int _page(
   Pointer<Pointer<Uint8>> pixels,
 );
 
+@Native<Pointer<Pointer<Uint8>> Function()>(
+  assetId: _asset,
+  symbol: 'eh2pdf_avif_output_new',
+  isLeaf: true,
+)
+external Pointer<Pointer<Uint8>> _newOutput();
+
 @Native<Void Function(Pointer<Void>)>(
   assetId: _asset,
-  symbol: 'eh2pdf_avif_free',
+  symbol: 'eh2pdf_avif_output_free',
 )
-external void _release(Pointer<Void> pixels);
+external void _freeOutput(Pointer<Void> output);
 
-final class _AvifPixels implements Finalizable {
-  _AvifPixels(this.pointer, int size) {
-    _finalizer.attach(this, pointer.cast(), detach: this, externalSize: size);
+final class _AvifOutput implements Finalizable {
+  _AvifOutput() : slot = _newOutput() {
+    if (slot == nullptr) throw OutOfMemoryError();
+    _finalizer.attach(this, slot.cast(), detach: this);
   }
-  final Pointer<Uint8> pointer;
+  final Pointer<Pointer<Uint8>> slot;
   static final _finalizer = NativeFinalizer(
-    Native.addressOf<NativeFunction<Void Function(Pointer<Void>)>>(_release),
+    Native.addressOf<NativeFunction<Void Function(Pointer<Void>)>>(_freeOutput),
   );
 
   void close() {
     _finalizer.detach(this);
-    _release(pointer.cast());
+    _freeOutput(slot.cast());
   }
 }
 
@@ -46,19 +54,19 @@ T withAvifPage<T>(
   final input = arena<Uint8>(bytes.length);
   input.asTypedList(bytes.length).setAll(0, bytes);
   final dimensions = arena<Uint32>(2);
-  final output = decode
-      ? arena<Pointer<Uint8>>()
-      : nullptr.cast<Pointer<Uint8>>();
-  final result = _page(input, bytes.length, dimensions, output);
-  if (result != 0)
-    throw FormatException('AVIF decoding failed (libavif $result)');
-  final width = dimensions[0], height = dimensions[1];
-  if (!decode) return consume(width, height, nullptr);
-  final pixels = _AvifPixels(output.value, width * height * 4);
+  final output = decode ? _AvifOutput() : null;
   try {
-    return consume(width, height, pixels.pointer);
+    final result = _page(
+      input,
+      bytes.length,
+      dimensions,
+      output?.slot ?? nullptr,
+    );
+    if (result != 0)
+      throw FormatException('AVIF decoding failed (libavif $result)');
+    return consume(dimensions[0], dimensions[1], output?.slot.value ?? nullptr);
   } finally {
-    pixels.close();
+    output?.close();
   }
 });
 

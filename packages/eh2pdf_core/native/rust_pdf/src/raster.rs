@@ -6,7 +6,7 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
 };
 use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageReader, Limits};
-use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+use jpeg_encoder::{ColorType, Encoder, ImageBuffer, JpegColorType, SamplingFactor};
 
 use crate::{
     ffi::{ImageInfo, ImageKind, Offsets, PageSpec, Target},
@@ -76,6 +76,38 @@ struct Raster<'a> {
     pixel_type: PixelType,
 }
 
+// Grayscale samples are already the Y plane of an RGB JPEG. Neutral chroma
+// keeps the three-component JPEG expected by PDF readers without expanding
+// the decoded image to a second full-size RGB allocation.
+struct GrayRgbJpeg<'a> {
+    luma: &'a [u8],
+    width: u16,
+    height: u16,
+}
+
+impl ImageBuffer for GrayRgbJpeg<'_> {
+    fn get_jpeg_color_type(&self) -> JpegColorType {
+        JpegColorType::Ycbcr
+    }
+
+    fn width(&self) -> u16 {
+        self.width
+    }
+
+    fn height(&self) -> u16 {
+        self.height
+    }
+
+    fn fill_buffers(&self, row: u16, buffers: &mut [Vec<u8>; 4]) {
+        let width = usize::from(self.width);
+        let start = usize::from(row) * width;
+        buffers[0].extend_from_slice(&self.luma[start..start + width]);
+        for chroma in &mut buffers[1..3] {
+            chroma.resize(chroma.len() + width, 128);
+        }
+    }
+}
+
 impl Raster<'_> {
     fn encode(&self, target: &Target, exif: Option<&[u8]>, icc: Option<&[u8]>) -> Result<Vec<u8>> {
         let width = u16::try_from(target.width)?;
@@ -119,12 +151,20 @@ impl Raster<'_> {
             app1.extend_from_slice(exif);
             encoder.add_app_segment(1, app1)?;
         }
-        let color = if self.pixel_type == PixelType::U8x4 {
-            ColorType::Rgba
-        } else {
-            ColorType::Rgb
-        };
-        encoder.encode(pixels, width, height, color)?;
+        match self.pixel_type {
+            PixelType::U8 => {
+                // Subsampling a constant chroma plane preserves every value.
+                encoder.set_sampling_factor(SamplingFactor::R_4_2_0);
+                encoder.encode_image(GrayRgbJpeg {
+                    luma: pixels,
+                    width,
+                    height,
+                })?;
+            }
+            PixelType::U8x3 => encoder.encode(pixels, width, height, ColorType::Rgb)?,
+            PixelType::U8x4 => encoder.encode(pixels, width, height, ColorType::Rgba)?,
+            _ => return Err("unsupported PDF pixel layout".into()),
+        }
         Ok(result)
     }
 }
@@ -153,6 +193,10 @@ pub(crate) fn prepare_raster(
     let width = decoded.width();
     let height = decoded.height();
     let (pixels, pixel_type) = match decoded {
+        DynamicImage::ImageLuma8(gray) => (gray.into_raw(), PixelType::U8),
+        gray @ (DynamicImage::ImageLumaA8(_)
+        | DynamicImage::ImageLuma16(_)
+        | DynamicImage::ImageLumaA16(_)) => (gray.into_luma8().into_raw(), PixelType::U8),
         DynamicImage::ImageRgb8(rgb) => (rgb.into_raw(), PixelType::U8x3),
         DynamicImage::ImageRgba8(rgba) => (rgba.into_raw(), PixelType::U8x4),
         other => (other.into_rgb8().into_raw(), PixelType::U8x3),

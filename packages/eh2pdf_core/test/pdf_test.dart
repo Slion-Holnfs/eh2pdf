@@ -28,6 +28,43 @@ List<(double, double)> _mediaBoxes(String pdfPath) {
 }
 
 void main() {
+  test('灰度及带透明度的灰度 PNG 保持原亮度并嵌入三分量 RGB JPEG', () async {
+    final dir = await Directory.systemTemp.createTemp('pdf_gray_');
+    addTearDown(() => dir.delete(recursive: true));
+    final paths = <String>[];
+    for (final channels in [1, 2]) {
+      final image = img.Image(width: 48, height: 32, numChannels: channels);
+      for (final pixel in image) {
+        pixel.r = pixel.x < 24 ? 32 : 224;
+        if (channels == 2) pixel.a = pixel.x < 24 ? 0 : 255;
+      }
+      final input = File('${dir.path}/gray$channels.png');
+      await input.writeAsBytes(img.encodePng(image));
+      paths.add(input.path);
+    }
+    final output = await PdfBuilder.build(
+      imagePaths: paths,
+      outPath: '${dir.path}/gray.pdf',
+      normalizeImageSize: false,
+    );
+    final bytes = await output.readAsBytes();
+    final images = RegExp(
+      r'/ColorSpace/DeviceRGB\s+/Filter/DCTDecode/Length (\d+)>>\nstream\n',
+    ).allMatches(latin1.decode(bytes)).toList();
+    expect(images, hasLength(paths.length));
+    for (final image in images) {
+      final end = image.end + int.parse(image.group(1)!);
+      final encoded = Uint8List.sublistView(bytes, image.end, end);
+      final decoder = img.JpegDecoder()..startDecode(encoded);
+      expect(decoder.info!.numComponents, 3);
+      final jpeg = img.decodeJpg(encoded)!;
+      for (final (x, expected) in [(6, 32), (38, 224)]) {
+        final pixel = jpeg.getPixel(x, 12);
+        expect([pixel.r, pixel.g, pixel.b], everyElement(closeTo(expected, 2)));
+      }
+    }
+  });
+
   test('流式 PDF 的交叉引用逐项指向对象，原始版面与嵌入像素可独立限幅', () async {
     final dir = await Directory.systemTemp.createTemp('pdf_xref_');
     addTearDown(() => dir.delete(recursive: true));

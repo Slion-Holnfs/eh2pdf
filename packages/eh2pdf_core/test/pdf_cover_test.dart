@@ -8,9 +8,9 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:test/test.dart';
 
-Uint8List _png(int w, int h) {
+Uint8List _png(int w, int h, [int red = 10]) {
   final image = img.Image(width: w, height: h);
-  img.fill(image, color: img.ColorRgb8(10, 90, 200));
+  img.fill(image, color: img.ColorRgb8(red, 90, 200));
   return Uint8List.fromList(img.encodePng(image));
 }
 
@@ -177,9 +177,12 @@ void main() {
     addTearDown(() => dir.delete(recursive: true));
     final pool = IsolatePool(size: 1);
     addTearDown(pool.dispose);
-    final first = File('${dir.path}/003.png')..writeAsBytesSync(_png(18, 12));
-    final second = File('${dir.path}/001.png')..writeAsBytesSync(_png(12, 18));
-    final third = File('${dir.path}/002.png')..writeAsBytesSync(_png(12, 18));
+    final first = File('${dir.path}/003.png')
+      ..writeAsBytesSync(_png(18, 12, 25));
+    final second = File('${dir.path}/001.png')
+      ..writeAsBytesSync(_png(12, 18, 130));
+    final third = File('${dir.path}/002.png')
+      ..writeAsBytesSync(_png(12, 18, 230));
     const meta =
         GalleryMeta(gid: 0, token: '', site: EhSite.ehentai, title: 'Local');
     for (final (withCover, normalize) in [
@@ -215,14 +218,22 @@ void main() {
         expect((double.parse(box[1]!), double.parse(box[2]!)),
             normalize ? (9.0, 13.5) : (13.5, 9.0));
       }
-      final sizes = pages.map((page) {
+      final sizes = <(int, int)>[];
+      final reds = <num>[];
+      for (final page in pages) {
         final image = objects[imageRefs.allMatches(page).single[1]]!;
-        return (
-          int.parse(RegExp(r'/Width\s+(\d+)').firstMatch(image)![1]!),
-          int.parse(RegExp(r'/Height\s+(\d+)').firstMatch(image)![1]!),
-        );
-      });
+        int field(String name) =>
+            int.parse(RegExp('/$name\\s+(\\d+)').firstMatch(image)![1]!);
+        final length = field('Length');
+        final start = image.indexOf('stream\n') + 'stream\n'.length;
+        final stream = latin1.encode(image.substring(start, start + length));
+        final jpeg = img.decodeJpg(stream)!;
+        expect((jpeg.width, jpeg.height), (field('Width'), field('Height')));
+        sizes.add((jpeg.width, jpeg.height));
+        reds.add(jpeg.getPixel(0, 0).r);
+      }
       expect(sizes, [normalize ? (12, 8) : (18, 12), (12, 18), (12, 18)]);
+      expect(reds, [closeTo(25, 2), closeTo(130, 2), closeTo(230, 2)]);
       expect(RegExp(r'/DCTDecode\b').allMatches(raw), hasLength(3));
       expect(raw, isNot(contains('/URI')));
     }

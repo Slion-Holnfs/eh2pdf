@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 
@@ -78,7 +79,10 @@ fn write_stream(
     let mut iv = [0; 16];
     getrandom::getrandom(&mut iv)?;
     dest.write_all(&iv)?;
-    let mut buffer = vec![0; 64 * 1024];
+    // Leave space for the final PKCS#7 block, including an aligned or empty
+    // payload. Content streams commonly contain just one drawing command.
+    let capacity = (length.min(64 * 1024) as usize / 16 * 16 + 16).min(64 * 1024);
+    let mut buffer = vec![0; capacity];
     let mut left = length;
     while left >= buffer.len() as u64 {
         source.read_exact(&mut buffer)?;
@@ -94,6 +98,23 @@ fn write_stream(
     cipher::encrypt_pdf_cbc(key, &iv, &mut buffer[..tail + pad])?;
     dest.write_all(&buffer[..tail + pad])?;
     Ok(())
+}
+
+fn compress_drawing(commands: Vec<u8>) -> io::Result<Vec<u8>> {
+    // Page resource names are local. Consecutive normalized pages can reuse
+    // the same compressed drawing bytes while keeping separate image objects.
+    thread_local! {
+        static LAST: RefCell<(Vec<u8>, Vec<u8>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    }
+    LAST.with_borrow_mut(|(previous, encoded)| {
+        if *previous != commands {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&commands)?;
+            *encoded = encoder.finish()?;
+            *previous = commands;
+        }
+        Ok(encoded.clone())
+    })
 }
 
 fn write_page(
@@ -143,16 +164,11 @@ fn write_page(
         _ => [w, 0., 0., h, 0., 0.],
     };
     let [a, b, c, d, e, f] = matrix;
-    let mut commands = format!(
-        "q {a:.5} {b:.5} {c:.5} {d:.5} {e:.5} {f:.5} cm /I{} Do Q",
-        page.image
-    )
-    .into_bytes();
+    let mut commands =
+        format!("q {a:.5} {b:.5} {c:.5} {d:.5} {e:.5} {f:.5} cm /I0 Do Q").into_bytes();
     let mut filter = "";
     if page.compress {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(&commands)?;
-        commands = encoder.finish()?;
+        commands = compress_drawing(commands)?;
         filter = "/Filter/FlateDecode";
     }
     let count = commands.len() as u64;
@@ -165,12 +181,57 @@ fn write_page(
     write_stream(commands.as_slice(), count, &mut out, key)?;
     out.write_all(END)?;
     let page_offset = contents + info.len() as u64 + stored_length(count, key) + END.len() as u64;
-    writeln!(out, "{} 0 obj\n<</Type/Page/Parent {} 0 R/MediaBox[0 0 {w:.5} {h:.5}]/Resources<</XObject<</I{} {} 0 R>>>>/Contents {} 0 R>>\nendobj",
-        page.page, page.parent, page.image, page.image, page.contents)?;
+    writeln!(out, "{} 0 obj\n<</Type/Page/Parent {} 0 R/MediaBox[0 0 {w:.5} {h:.5}]/Resources<</XObject<</I0 {} 0 R>>>>/Contents {} 0 R>>\nendobj",
+        page.page, page.parent, page.image, page.contents)?;
     out.flush()?;
     Ok(Offsets {
         image: start,
         contents,
         page: page_offset,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compress_drawing, stored_length, write_stream};
+    use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    use aes::Aes256;
+    use cbc::Decryptor;
+    use flate2::read::ZlibDecoder;
+    use std::io::Read;
+
+    #[test]
+    fn encrypted_stream_padding_across_chunk_boundaries() {
+        let key = [0x31; 32];
+        for length in [
+            0, 1, 15, 16, 17, 63, 65519, 65520, 65535, 65536, 65537, 131072,
+        ] {
+            let input: Vec<_> = (0..length).map(|n| (n % 251) as u8).collect();
+            let mut stream = Vec::new();
+            write_stream(input.as_slice(), length as u64, &mut stream, &key).unwrap();
+            assert_eq!(stream.len() as u64, stored_length(length as u64, &key));
+            let (iv, encrypted) = stream.split_at_mut(16);
+            let actual = Decryptor::<Aes256>::new_from_slices(&key, iv)
+                .unwrap()
+                .decrypt_padded_mut::<Pkcs7>(encrypted)
+                .unwrap();
+            assert_eq!(actual, input);
+        }
+    }
+
+    #[test]
+    fn repeated_and_changing_page_drawings_decode_independently() {
+        for drawing in [
+            "q 50 0 0 75 0 0 cm /I0 Do Q",
+            "q 50 0 0 75 0 0 cm /I0 Do Q",
+            "q 0 75 -50 0 50 0 cm /I0 Do Q",
+        ] {
+            let stream = compress_drawing(drawing.as_bytes().to_vec()).unwrap();
+            let mut decoded = String::new();
+            ZlibDecoder::new(stream.as_slice())
+                .read_to_string(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, drawing);
+        }
+    }
 }

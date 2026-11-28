@@ -401,7 +401,7 @@ void main() {
         ? '''
       class Example extends ComicSource {
         key='manga_dex';
-        api={parseComic:data=>({id:data.id,title:data.attributes.title.en,tags:['Nature']})};
+        api={parseComic:data=>({id:data.id,title:data.attributes.title.en,tags:data.attributes.tags.map(t=>t.attributes.name.en)})};
         search={load:()=>({comics:[this.api.parseComic(record)],maxPage:1})};
         comic={loadInfo:()=>{const book=this.api.parseComic(record);return new ComicDetails({title:book.title,tags:{Tags:book.tags}});}};
       }
@@ -409,7 +409,8 @@ void main() {
         : File(script).readAsStringSync();
     cache(s.scriptUrl, s.version, '''
       const record={id:'atlas',relationships:[],attributes:{title:{en:'Sanya'},altTitles:[{'ja-ro':'Sanya'},{ja:'山野'}],
-        tags:[{attributes:{name:{en:'Nature',zh:'自然'}}}],status:'completed'}};
+        tags:[{attributes:{name:{en:'Nature',zh:'自然'}}},
+              ...Array.from({length:270},(_,i)=>({attributes:{name:{en:'Atlas'+i,zh:'图谱'+i}}}))],status:'completed'}};
       const fetch=async url=>({ok:true,json:async()=>url.includes('/feed?')?{data:[],total:0}:
         url.includes('/statistics/')?{statistics:{}}:url.includes('/manga?')?{data:[record],total:1}:{data:record}});
       $code
@@ -421,6 +422,10 @@ void main() {
     final detail = await library.detailsById(s, 'atlas');
     expect(detail.title, '山野');
     expect(detail.tagNames['Tags:Nature'], '自然');
+    final merged = detail.withFallback(row);
+    expect(merged.tags, containsAll([for (var i = 0; i < 270; i++) 'Tags:Atlas$i']));
+    expect(merged.tags, isNot(contains('Atlas269')));
+    expect(merged.tagNames['Tags:Atlas269'], '图谱269');
   }, skip: sdk == null);
 
   test(
@@ -630,6 +635,7 @@ void main() {
         if(url.includes('/search?')) return JSON.stringify({content:[row],total:160});
         if(url.includes('/favorite?')) return JSON.stringify({list:[row],total:20});
         if(url.includes('/album?id=')) return JSON.stringify({name:'Field notes',total_photos:'1053',total_views:12000,
+          tags:Array.from({length:280},(_,i)=>'Field'+i), related_list:[],
           series:[{id:'41',sort:1},{id:'42',sort:2}]});
         if(url.includes('/chapter?id=41')) return JSON.stringify({images:['a.jpg','b.jpg']});
         throw Error('unexpected endpoint');
@@ -645,7 +651,9 @@ void main() {
       (await library.favorites(s, folder: '0')).books.single.pageCount,
       1053,
     );
-    expect((await library.detailsById(s, 'jm51')).pageCount, 1053);
+    final details = await library.detailsById(s, 'jm51');
+    expect(details.pageCount, 1053);
+    expect(details.tags, containsAll([for (var i = 0; i < 280; i++) 'Tag:Field$i']));
     expect(
       await library.resolvePageCount(
         s,

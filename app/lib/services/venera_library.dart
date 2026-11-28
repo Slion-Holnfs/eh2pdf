@@ -114,6 +114,18 @@ class VeneraDetails extends VeneraBook {
 
   VeneraDetails withFallback(VeneraBook? book) {
     if (book == null) return this;
+    // Some catalogs return bare tags in lists and put the very same tags in
+    // a generic Tags group in details. Keep the detail grouping and carry
+    // list translations and highlights across to the corresponding tag.
+    const generic = {'tag', 'tags', '标签', '標籤'};
+    final aliases = <String, String>{};
+    for (final tag in tags) {
+      final colon = tag.indexOf(':');
+      if (colon > 0 && generic.contains(tag.substring(0, colon).trim().toLowerCase())) {
+        aliases.putIfAbsent(tag.substring(colon + 1).trim(), () => tag);
+      }
+    }
+    String canonical(String tag) => aliases[tag] ?? tag;
     return VeneraDetails._(
       id,
       japaneseTitle == null &&
@@ -130,9 +142,15 @@ class VeneraDetails extends VeneraBook {
         authors: {...authors, ...book.authors}.toList(),
         uploader: uploader ?? book.uploader,
         rating: rating ?? book.rating,
-        tags: {...tags, ...book.tags}.toList(),
-        tagNames: {...book.tagNames, ...tagNames},
-        tagStyles: {...book.tagStyles, ...tagStyles},
+        tags: {...tags.map(canonical), ...book.tags.map(canonical)}.toList(),
+        tagNames: {
+          for (final entry in book.tagNames.entries) canonical(entry.key): entry.value,
+          ...tagNames,
+        },
+        tagStyles: {
+          for (final entry in book.tagStyles.entries) canonical(entry.key): entry.value,
+          ...tagStyles,
+        },
         thumbnailHook: thumbnailHook || book.thumbnailHook,
       ),
     );

@@ -1,7 +1,9 @@
 mod continue_h2;
+mod flush;
 mod pool;
 mod proxy;
 mod socket;
+mod socks;
 mod spelling;
 #[cfg(test)]
 mod tests;
@@ -40,7 +42,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Socket for T {}
 type BoxIo = Box<dyn Socket>;
 
 const MAX_HEADERS_SIZE: usize = 10 * 1024 * 1024;
-const H1_READ: usize = 16 * 1024;
+const H1_READ: usize = 48 * 1024;
 // http::HeaderMap stores at most 24,576 distinct keys. Stay inside its
 // representable range even when every wire field has a different name.
 const MAX_HEADERS: usize = 24_576;
@@ -86,8 +88,6 @@ impl Transport {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(Event::RequestError);
         }
-        let host = hostname(url).ok_or(Event::RequestError)?;
-        let port = url.port_or_known_default().ok_or(Event::RequestError)?;
         let proxy = self.proxies.for_url(url)?;
         let proxy_auth = proxy
             .filter(|p| p.is_http())
@@ -106,17 +106,8 @@ impl Transport {
             .build()
             .map_err(|_| Event::RequestError)?;
         let forward = url.scheme() == "http" && proxy.is_some_and(Proxy::is_http);
-        let secure = url.scheme() == "https";
         let channel = self
-            .acquire(
-                proxy,
-                host,
-                port,
-                secure,
-                &route,
-                persistent,
-                expect_continue,
-            )
+            .acquire(url, proxy, &route, persistent, expect_continue)
             .await?;
         Ok(Connection {
             channel,
@@ -130,14 +121,13 @@ impl Transport {
 
     async fn acquire(
         &self,
+        url: &Url,
         proxy: Option<&Proxy>,
-        host: &str,
-        port: u16,
-        secure: bool,
         route: &Arc<Route>,
         persistent: bool,
         expect_continue: bool,
     ) -> Result<Sender, Event> {
+        let secure = url.scheme() == "https";
         if persistent {
             if let Some(channel) = self.cached(route, expect_continue).await {
                 return Ok(Sender::Pooled(channel));
@@ -157,9 +147,7 @@ impl Transport {
                 }
             }
         }
-        let (stream, h2) = self
-            .open(proxy, host, port, secure, route.proxy_auth.as_ref())
-            .await?;
+        let (stream, h2) = self.open(url, proxy, route.proxy_auth.as_ref()).await?;
         if h2 && expect_continue {
             return continue_h2::connect(stream).await.map(Sender::Expect);
         }
@@ -190,16 +178,16 @@ impl Transport {
 
     async fn open(
         &self,
+        url: &Url,
         proxy: Option<&Proxy>,
-        host: &str,
-        port: u16,
-        secure: bool,
         auth: Option<&HeaderValue>,
     ) -> Result<(BoxIo, bool), Event> {
-        let (dial_host, dial_port) = proxy.map_or((host, port), |p| (p.host.as_str(), p.port));
-        let tcp = socket::tcp(&self.tcp, dial_host, dial_port).await?;
+        let host = hostname(url).ok_or(Event::RequestError)?;
+        let port = url.port_or_known_default().ok_or(Event::RequestError)?;
+        let secure = url.scheme() == "https";
         let stream: BoxIo = match proxy {
             Some(p) if p.is_http() => {
+                let tcp = socket::tcp(&self.tcp, &p.host, p.port).await?;
                 let stream: BoxIo = if p.scheme == "https" {
                     self.tls()
                         .await?
@@ -215,8 +203,8 @@ impl Transport {
                     stream
                 }
             }
-            Some(p) => socket::socks(tcp, p, host, port).await?,
-            None => Box::new(tcp),
+            Some(p) => Box::new(socks::connect(&self.tcp, p, host, port).await?),
+            None => Box::new(socket::tcp(&self.tcp, host, port).await?),
         };
         if secure {
             self.tls().await?.handshake(stream, host, false).await
@@ -228,6 +216,8 @@ impl Transport {
     async fn http1(&self, stream: BoxIo) -> Result<Channel, Event> {
         let spellings = spelling::Spellings::default();
         let io = spelling::SpelledIo::new(socket::ReadBound::new(stream), spellings.clone());
+        let writes = flush::Writes::default();
+        let io = flush::FlushedIo::new(io, writes.clone());
         let (sender, driver) = http1::Builder::new()
             .writev(false)
             .max_headers(MAX_HEADERS)
@@ -238,6 +228,7 @@ impl Transport {
             .map_err(|_| Event::ConnectError)?;
         Ok(Channel::One(H1 {
             sender,
+            writes,
             spellings,
             _driver: Driver(tokio::spawn(driver).abort_handle()),
         }))
@@ -302,6 +293,11 @@ impl Connection {
         }
         let (response, owner) = match self.channel {
             Sender::Pooled(Channel::One(mut conn)) => {
+                let _write_lease = conn.writes.start(
+                    request
+                        .extensions_mut()
+                        .remove::<crate::exchange::UploadFlush>(),
+                );
                 conn.spellings.set(spellings);
                 request.headers_mut().insert(
                     header::HOST,
@@ -313,7 +309,9 @@ impl Connection {
                         .insert(header::CONNECTION, HeaderValue::from_static("close"));
                 }
                 *request.uri_mut() = if self.forward {
-                    self.target
+                    let mut parts = self.target.into_parts();
+                    parts.authority = Some(host);
+                    Uri::from_parts(parts).map_err(|_| Event::RequestError)?
                 } else {
                     Uri::builder()
                         .path_and_query(self.target.path_and_query().unwrap().clone())

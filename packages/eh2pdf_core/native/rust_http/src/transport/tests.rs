@@ -222,6 +222,38 @@ async fn socks_resolver_modes_authenticate_without_leaking_credentials() {
 }
 
 #[tokio::test]
+async fn socks_accepts_binary_user_and_empty_password_but_rejects_malformed_reply() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("socks5h://%FF:@{}", listener.local_addr().unwrap());
+    let peer = tokio::spawn(async move {
+        let (mut io, _) = listener.accept().await.unwrap();
+        let mut greeting = [0; 4];
+        io.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [5, 2, 0, 2]);
+        io.write_all(&[5, 2]).await.unwrap();
+        let mut login = [0; 4];
+        io.read_exact(&mut login).await.unwrap();
+        assert_eq!(login, [1, 1, 255, 0]);
+        io.write_all(&[1, 0]).await.unwrap();
+        let mut target = [0; 10];
+        io.read_exact(&mut target).await.unwrap();
+        assert_eq!(target, [5, 1, 0, 1, 127, 0, 0, 1, 0, 80]);
+        // A nonzero reserved byte must never open the tunnel.
+        io.write_all(&[5, 0, 1, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        assert!(matches!(
+            io.read_u8().await.unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+        ));
+    });
+    let tr = Transport::new(&proxy).unwrap();
+    assert!(matches!(
+        get(&tr, "http://127.0.0.1/", None).await,
+        Err(Event::ConnectError)
+    ));
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn all_cold_h2_streams_share_connection_and_cancel_independently() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

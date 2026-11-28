@@ -40,6 +40,9 @@ impl Settings {
 
     pub(super) fn new(mut origin: ClientConfig) -> Self {
         let mut proxy = origin.clone();
+        // A proxy and an origin may have the same hostname on different ports.
+        // Keep their session tickets separate as well as their ALPN settings.
+        proxy.resumption = rustls::client::Resumption::default();
         // Proxy negotiation uses HTTP/1.1 CONNECT or absolute-form forwarding.
         // Origin TLS is negotiated independently inside the tunnel.
         proxy.alpn_protocols = vec![b"http/1.1".to_vec()];

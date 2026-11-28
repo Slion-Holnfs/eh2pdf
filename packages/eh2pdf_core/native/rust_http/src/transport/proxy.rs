@@ -18,7 +18,7 @@ pub(super) struct Proxy {
     pub host: String,
     pub port: u16,
     pub basic: Option<HeaderValue>,
-    pub login: Option<(String, String)>,
+    pub login: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Proxy {
@@ -48,7 +48,7 @@ impl Proxy {
                 value.set_sensitive(true);
                 basic = Some(value);
             } else if !user.is_empty() {
-                login = Some((String::from_utf8(user).ok()?, String::from_utf8(pass).ok()?));
+                login = Some((user, pass));
             }
         }
         Some(Self {
@@ -96,8 +96,8 @@ impl Proxies {
 }
 
 pub(super) struct Environment {
-    http: Option<Proxy>,
-    https: Option<Proxy>,
+    http: Option<Result<Proxy, Event>>,
+    https: Option<Result<Proxy, Event>>,
     no_proxy: Vec<Exclusion>,
     cgi: bool,
 }
@@ -123,15 +123,18 @@ impl Environment {
     }
 
     fn new(http: &str, https: &str, bypass: &str, cgi: bool) -> Self {
-        fn from_env(s: &str) -> Option<Proxy> {
+        fn from_env(s: &str) -> Option<Result<Proxy, Event>> {
             if s.is_empty() {
                 return None;
             }
-            if s.contains("://") {
+            let parsed = if s.contains("://") {
                 Proxy::parse(s)
             } else {
                 Proxy::parse(&format!("http://{s}"))
-            }
+            };
+            // A selected but unusable proxy must not silently send account
+            // traffic over a direct connection.
+            Some(parsed.ok_or(Event::ConnectError))
         }
         Self {
             http: from_env(http),
@@ -155,7 +158,7 @@ impl Environment {
         let host = hostname(url).ok_or(Event::RequestError)?;
         let ip = host.parse::<IpAddr>().ok();
         if host == "localhost"
-            || ip.is_some_and(|ip| ip.is_loopback())
+            || ip.is_some_and(|ip| ip.to_canonical().is_loopback())
             || self
                 .no_proxy
                 .iter()
@@ -163,7 +166,7 @@ impl Environment {
         {
             return Ok(None);
         }
-        Ok(Some(proxy))
+        proxy.as_ref().map(Some).map_err(|e| *e)
     }
 }
 
@@ -190,12 +193,24 @@ impl Exclusion {
         if let Ok(ip) = rule.parse() {
             return Some(Self::Ip(ip, None));
         }
-        let authority = rule.parse::<http::uri::Authority>().ok()?;
-        let port = authority.port_u16();
-        let host = authority
-            .host()
-            .trim_start_matches('[')
-            .trim_end_matches(']');
+        // An invalid port must never widen a bypass rule to every port.
+        let (host, suffix) = if let Some(ip) = rule.strip_prefix('[') {
+            let (ip, suffix) = ip.split_once(']')?;
+            (ip, Some(suffix.strip_prefix(':')?))
+        } else {
+            rule.split_once(':')
+                .map_or((rule, None), |(h, p)| (h, Some(p)))
+        };
+        let port = match suffix {
+            None | Some("") => None,
+            Some(raw) => {
+                let port = raw.parse::<u16>().ok()?;
+                if raw != port.to_string() {
+                    return None;
+                }
+                Some(port)
+            }
+        };
         if let Ok(ip) = host.parse() {
             return Some(Self::Ip(ip, port));
         }
@@ -219,9 +234,12 @@ impl Exclusion {
     fn matches(&self, host: &str, ip: Option<IpAddr>, target_port: Option<u16>) -> bool {
         match self {
             Self::All => true,
-            Self::Subnet(net) => ip.is_some_and(|ip| net.contains(&ip)),
+            Self::Subnet(net) => {
+                ip.is_some_and(|ip| net.contains(&ip) || net.contains(&ip.to_canonical()))
+            }
             Self::Ip(rule, port) => {
-                ip.as_ref() == Some(rule) && (port.is_none() || *port == target_port)
+                ip.is_some_and(|ip| ip.to_canonical() == rule.to_canonical())
+                    && (port.is_none() || *port == target_port)
             }
             Self::Domain {
                 host: rule,
@@ -243,6 +261,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_proxy_and_port_exclusions_never_fall_back_to_direct() {
+        let env = Environment::new(
+            "ftp://wrong.example",
+            "",
+            "example.test:bad,other.test:99999",
+            false,
+        );
+        for url in [
+            "http://example.test",
+            "http://other.test",
+            "http://unknown.test",
+        ] {
+            assert!(matches!(
+                env.for_url(&Url::parse(url).unwrap()),
+                Err(Event::ConnectError)
+            ));
+        }
+        assert!(env
+            .for_url(&Url::parse("http://localhost").unwrap())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn environment_exclusions_and_forward_credentials() {
         let env = Environment::new(
             "u:p%40ss@forward:321",
@@ -257,6 +299,7 @@ mod tests {
             "http://10.2.3.4",
             "http://[2001:db8::1]",
             "http://[::1]",
+            "http://[::ffff:127.0.0.1]",
             "http://localhost",
         ] {
             assert!(

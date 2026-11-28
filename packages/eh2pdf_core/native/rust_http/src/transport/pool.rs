@@ -31,6 +31,7 @@ impl Drop for Driver {
 pub(super) struct H1 {
     pub sender: http1::SendRequest<RequestBody>,
     pub spellings: Spellings,
+    pub writes: super::flush::Writes,
     pub _driver: Driver,
 }
 
@@ -46,6 +47,10 @@ pub(super) enum Channel {
 }
 
 impl Channel {
+    fn active_h2(&self) -> bool {
+        matches!(self, Self::Two(h2) if Arc::strong_count(&h2._driver) > 1)
+    }
+
     fn is_closed(&self) -> bool {
         match self {
             Self::One(c) => c.sender.is_closed(),
@@ -121,7 +126,9 @@ impl Pool {
             e.route.as_ref() == route && (!http1_only || matches!(e.channel, Channel::One(_)))
         })?;
         let mut entry = idle.entries.remove(index)?;
-        if entry.expires <= Instant::now() || entry.channel.is_closed() {
+        if entry.channel.is_closed()
+            || (entry.expires <= Instant::now() && !entry.channel.active_h2())
+        {
             return None;
         }
         if let Channel::Two(ref h2) = entry.channel {
@@ -163,7 +170,11 @@ impl Pool {
                 let mut idle = pool.0.lock().unwrap();
                 let now = Instant::now();
                 while idle.entries.front().is_some_and(|e| e.expires <= now) {
-                    idle.entries.pop_front();
+                    let mut expired = idle.entries.pop_front().unwrap();
+                    if expired.channel.active_h2() && !expired.channel.is_closed() {
+                        expired.expires = now + IDLE;
+                        idle.entries.push_back(expired);
+                    }
                 }
                 match idle.entries.front() {
                     Some(e) => e.expires,

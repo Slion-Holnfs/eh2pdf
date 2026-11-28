@@ -1,4 +1,4 @@
-use super::{BoxIo, Event, Proxy};
+use super::{BoxIo, Event};
 use bytes::Bytes;
 use http::{header, HeaderValue, Method, Request};
 use http_body_util::Empty;
@@ -19,7 +19,6 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf, Take};
 use tokio::net::{lookup_host, TcpStream};
-use tokio_socks::{tcp::Socks5Stream, IntoTargetAddr, TargetAddr};
 use tower_service::Service;
 
 #[derive(Debug)]
@@ -99,7 +98,7 @@ pub(super) async fn tcp(
     Ok(io.into_inner())
 }
 
-fn io_event(err: &io::Error) -> Event {
+pub(super) fn io_event(err: &io::Error) -> Event {
     match err.kind() {
         io::ErrorKind::ConnectionRefused => Event::RefusedError,
         io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable => {
@@ -108,42 +107,6 @@ fn io_event(err: &io::Error) -> Event {
         io::ErrorKind::ConnectionReset => Event::ResetError,
         _ => Event::ConnectError,
     }
-}
-
-pub(super) async fn socks(
-    stream: TcpStream,
-    proxy: &Proxy,
-    host: &str,
-    port: u16,
-) -> Result<BoxIo, Event> {
-    let target = if proxy.scheme == "socks5" {
-        let address = lookup_host((host, port))
-            .await
-            .map_err(|_| Event::DnsError)?
-            .next()
-            .ok_or(Event::DnsError)?;
-        TargetAddr::Ip(address)
-    } else {
-        (host, port)
-            .into_target_addr()
-            .map_err(|_| Event::RequestError)?
-    };
-    let result = match &proxy.login {
-        Some((user, password)) => {
-            Socks5Stream::connect_with_password_and_socket(stream, target, user, password).await
-        }
-        None => Socks5Stream::connect_with_socket(stream, target).await,
-    };
-    result
-        .map(|s| Box::new(s.into_inner()) as BoxIo)
-        .map_err(|err| match err {
-            tokio_socks::Error::Io(io) => io_event(&io),
-            tokio_socks::Error::ConnectionRefused => Event::RefusedError,
-            tokio_socks::Error::NetworkUnreachable | tokio_socks::Error::HostUnreachable => {
-                Event::UnreachableError
-            }
-            _ => Event::ConnectError,
-        })
 }
 
 pub(super) async fn tunnel(
@@ -164,6 +127,7 @@ pub(super) async fn tunnel(
         .body(Empty::<Bytes>::new())
         .map_err(|_| Event::RequestError)?;
     let (mut sender, conn) = http1::Builder::new()
+        .max_headers(super::MAX_HEADERS)
         .max_buf_size(super::MAX_HEADERS_SIZE)
         .max_header_size(super::MAX_HEADERS_SIZE)
         .handshake(TokioIo::new(stream))

@@ -4,6 +4,21 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/client/eh.dart';
 
+int _peakRssBytes() {
+  if (Platform.isLinux || Platform.isAndroid) {
+    // getrusage can retain the launcher's peak across exec. VmHWM measures
+    // this process image, including pages already released by the client.
+    final status = File('/proc/self/status').readAsStringSync();
+    final match = RegExp(
+      r'^VmHWM:\s+(\d+) kB$',
+      multiLine: true,
+    ).firstMatch(status);
+    if (match == null) throw StateError('VmHWM missing from /proc/self/status');
+    return int.parse(match[1]!) * 1024;
+  }
+  return ProcessInfo.maxRss;
+}
+
 // Start bench_http_server.go and pass its URL to a fresh AOT process for
 // each sample. Fresh processes make the peak RSS comparable between runs.
 Future<void> main(List<String> args) async {
@@ -55,7 +70,7 @@ Future<void> main(List<String> args) async {
       'count': workload.count,
       'bytes': workload.count * workload.size,
       'ms': watch.elapsedMicroseconds / 1000,
-      'peak_rss': ProcessInfo.maxRss,
+      'peak_rss': _peakRssBytes(),
     }),
   );
 }

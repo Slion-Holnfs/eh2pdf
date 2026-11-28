@@ -358,7 +358,7 @@ final class _Exchange implements Finalizable {
       }
       fields
         ..write(value)
-        ..writeCharCode(0);
+        ..write('\x00');
     }
 
     field(options.method);
@@ -376,7 +376,7 @@ final class _Exchange implements Finalizable {
       } else {
         add(value);
       }
-      fields.writeCharCode(1);
+      fields.write('\x01');
     }
     return utf8.encode(fields.toString());
   }

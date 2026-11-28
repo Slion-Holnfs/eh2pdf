@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -7,6 +8,7 @@ import 'package:image/image.dart' as img;
 
 part 'native_avif.dart';
 part 'native_animation.dart';
+part 'native_cbz.dart';
 
 const _asset = 'package:eh2pdf_core/eh2pdf_pdf';
 const _errorCapacity = 1024;
@@ -255,14 +257,18 @@ final class UnsupportedPdfRaster extends FormatException {
 
 void _check(int status, Pointer<Uint8> error) {
   if (status == 0) return;
-  final bytes = error.asTypedList(_errorCapacity);
-  final message = utf8.decode(
-    bytes.takeWhile((b) => b != 0).toList(),
-    allowMalformed: true,
-  );
+  final message = _errorText(error);
   if (status == -2) throw UnsupportedPdfRaster(message);
   throw FormatException(
     message.isEmpty ? 'Invalid native PDF arguments' : message,
+  );
+}
+
+String _errorText(Pointer<Uint8> error) {
+  final bytes = error.asTypedList(_errorCapacity);
+  return utf8.decode(
+    bytes.takeWhile((b) => b != 0).toList(),
+    allowMalformed: true,
   );
 }
 

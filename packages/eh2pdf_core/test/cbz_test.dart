@@ -7,6 +7,24 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('the native writer publishes empty ZIPs and rejects a NUL in a page path', () async {
+    final dir = await Directory.systemTemp.createTemp('cbz_empty_');
+    addTearDown(() => dir.delete(recursive: true));
+    final target = File('${dir.path}/book.cbz');
+    await CbzExporter.export(imagePaths: const [], outPath: target.path);
+    final original = await target.readAsBytes();
+    expect(original, hasLength(22));
+    expect(ar.ZipDecoder().decodeBytes(original).files, isEmpty);
+    await expectLater(
+      CbzExporter.export(
+        imagePaths: ['${dir.path}/wrong\x00entry.jpg'], outPath: target.path,
+      ),
+      throwsArgumentError,
+    );
+    expect(await target.readAsBytes(), original);
+    expect(await dir.list().length, 1);
+  });
+
   test('stored pages keep every byte across buffer boundaries', () async {
     final dir = await Directory.systemTemp.createTemp('cbz_chunks_');
     addTearDown(() => dir.delete(recursive: true));

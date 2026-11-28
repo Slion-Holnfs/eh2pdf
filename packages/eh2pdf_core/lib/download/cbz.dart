@@ -2,18 +2,15 @@
 /// 并写入 ComicRack 标准的 ComicInfo.xml 元数据。
 library;
 
-import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
-import 'dart:typed_data';
+import 'dart:isolate';
 
-import 'package:archive/archive.dart' as ar;
 import 'package:path/path.dart' as p;
 
 import '../models.dart';
+import '../pdf/native_pdf.dart' show writeNativeCbz;
 import '../tags/db.dart';
 import '../tags/translate.dart';
-import 'archive_crc.dart';
 
 /// XML 文本转义。
 String escapeXml(String s) => s
@@ -144,92 +141,6 @@ String buildComicInfoXml({
   return b.toString();
 }
 
-// A stored ZIP entry needs its CRC before the local header. Keep ordinary
-// pages in the transfer buffer. For larger pages, verify the second read
-// as it is written. Both passes use the same open file descriptor.
-class _StoredPage extends ar.InputFileStream {
-  _StoredPage(this.input, this.buffer) : super.withFileHandle(input);
-
-  final ar.FileHandle input;
-  final Uint8List buffer;
-  late final int crc = _transfer();
-
-  int _transfer([ar.OutputStream? output]) {
-    input.position = 0;
-    var crc = 0;
-    var remaining = length;
-    while (remaining > 0) {
-      final count = math.min(remaining, buffer.length);
-      var filled = 0;
-      while (filled < count) {
-        final target =
-            filled == 0 ? buffer : Uint8List.sublistView(buffer, filled);
-        final n = input.readInto(target, count - filled);
-        if (n == 0) throw _changed();
-        filled += n;
-      }
-      final chunk = count == buffer.length
-          ? buffer
-          : Uint8List.sublistView(buffer, 0, count);
-      crc = archiveCrc32(chunk, crc);
-      output?.writeBytes(chunk);
-      remaining -= count;
-    }
-    if (input.readInto(buffer, 1) != 0) throw _changed();
-    return crc;
-  }
-
-  FileSystemException _changed() =>
-      FileSystemException('CBZ input changed while reading', input.path);
-
-  void writeTo(ar.OutputStream output) {
-    if (length <= buffer.length) {
-      output.writeBytes(buffer, length: length);
-    } else if (_transfer(output) != crc) {
-      throw _changed();
-    }
-    skip(length);
-  }
-}
-
-class _CbzOutput extends ar.OutputFileStream {
-  _CbzOutput(String path)
-      : super.withFileHandle(
-          ar.FileHandle(path, mode: ar.FileAccess.write),
-          bufferSize: 64 * 1024,
-        );
-
-  @override
-  void writeStream(ar.InputStream stream) {
-    if (stream is _StoredPage) {
-      stream.writeTo(this);
-    } else {
-      super.writeStream(stream);
-    }
-  }
-}
-
-class _CbzEncoder extends ar.ZipEncoder {
-  late final _buffer = Uint8List(1024 * 1024);
-
-  Future<void> addPage(String path, String name) async {
-    final input = ar.FileHandle(path);
-    try {
-      final page = _StoredPage(input, _buffer);
-      final entry = ar.ArchiveFile.stream(name, page)
-        ..compression = ar.CompressionType.none
-        ..crc32 = page.crc;
-      add(entry, autoClose: false);
-    } finally {
-      await input.close();
-    }
-  }
-
-  @override
-  int getFileCrc32(ar.ArchiveFile file) =>
-      file.crc32 ?? archiveCrc32(file.content);
-}
-
 class CbzExporter {
   const CbzExporter._();
 
@@ -248,49 +159,70 @@ class CbzExporter {
     TagDb? tagDb,
     bool numberPages = false,
   }) async {
-    if (entryNames != null && entryNames.length != imagePaths.length) {
-      throw ArgumentError('Each CBZ page must have one entry name');
+    final xml = meta == null
+        ? null
+        : buildComicInfoXml(
+            meta: meta,
+            pageCount: imagePaths.length,
+            tagDb: tagDb,
+          );
+    final path = await Isolate.run(
+      () => writeCbzInWorker(
+        imagePaths: imagePaths,
+        outPath: outPath,
+        entryNames: entryNames,
+        comicInfo: xml,
+        numberPages: numberPages,
+      ),
+      debugName: 'eh2pdf-cbz',
+    );
+    return File(path);
+  }
+}
+
+// The PDF pipeline already has a bounded pool. Standalone callers enter here
+// through Isolate.run so a large archive cannot stall their event loop.
+String writeCbzInWorker({
+  required List<String> imagePaths,
+  required String outPath,
+  required bool numberPages,
+  String? comicInfo,
+  List<String>? entryNames,
+  String? cancelMarker,
+}) {
+  if (entryNames != null && entryNames.length != imagePaths.length) {
+    throw ArgumentError('Each CBZ page must have one entry name');
+  }
+  final names = (entryNames ?? imagePaths)
+      .map(
+        (path) => p.windows
+            .basename(p.posix.basename(path))
+            .replaceAll(CbzExporter._invalidNameChars, '_'),
+      )
+      .toList(growable: false);
+  final unique = {if (comicInfo != null) 'comicinfo.xml'};
+  if (numberPages ||
+      names.any(
+        (name) =>
+            name.isEmpty ||
+            name == '.' ||
+            name == '..' ||
+            !unique.add(name.toLowerCase()),
+      )) {
+    final digits = names.length.toString().length;
+    for (var i = 0; i < names.length; i++) {
+      names[i] =
+          '${(i + 1).toString().padLeft(digits, '0')}${p.extension(names[i])}';
     }
-    final out = File(outPath);
-    await out.parent.create(recursive: true);
-    final staging = await out.parent.createTemp('.eh2pdf-cbz-');
-    try {
-      final temp = File(p.join(staging.path, 'output.cbz'));
-      final output = _CbzOutput(temp.path);
-      try {
-        final encoder = _CbzEncoder()..startEncode(output);
-        if (meta != null) {
-          final xml = utf8.encode(buildComicInfoXml(
-              meta: meta, pageCount: imagePaths.length, tagDb: tagDb));
-          encoder
-              .add(ar.ArchiveFile.noCompress('ComicInfo.xml', xml.length, xml));
-        }
-        final names = entryNames == null
-            ? imagePaths.map(p.basename).toList()
-            : entryNames
-                .map((path) => p.windows.basename(p.posix.basename(path))
-                    .replaceAll(_invalidNameChars, '_'))
-                .toList();
-        final unique = {if (meta != null) 'comicinfo.xml'};
-        final needsNumbers = numberPages ||
-            names.any((name) =>
-                name.isEmpty ||
-                name == '.' ||
-                name == '..' ||
-                !unique.add(name.toLowerCase()));
-        for (var i = 0; i < imagePaths.length; i++) {
-          final name = needsNumbers
-              ? '${(i + 1).toString().padLeft(imagePaths.length.toString().length, '0')}${p.extension(names[i])}'
-              : names[i];
-          await encoder.addPage(imagePaths[i], name);
-        }
-        encoder.endEncode();
-      } finally {
-        await output.close();
-      }
-      return await temp.rename(out.path);
-    } finally {
-      await staging.delete(recursive: true);
-    }
+  }
+  final out = File(outPath);
+  out.parent.createSync(recursive: true);
+  final staging = out.parent.createTempSync('.eh2pdf-cbz-');
+  try {
+    final temp = File(p.join(staging.path, 'output.cbz'));
+    writeNativeCbz(temp.path, imagePaths, names, comicInfo, cancelMarker);
+    return temp.renameSync(out.path).path;
+  } finally {
+    staging.deleteSync(recursive: true);
   }
 }

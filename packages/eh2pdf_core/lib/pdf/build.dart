@@ -412,26 +412,29 @@ Future<String> _runCbz(
   Map<String, String> tags,
   bool numberPages, {
   List<String>? entryNames,
-}) => run(() {
+  String? cancelMarker,
+}) => run(() async {
   final tagDb = (ns.isEmpty && tags.isEmpty)
       ? null
       : TagDb(namespaces: ns, tags: tags, version: '');
-  return CbzExporter.export(
+  return writeCbzInWorker(
     imagePaths: imagePaths,
     entryNames: entryNames,
     outPath: outPath,
-    meta: meta,
     numberPages: numberPages,
-    tagDb: tagDb,
-  ).then((_) => outPath);
+    comicInfo: meta == null
+        ? null
+        : buildComicInfoXml(meta: meta, pageCount: imagePaths.length, tagDb: tagDb),
+    cancelMarker: cancelMarker,
+  );
 });
 
 Future<File> _submitPackWorker(IsolatePool pool, PdfBuildOptions options,
-        SendPort jobs, PdfConcurrency limits, Future<void>? cancel) {
+    SendPort jobs, PdfConcurrency limits, Future<void>? cancel, String? cbzCancelMarker) {
   final broker = SystemRoutes.broker;
   return pool.run(() {
     SystemRoutes.broker = broker;
-    return _packWorker(options, jobs, limits);
+    return _packWorker(options, jobs, limits, cbzCancelMarker);
   }, cancel: cancel);
 }
 
@@ -537,6 +540,7 @@ class PdfBuilder {
     });
     Directory? staging;
     Directory? cbzStaging;
+    String? cbzCancelMarker;
     try {
       final parent = File(options.outPath).parent;
       await parent.create(recursive: true);
@@ -563,8 +567,11 @@ class PdfBuilder {
           cbzPath: options.cbzPath == null
               ? null
               : '${(cbzStaging ?? staging).path}/output.cbz');
+      if (workerOptions.cbzPath != null && cancelToken != null) {
+        cbzCancelMarker = '${workerOptions.cbzPath}.cancelled';
+      }
       await _submitPackWorker(packPool, workerOptions, jobs.requests.sendPort,
-          limits, cancelToken?.whenCancel);
+          limits, cancelToken?.whenCancel, cbzCancelMarker);
       checkCancelled();
       // 发布前不触碰原文件；同步发布不留取消操作插入的窗口。
       publishStagedFiles([
@@ -576,6 +583,15 @@ class PdfBuilder {
           'debug', 'pdf', '文件已写入 · ${watch.elapsedMilliseconds} ms');
       return File(options.outPath);
     } finally {
+      if (cbzCancelMarker != null && (cancelToken?.isCancelled ?? false)) {
+        // An isolate in a synchronous native call observes kill on return.
+        // Let the writer stop at its next chunk before waiting for its exit.
+        try {
+          File(cbzCancelMarker).createSync();
+        } on FileSystemException catch (error, stack) {
+          Diagnostics.handled('cbz', '取消打包', error, stack);
+        }
+      }
       await jobs.close();
       if (pagePool == null) workers.dispose();
       progressPort.close();
@@ -670,7 +686,8 @@ class PdfBuildOptions {
 
 /// 封装 worker 主体(顶层函数,供 isolate 执行)。
 Future<File> _packWorker(
-    PdfBuildOptions o, SendPort jobs, PdfConcurrency limits) async {
+    PdfBuildOptions o, SendPort jobs, PdfConcurrency limits,
+    String? cbzCancelMarker) async {
   final transcoders = _RemotePageWorkers(jobs);
   final originalSizes = await _scanImageSizes(
       o.imagePaths, o.normalizeImageSize, o.maxTotalInputBytes);
@@ -715,6 +732,7 @@ Future<File> _packWorker(
     o.tagTags,
     o.numberPages,
     entryNames: names,
+    cancelMarker: cbzCancelMarker,
   );
   Future<File> pdf() => _writePdf(
     o.imagePaths,

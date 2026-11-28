@@ -25,6 +25,10 @@ tiff = { version = "0.11", default-features = false }
 zune-core = { version = "0.5", default-features = false }
 zune-jpeg = "0.5"
 
+[target.'cfg(unix)'.dependencies]
+# Platform O_NONBLOCK keeps a substituted FIFO from blocking the pack worker.
+libc = "0.2"
+
 [features]
 headers = ["safer-ffi/headers"]
 

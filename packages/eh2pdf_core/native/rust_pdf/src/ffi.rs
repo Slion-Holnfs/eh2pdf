@@ -1,4 +1,4 @@
-use crate::{cipher, lossless, page, raster, Result};
+use crate::{cbz::CbzArchive, cipher, lossless, page, raster, Result};
 use safer_ffi::prelude::*;
 use std::panic::{catch_unwind, UnwindSafe};
 use zeroize::Zeroize;
@@ -104,6 +104,53 @@ fn engine_crc32(previous: u32, bytes: c_slice::Ref<'_, u8>) -> u32 {
     let mut hash = crc32fast::Hasher::new_with_initial(previous);
     hash.update(bytes.as_slice());
     hash.finalize()
+}
+
+#[ffi_export]
+fn engine_write_cbz(
+    output: c_slice::Ref<'_, u8>,
+    manifest: c_slice::Ref<'_, u8>,
+    count: usize,
+    xml: c_slice::Ref<'_, u8>,
+    cancel_marker: c_slice::Ref<'_, u8>,
+    dos_datetime: u32,
+    error: c_slice::Mut<'_, u8>,
+) -> i32 {
+    use std::path::Path;
+
+    report(&mut (), error, || {
+        let output = Path::new(path_bytes(output.as_slice())?);
+        let marker = cancel_marker.as_slice();
+        let marker = if marker.is_empty() {
+            None
+        } else {
+            Some(Path::new(path_bytes(marker)?))
+        };
+        let bytes = manifest.as_slice();
+        // Each page has two nonempty, NUL-terminated UTF-8 strings. No Dart
+        // pointers or page data are held outside this call.
+        if count > bytes.len() / 4 || (!bytes.is_empty() && bytes.last() != Some(&0)) {
+            return Err("invalid CBZ entry list".into());
+        }
+        let mut fields = std::str::from_utf8(bytes)?.split_terminator('\0');
+        let mut archive = CbzArchive::new(output, dos_datetime, marker)?;
+        if !xml.as_slice().is_empty() {
+            archive.add_bytes("ComicInfo.xml", xml.as_slice())?;
+        }
+        for _ in 0..count {
+            let path = fields
+                .next()
+                .filter(|s| !s.is_empty())
+                .ok_or("missing CBZ page path")?;
+            let name = fields.next().ok_or("missing CBZ entry name")?;
+            archive.add_path(name, Path::new(path))?;
+        }
+        if fields.next().is_some() {
+            return Err("unexpected CBZ entry".into());
+        }
+        archive.finish()?;
+        Ok(())
+    })
 }
 
 #[ffi_export]

@@ -47,6 +47,20 @@ EH_EXPORT uint32_t eh2pdf_crc32(uint32_t previous, const uint8_t* bytes, size_t 
   return engine_crc32(previous, {bytes, length});
 }
 
+EH_EXPORT int32_t eh2pdf_cbz_write(
+    const uint8_t* output, size_t output_len, const uint8_t* entries, size_t entries_len,
+    size_t page_count, const uint8_t* xml, size_t xml_len,
+    const uint8_t* cancel_marker, size_t marker_len, uint32_t dos_datetime,
+    uint8_t* error, size_t capacity) {
+  if (!valid_bytes(output, output_len) || !valid_bytes(entries, entries_len) ||
+      !valid_bytes(xml, xml_len) || !valid_bytes(cancel_marker, marker_len)) return -1;
+  uint8_t unused{};
+  return with_result(&unused, error, capacity, [&](auto*, auto message) {
+    return engine_write_cbz({output, output_len}, {entries, entries_len}, page_count,
+                            {xml, xml_len}, {cancel_marker, marker_len}, dos_datetime, message);
+  });
+}
+
 EH_EXPORT int32_t eh2pdf_pdf_probe_v2(const uint8_t* input, size_t input_size, ImageInfo_t* info,
                                       uint8_t* error, size_t capacity) {
   if (!valid_bytes(input, input_size)) return -1;

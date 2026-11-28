@@ -27,7 +27,7 @@ export 'download/interrupt.dart';
 export 'download/error_page.dart';
 export 'download/manifest.dart';
 export 'download/unpack.dart';
-export 'download/cbz.dart';
+export 'download/cbz.dart' hide writeCbzInWorker;
 export 'download/aah.dart';
 export 'download/keypool.dart';
 export 'download/official_archive.dart';

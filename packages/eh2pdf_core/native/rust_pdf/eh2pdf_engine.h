@@ -309,6 +309,17 @@ engine_probe_image (
     ImageInfo_t * out,
     slice_mut_uint8_t error);
 
+/** <No documentation available> */
+int32_t
+engine_write_cbz (
+    slice_ref_uint8_t output,
+    slice_ref_uint8_t manifest,
+    size_t count,
+    slice_ref_uint8_t xml,
+    slice_ref_uint8_t cancel_marker,
+    uint32_t dos_datetime,
+    slice_mut_uint8_t error);
+
 
 #ifdef __cplusplus
 } /* extern \"C\" */

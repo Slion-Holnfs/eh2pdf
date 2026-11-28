@@ -159,6 +159,7 @@ dependencies = [
  "gif",
  "image",
  "jpeg-encoder",
+ "libc",
  "safer-ffi",
  "sha2",
  "tiff",

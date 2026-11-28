@@ -118,11 +118,11 @@ class _LoginSheetState extends State<LoginSheet> {
 
   Uri? get _validExternalUri {
     final parsed = _parseHttpUri(_externalUrl);
-    if (parsed != null) return parsed;
+    if (parsed != null && isAllowedLoginUri(parsed, initial: _targetUrl)) {
+      return parsed;
+    }
     final fallback = _targetUrl;
-    if (fallback != null &&
-        (fallback.scheme == 'http' || fallback.scheme == 'https') &&
-        fallback.host.isNotEmpty) {
+    if (fallback != null && isAllowedLoginUri(fallback)) {
       return fallback;
     }
     return null;
@@ -337,12 +337,10 @@ class _LoginSheetState extends State<LoginSheet> {
 
     try {
       final Uri openUrl;
-      final Set<String> origins;
       final String windowTitle;
 
       if (_isEh) {
         openUrl = Uri.parse(_ehForumsLoginUrl);
-        origins = _ehOrigins;
         windowTitle = 'E-Hentai 登录';
       } else {
         attempt = await VeneraLibrary.instance.beginBrowserLogin(
@@ -354,10 +352,14 @@ class _LoginSheetState extends State<LoginSheet> {
         }
         _veneraAttempt = attempt;
         openUrl = attempt.url;
-        origins = {openUrl.origin};
         windowTitle = '${widget.source!.name} 登录';
       }
 
+      if (!isAllowedLoginUri(openUrl, initial: _targetUrl)) {
+        throw Exception('登录地址不符合安全要求');
+      }
+
+      final origins = _isEh ? _ehOrigins : {openUrl.origin};
       _targetUrl = openUrl;
 
       // 先写入 State 再调用 open，避免 open 期间触发回调时找不到实例。
@@ -752,6 +754,12 @@ class _LoginSheetState extends State<LoginSheet> {
   }
 
   Future<void> _openExternalUri(Uri uri) async {
+    if (!isAllowedLoginUri(uri, initial: _targetUrl)) {
+      if (mounted) {
+        setState(() => _externalError = '登录地址不符合安全要求，无法打开外部浏览器');
+      }
+      return;
+    }
     try {
       final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!ok && mounted) {
@@ -793,13 +801,10 @@ class _LoginSheetState extends State<LoginSheet> {
 
     try {
       final source = widget.source!;
-      final fieldsFuture = VeneraLibrary.instance.webLoginFields(source);
-      final urlFuture = VeneraLibrary.instance
-          .webLoginUrl(source)
-          .catchError((_) => '');
-      final rawFields = await fieldsFuture;
-      final rawUrl = (await urlFuture).trim();
+      final form = await VeneraLibrary.instance.webLoginForm(source);
       if (!mounted || _disposed || epoch != _externalLoadEpoch) return;
+      final rawFields = form.fields;
+      final rawUrl = form.url?.toString() ?? '';
 
       final seen = <String>{};
       final fields = [
@@ -847,7 +852,7 @@ class _LoginSheetState extends State<LoginSheet> {
       await VeneraLibrary.instance.loginWebSession(
         widget.source!,
         values,
-        expectedUrl: _isOfficialWnacg ? _externalUrl : null,
+        expectedUrl: _externalUrl.isEmpty ? null : _externalUrl,
       );
       if (!mounted || _disposed || _completed) return;
       await _completeWith<bool>(true);

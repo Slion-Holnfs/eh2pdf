@@ -62,6 +62,36 @@ void main() {
     expect(imageDimensions(_jpeg(100, 200, 10)), (100, 200));
   });
 
+  test('AVIF pages keep their dimensions and pixel colors in the PDF', () async {
+    final bytes = base64Decode(
+      'AAAAHGZ0eXBhdmlmAAAAAG1pZjFhdmlmbWlhZgAAANZtZXRhAAAAAAAAACFoZGxy'
+      'AAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAAA'
+      '+gABAAAAAAAAACIAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABhdjAxAAAA'
+      'AA5waXRtAAAAAAABAAAAVmlwcnAAAAA4aXBjbwAAAAxhdjFDgUBsAAAAABRp'
+      'c3BlAAAAAAAAAAgAAAAFAAAAEHBpeGkAAAAAAwwMDAAAABZpcG1hAAAAAAAAAAEA'
+      'AQOBAgMAAAAqbWRhdBIACglYCLxjQENBuEAyExJAAggghAAAaNMKhlGR4AhphYA=',
+    );
+    expect(imageDimensions(bytes), (8, 5));
+    final dir = await Directory.systemTemp.createTemp('pdf_avif_');
+    addTearDown(() => dir.delete(recursive: true));
+    final page = File('${dir.path}/page.avif')..writeAsBytesSync(bytes);
+    final pdf = await PdfBuilder.build(
+      imagePaths: [page.path],
+      outPath: '${dir.path}/output.pdf',
+      normalizeImageSize: false,
+    );
+    expect(_mediaBoxes(pdf.path), [(6.0, 3.75)]);
+    final contents = await pdf.readAsBytes();
+    final jpegStart = latin1.decode(contents).indexOf('\u00ff\u00d8\u00ff');
+    expect(jpegStart, isNonNegative);
+    final decoded = img.decodeJpg(Uint8List.sublistView(contents, jpegStart))!;
+    expect((decoded.width, decoded.height), (8, 5));
+    final pixel = decoded.getPixel(4, 2);
+    expect(pixel.r, closeTo(35, 5));
+    expect(pixel.g, closeTo(119, 5));
+    expect(pixel.b, closeTo(154, 5));
+  });
+
   test('超大图片页面限制在查看器兼容尺寸并保持比例', () {
     final format = imagePageFormatForDimensions(24000, 12000);
     expect(format.width, maxPdfPagePoints);

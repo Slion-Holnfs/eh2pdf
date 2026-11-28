@@ -22,15 +22,15 @@ async fn immediately<T>(future: impl Future<Output = T>) -> Poll<T> {
     poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
 }
 
-struct Incoming {
-    body: ResponseBody,
+struct Incoming<B = ResponseBody> {
+    body: B,
     remaining: Option<u64>,
     pending: Bytes,
     error: Option<Event>,
     eof: bool,
 }
 
-impl Incoming {
+impl<B: Body<Data = Bytes> + Unpin> Incoming<B> {
     fn complete(&self) -> bool {
         self.pending.is_empty()
             && self.error.is_none()
@@ -241,5 +241,55 @@ async fn gzip(exchange: &Exchange, input: Incoming, timeout: Option<Duration>) -
         if size == SMALL && buffer.len() == SMALL {
             buffer.resize(CHUNK, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body::Frame;
+    use http_body_util::StreamBody;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn content_length_waits_for_real_end_after_empty_h2_frames() {
+        let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>>>(4);
+        let frames = stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|frame| (frame, rx))
+        });
+        let mut input = Incoming {
+            body: StreamBody::new(Box::pin(frames)),
+            remaining: Some(3),
+            pending: Bytes::new(),
+            error: None,
+            eof: false,
+        };
+        tx.send(Ok(Frame::data(Bytes::new()))).await.unwrap();
+        tx.send(Ok(Frame::data(Bytes::from_static(b"abc"))))
+            .await
+            .unwrap();
+        assert_eq!(input.packet(3).await.unwrap().unwrap(), b"abc".as_slice());
+        assert!(!input.complete());
+        tx.send(Ok(Frame::trailers(http::HeaderMap::new())))
+            .await
+            .unwrap();
+        assert!(immediately(input.packet(3)).await.is_pending());
+        drop(tx);
+        assert_eq!(input.packet(3).await.unwrap(), None);
+        assert!(input.complete());
+    }
+
+    #[tokio::test]
+    async fn returns_available_bytes_then_reports_a_truncated_body() {
+        let materials = [Ok::<_, Event>(Frame::data(Bytes::from_static(b"abc")))];
+        let mut input = Incoming {
+            body: StreamBody::new(stream::iter(materials)),
+            remaining: Some(12),
+            pending: Bytes::new(),
+            error: None,
+            eof: false,
+        };
+        assert_eq!(input.packet(12).await.unwrap().unwrap(), b"abc".as_slice());
+        assert_eq!(input.packet(12).await, Err(Event::ResponseError));
     }
 }

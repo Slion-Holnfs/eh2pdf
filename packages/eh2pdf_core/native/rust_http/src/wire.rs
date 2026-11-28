@@ -63,6 +63,9 @@ impl RequestSpec {
         } else {
             Method::from_bytes(method.as_bytes()).map_err(|_| invalid)?
         };
+        if address.bytes().any(|b| b.is_ascii_control()) {
+            return Err(invalid);
+        }
         let mut url = Url::parse(address).map_err(|_| invalid)?;
         if url.host().is_none() || !matches!(url.scheme(), "http" | "https") {
             return Err(invalid);
@@ -116,6 +119,15 @@ impl RequestSpec {
                 )
                 .map_err(|_| invalid)?;
         }
+        // Go's HTTP writer uses only the first Host and User-Agent. An
+        // explicit empty agent suppresses the default on the wire.
+        for key in [header::HOST, header::USER_AGENT] {
+            if let Some(value) = headers.remove(&key) {
+                if !value.is_empty() {
+                    headers.try_insert(key, value).map_err(|_| invalid)?;
+                }
+            }
+        }
         if !encoding_supplied {
             headers
                 .try_insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"))
@@ -167,13 +179,9 @@ impl RequestSpec {
             }
         }
         if let Some(host) = headers.get(header::HOST) {
-            if host.is_empty() {
-                headers.remove(header::HOST);
-            } else {
-                let host = host.to_str().map_err(|_| invalid)?;
-                if host.contains('@') || host.parse::<http::uri::Authority>().is_err() {
-                    return Err(invalid);
-                }
+            let host = host.to_str().map_err(|_| invalid)?;
+            if host.contains('@') || host.parse::<http::uri::Authority>().is_err() {
+                return Err(invalid);
             }
         }
         Ok(Self {
@@ -260,4 +268,75 @@ pub(crate) fn small_packet(headers: &[u8], body: &[u8]) -> Result<Vec<u8>, Event
     packet.extend_from_slice(headers);
     packet.extend_from_slice(body);
     Ok(packet)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn singleton_headers_and_empty_defaults_follow_the_wire_contract() {
+        let fields = b"GET\0http://127.0.0.1/\0Host\0first.example\0second.example\0\x01USER-AGENT\0\0second\0\x01Accept-Encoding\0\x01x-Sig\0one\0\0\x01X-sIG\0two\0\x01";
+        let spec = RequestSpec::parse(fields, 6, b"default").unwrap();
+        assert_eq!(spec.headers.get_all(header::HOST).iter().count(), 1);
+        assert_eq!(spec.headers[header::HOST], "first.example");
+        assert!(!spec.headers.contains_key(header::USER_AGENT));
+        assert!(!spec.headers.contains_key(header::ACCEPT_ENCODING));
+        assert_eq!(
+            spec.headers
+                .get_all("x-sig")
+                .iter()
+                .map(HeaderValue::as_bytes)
+                .collect::<Vec<_>>(),
+            [b"one".as_slice(), b"", b"two"]
+        );
+        assert_eq!(
+            spec.spellings
+                .iter()
+                .map(|v| v.1.as_str())
+                .collect::<Vec<_>>(),
+            ["x-Sig", "x-Sig", "X-sIG"]
+        );
+    }
+
+    #[test]
+    fn userinfo_is_removed_from_the_request_target_and_never_overwrites_auth() {
+        let first = b"GET\0https://a%40b:%3A%2F@host.invalid/path?q=ok#local\0";
+        let spec = RequestSpec::parse(first, 2, b"agent").unwrap();
+        assert_eq!(spec.url.as_str(), "https://host.invalid/path?q=ok");
+        assert_eq!(spec.headers[header::AUTHORIZATION], "Basic YUBiOjov");
+        let mut explicit = first.to_vec();
+        explicit.extend_from_slice(b"Authorization\0existing\0\x01");
+        let spec = RequestSpec::parse(&explicit, 2, b"agent").unwrap();
+        assert_eq!(spec.headers[header::AUTHORIZATION], "existing");
+    }
+
+    #[test]
+    fn rejects_incomplete_metadata_and_ambiguous_request_lengths() {
+        for data in [
+            b"GET".as_slice(),
+            b"GET\0http://host/\0X\0bad\x01",
+            b"GET\0http://host/\0X Bad\0ok\0\x01",
+            b"GET\0http://host/\0Content-Length\01\0\x01",
+            b"POST\0http://host/\0Content-Length\00\00\0\x01",
+            b"GET\0http://a\nb/\0",
+            b"GET\0http://host/\0Host\0a@b\0\x01",
+        ] {
+            assert!(matches!(
+                RequestSpec::parse(data, 2, b"x"),
+                Err(Event::RequestError)
+            ));
+        }
+    }
+
+    #[test]
+    fn metadata_replaces_each_invalid_byte_without_consuming_valid_text() {
+        let mut buf = Vec::new();
+        put_text(&mut buf, &[b'a', 0xe2, 0x82, b'b', 0xef, 0xbb, 0xbf, 0xff]).unwrap();
+        assert_eq!(&buf[4..], "a��b\u{feff}�".as_bytes());
+        assert_eq!(
+            u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize,
+            buf.len() - 4
+        );
+    }
 }

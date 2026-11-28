@@ -3,7 +3,7 @@ use crate::wire::{Event, RequestSpec};
 use crate::{lock, response, Callbacks};
 use bytes::Bytes;
 use futures_util::stream;
-use http::{header, Request};
+use http::{header, Request, StatusCode};
 use http_body::Frame;
 use http_body_util::{BodyExt, Empty, StreamBody};
 use std::future::Future;
@@ -145,6 +145,20 @@ impl Exchange {
             ),
         )
         .await?;
+        let expect_continue = spec.has_body
+            && spec.length != Some(0)
+            && spec.headers.get_all(header::EXPECT).iter().any(|v| {
+                v.as_bytes()
+                    .split(|&b| b == b',')
+                    .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"100-continue"))
+            });
+        let mut continue_signal = None;
+        let mut wait_for_continue = None;
+        if expect_continue {
+            let (tx, rx) = oneshot::channel();
+            continue_signal = Some(Arc::new(Mutex::new(Some(tx))));
+            wait_for_continue = Some(rx);
+        }
         let head_only = spec.method == http::Method::HEAD;
         let mut request = Request::builder()
             .method(spec.method)
@@ -162,6 +176,7 @@ impl Exchange {
                 exchange: self.clone(),
                 chunks: rx,
                 remaining: spec.length,
+                wait_for_continue,
                 complete: Some(complete),
             };
             if spec.length == Some(0) {
@@ -173,7 +188,19 @@ impl Exchange {
                 written = Some(end);
             }
         }
-        let request = request.body(body).map_err(|_| Event::RequestError)?;
+        let mut request = request.body(body).map_err(|_| Event::RequestError)?;
+        if let Some(signal) = &continue_signal {
+            if connection.is_http1() {
+                let signal = signal.clone();
+                hyper::ext::on_informational(&mut request, move |info| {
+                    if info.status() == StatusCode::CONTINUE {
+                        if let Some(ready) = lock(&signal).take() {
+                            let _ = ready.send(());
+                        }
+                    }
+                });
+            }
+        }
         let send = connection.send(request, spec.spellings);
         tokio::pin!(send);
         let early = if let Some(written) = written {
@@ -191,6 +218,11 @@ impl Exchange {
             Some(response) => response,
             None => timed(limits.read, Event::ReceiveTimeout, send).await?,
         };
+        // A final response can arrive before a 100. Close the gate while
+        // processing its body so a late timer cannot subscribe to Dart.
+        if let Some(signal) = continue_signal {
+            lock(&signal).take();
+        }
         response::deliver(self, response, head_only, limits.read).await
     }
 }
@@ -199,6 +231,7 @@ struct Upload {
     exchange: Arc<Exchange>,
     chunks: mpsc::Receiver<Bytes>,
     remaining: Option<u64>,
+    wait_for_continue: Option<oneshot::Receiver<()>>,
     complete: Option<oneshot::Sender<()>>,
 }
 
@@ -228,6 +261,15 @@ impl Upload {
     async fn next(&mut self) -> Result<Option<Frame<Bytes>>> {
         if self.complete.is_none() {
             return Ok(None);
+        }
+        if let Some(continued) = self.wait_for_continue.take() {
+            match tokio::time::timeout(Duration::from_secs(1), continued).await {
+                Ok(Err(_)) => {
+                    self.written();
+                    return Ok(None);
+                }
+                Ok(Ok(())) | Err(_) => {}
+            }
         }
         let bytes = self.read().await?;
         if bytes.is_empty() {

@@ -180,3 +180,55 @@ fn eh_rs_http_upload(id: u64, bytes: c_slice::Ref<'_, u8>, valid: bool) {
         exchange.supply(bytes.as_slice(), valid);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{mpsc, Barrier};
+    use std::time::Duration;
+
+    extern "C" fn unused_vm(_: i64, _: *mut DartCObject) -> bool {
+        true
+    }
+    static ENTERED: LazyLock<Barrier> = LazyLock::new(|| Barrier::new(2));
+    static RELEASE: LazyLock<Barrier> = LazyLock::new(|| Barrier::new(2));
+
+    extern "C" fn paused_post(
+        _: VmPost,
+        _: i64,
+        _: i32,
+        _: safer_ffi::slice::slice_raw<u8>,
+    ) -> bool {
+        ENTERED.wait();
+        RELEASE.wait();
+        true
+    }
+
+    #[test]
+    fn releasing_a_terminal_handle_waits_only_for_its_vm_post() {
+        let callbacks = Callbacks {
+            post: paused_post,
+            vm: unused_vm,
+        };
+        let exchange = Arc::new(Exchange::new(1, callbacks));
+        std::thread::scope(|scope| {
+            let sender = exchange.clone();
+            scope.spawn(move || assert_eq!(sender.post(Event::LastData, b"last"), Ok(())));
+            ENTERED.wait();
+            let (started, wait_start) = mpsc::channel();
+            let (done, wait_done) = mpsc::channel();
+            let receiver = exchange.clone();
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                receiver.detach();
+                done.send(()).unwrap();
+            });
+            wait_start.recv().unwrap();
+            assert!(wait_done.recv_timeout(Duration::from_millis(20)).is_err());
+            RELEASE.wait();
+            wait_done.recv_timeout(Duration::from_secs(1)).unwrap();
+        });
+        assert_eq!(exchange.post(Event::Upload, &[]), Err(Event::Cancelled));
+        assert_eq!(exchange.stop_reason(), None);
+    }
+}

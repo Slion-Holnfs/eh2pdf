@@ -15,6 +15,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 
+import 'support/tls_server.dart';
+
 void main() {
   final suiteDirectory = Config.dirOverride;
   const library = VeneraLibrary.instance;
@@ -861,9 +863,7 @@ class Fixture extends ComicSource {
 
   test('Venera rejects HTTPS downgrades and cross-origin login body redirects before the next hop', () async {
     await seedSdk();
-    final context = SecurityContext()
-      ..useCertificateChain(p.join(tlsDir!, 'ca.pem'))
-      ..usePrivateKey(p.join(tlsDir, 'private.pem'));
+    final context = await testServerTls(tlsDir!);
     final secure = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, context);
     final plain = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final other = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, context);
@@ -912,9 +912,7 @@ class Fixture extends ComicSource {
     final signingKey = RegExp(r"let key = '([^']+)'")
         .firstMatch(catalogScript)![1]!
         .replaceAll(r'\\', '\\');
-    final ctx = SecurityContext()
-      ..useCertificateChain(p.join(tlsDir!, 'ca.pem'))
-      ..usePrivateKey(p.join(tlsDir, 'private.pem'));
+    final ctx = await testServerTls(tlsDir!);
     final api = await HttpServer.bindSecure(
       InternetAddress.loopbackIPv4,
       0,

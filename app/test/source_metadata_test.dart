@@ -12,35 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pointycastle/export.dart' as pc;
 
-Future<void> _openssl(List<String> args, Directory dir) async {
-  final result = await Process.run('openssl', args, workingDirectory: dir.path);
-  if (result.exitCode != 0) throw StateError('openssl: ${result.stderr}');
-}
-
-Future<SecurityContext> _galleryTls(String caDir) async {
-  final dir = await Directory.systemTemp.createTemp('eh-gallery-cert-');
-  try {
-    await _openssl([
-      'req', '-new', '-newkey', 'rsa:2048', '-nodes',
-      '-subj', '/CN=e-hentai.org', '-keyout', 'key.pem', '-out', 'leaf.csr',
-    ], dir);
-    await File(p.join(dir.path, 'leaf.ext')).writeAsString(
-      'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n'
-      'subjectAltName=DNS:e-hentai.org,DNS:exhentai.org\n',
-    );
-    await _openssl([
-      'x509', '-req', '-in', 'leaf.csr',
-      '-CA', p.join(caDir, 'ca.pem'), '-CAkey', p.join(caDir, 'private.pem'),
-      '-set_serial', DateTime.now().microsecondsSinceEpoch.toString(), '-days', '1',
-      '-extfile', 'leaf.ext', '-out', 'leaf.pem',
-    ], dir);
-    return SecurityContext()
-      ..useCertificateChain(p.join(dir.path, 'leaf.pem'))
-      ..usePrivateKey(p.join(dir.path, 'key.pem'));
-  } finally {
-    await dir.delete(recursive: true);
-  }
-}
+import 'support/tls_server.dart';
 
 String _jmCiphertext(String secret, Object payload) {
   final key = utf8.encode(md5.convert(utf8.encode(secret)).toString());
@@ -78,7 +50,10 @@ void main() {
   Future<void> Function(HttpRequest)? jmEndpoint;
 
   final tlsDir = Platform.environment['EH2PDF_VENERA_TEST_TLS_DIR'];
-  late final galleryContext = _galleryTls(tlsDir!);
+  late final galleryContext = testServerTls(
+    tlsDir!,
+    subjectAltNames: const ['DNS:e-hentai.org', 'DNS:exhentai.org'],
+  );
 
   Future<String> galleryFixture() async {
     if (tlsDir != null) {

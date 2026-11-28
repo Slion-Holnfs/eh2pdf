@@ -11,6 +11,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'support/tls_server.dart';
+
 void main() {
   final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK'];
   testWidgets(
@@ -246,9 +248,7 @@ void main() {
       final tls = Platform.environment['EH2PDF_VENERA_TEST_TLS_DIR'];
       if (tls != null) {
         final api = await tester.runAsync(() async {
-          final context = SecurityContext()
-            ..useCertificateChain(p.join(tls, 'ca.pem'))
-            ..usePrivateKey(p.join(tls, 'private.pem'));
+          final context = await testServerTls(tls);
           final api = await HttpServer.bindSecure(
             InternetAddress.loopbackIPv4,
             0,

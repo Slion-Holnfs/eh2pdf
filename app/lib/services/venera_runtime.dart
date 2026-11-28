@@ -264,9 +264,13 @@ function installWnacgBrowser(source) {
 }
 const storedSetting = ComicSource.prototype.loadSetting;
 ComicSource.prototype.loadSetting = function(key) {
-  const value = storedSetting.call(this, key) ?? this.settings?.[key]?.default;
+  // Some catalogs replace a setting definition with the value published by
+  // their API during init. An explicit account setting still takes priority.
+  const field = this.settings?.[key];
+  const fallback = field != null && typeof field === 'object' ? field.default : field;
+  const value = storedSetting.call(this, key) ?? fallback;
   if (officialPicacg && key === 'base_url' && typeof value === 'string') {
-    return (value.trim() || this.settings[key].default).replace(/\/+$/, '');
+    return (value.trim() || String(fallback ?? '')).replace(/\/+$/, '');
   }
   return value;
 };

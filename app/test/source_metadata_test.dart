@@ -618,6 +618,17 @@ void main() {
 
   final officialScripts =
       Platform.environment['EH2PDF_VENERA_TEST_LOGIN_SOURCES'];
+  test('source init can replace a setting definition with its live default', () async {
+    final s = fixture('live_default', '''
+      settings = {host:{type:'input',title:'host',default:'initial.test'}};
+      init() { this.settings.host = 'published.test'; }
+      comic = {loadInfo:() => new ComicDetails({title:this.loadSetting('host')})};
+    ''');
+    expect((await library.detailsById(s, '1')).title, 'published.test');
+    await library.saveSettings(s, {'host': 'chosen.test'});
+    expect((await library.detailsById(s, '1')).title, 'chosen.test');
+  }, skip: sdk == null);
+
   test('Komga exports all detail tags after its twelve-tag list preview', () async {
     final url = Uri.parse(defaultVeneraIndex).resolve('komga.js').toString();
     final s = VeneraSource('komga', 'Komga', 'fixture', url);

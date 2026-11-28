@@ -6,12 +6,21 @@ use std::sync::{Arc, Mutex};
 use std::task::{ready, Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+#[path = "status.rs"]
+mod status;
+
 type Names = HashMap<HeaderName, VecDeque<String>>;
+
+#[derive(Default)]
+struct Fields {
+    names: Mutex<Option<Names>>,
+    status: status::StatusLine,
+}
 
 /// The HTTP/1 sender installs the spellings after taking exclusive ownership
 /// of a ready connection. HTTP/2 always uses lowercase names.
 #[derive(Clone, Default)]
-pub(super) struct Spellings(Arc<Mutex<Option<Names>>>);
+pub(super) struct Spellings(Arc<Fields>);
 
 impl Spellings {
     pub(super) fn set(&self, values: Vec<(HeaderName, String)>) {
@@ -23,7 +32,12 @@ impl Spellings {
                 names.entry(key).or_default().push_back(spelling);
             }
         }
-        *self.0.lock().unwrap() = (!names.is_empty()).then_some(names);
+        *self.0.names.lock().unwrap() = (!names.is_empty()).then_some(names);
+        self.0.status.start();
+    }
+
+    pub(super) fn restore_reason<B>(&self, response: &mut http::Response<B>) {
+        self.0.status.restore(response);
     }
 }
 
@@ -103,7 +117,11 @@ impl<T: AsyncRead + Unpin> AsyncRead for SpelledIo<T> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_read(cx, buf)
+        let this = self.get_mut();
+        let start = buf.filled().len();
+        ready!(Pin::new(&mut this.io).poll_read(cx, buf))?;
+        this.spellings.0.status.observe(&buf.filled()[start..]);
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -138,11 +156,18 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for SpelledIo<T> {
             return Poll::Ready(Ok(0));
         }
         if this.head.is_none() {
-            this.head = this.spellings.0.lock().unwrap().take().map(|names| Head {
-                names,
-                bytes: Vec::new(),
-                matched: 0,
-            });
+            this.head = this
+                .spellings
+                .0
+                .names
+                .lock()
+                .unwrap()
+                .take()
+                .map(|names| Head {
+                    names,
+                    bytes: Vec::new(),
+                    matched: 0,
+                });
         }
         let Some(head) = this.head.as_mut() else {
             return Pin::new(&mut this.io).poll_write(cx, buf);

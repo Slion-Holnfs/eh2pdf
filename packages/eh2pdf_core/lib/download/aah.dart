@@ -38,6 +38,10 @@ class AahArchiveGoneException extends AahException {
   AahArchiveGoneException() : super('归档下载链接已过期(404/410)');
 }
 
+class _AahArchivePolicyException extends AahException {
+  _AahArchivePolicyException(super.message);
+}
+
 class AahParseResult {
   const AahParseResult({
     required this.cached,
@@ -234,6 +238,8 @@ class AahClient {
         // 过期链接不是瞬时断流；立即交给上层重新 parse，避免对同一
         // 404/410 地址进行 2/4/8 秒的无意义重试。
         rethrow;
+      } on _AahArchivePolicyException {
+        rethrow;
       } catch (e, st) {
         lastError = e;
         if (attempt >= _maxDownloadRetries) rethrow;
@@ -261,7 +267,7 @@ class AahClient {
     int? rangeEnd;
     for (var hop = 0; hop < 8; hop++) {
       if (!_isDownloadableUri(current)) {
-        throw AahException('归档重定向到了非预期 HTTPS 地址: $current');
+        throw _AahArchivePolicyException('归档重定向到了非预期 HTTPS 地址: $current');
       }
       final Response<ResponseBody> resp;
       try {
@@ -354,7 +360,7 @@ class AahClient {
       }
       if (total > maxArchiveBytes) {
         await _drain(body);
-        throw AahException('归档超过安全大小上限');
+        throw _AahArchivePolicyException('归档超过安全大小上限');
       }
 
       // 流式写入临时文件(206 时追加;200 从头时截断)
@@ -369,7 +375,7 @@ class AahClient {
           }
           downloaded += chunk.length;
           if (downloaded > maxArchiveBytes) {
-            throw AahException('归档超过安全大小上限');
+            throw _AahArchivePolicyException('归档超过安全大小上限');
           }
           if (total > 0 && downloaded > total) {
             throw AahException('归档下载内容超过声明大小');
@@ -384,7 +390,7 @@ class AahClient {
       final done = total > 0 ? downloaded >= total : downloaded > 0;
       return (total: total, done: done);
     }
-    throw AahException('归档重定向次数过多: $initial');
+    throw _AahArchivePolicyException('归档重定向次数过多: $initial');
   }
 
   /// 归档下载地址校验(参考 JHenTai:不做 DNS 解析校验——DNS 结果受

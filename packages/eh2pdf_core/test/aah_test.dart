@@ -5,9 +5,12 @@ import 'package:dio/dio.dart';
 import 'package:test/test.dart';
 
 class _AahAdapter implements HttpClientAdapter {
+  int requests = 0;
+
   @override
   Future<ResponseBody> fetch(RequestOptions options,
       Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    requests++;
     if (options.path.endsWith('/start')) {
       return ResponseBody.fromBytes(const [1], 302,
           headers: {
@@ -115,12 +118,14 @@ void main() {
   });
 
   test('重定向再次校验公网地址,禁止跳入环回地址', () async {
-    final aah = AahClient(dio: Dio()..httpClientAdapter = _AahAdapter());
+    final adapter = _AahAdapter();
+    final aah = AahClient(dio: Dio()..httpClientAdapter = adapter);
     // 重定向目标为字面环回 IP → 仍拒绝(字面 IP 私网检查保留)
     await expectLater(
       aah.downloadArchive('https://archive.example/start'),
       throwsA(isA<AahException>()),
     );
+    expect(adapter.requests, 1);
   });
 
   test('取消令牌已取消 → DownloadInterrupt(立即中止,不重试)', () async {

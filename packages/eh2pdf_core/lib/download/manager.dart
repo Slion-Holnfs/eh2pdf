@@ -9,7 +9,6 @@ library;
 import '../diagnostics.dart';
 import '../storage/credential_vault.dart';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
@@ -200,7 +199,7 @@ class DownloadManager {
     void Function(double frac, String text)? onArchiveProgress,
     CancelToken? cancelToken,
   }) async {
-    final zip = await archiver.download(
+    final zip = await archiver.downloadToFile(
       session: session,
       limiter: limiter,
       gid: u.gid,
@@ -209,27 +208,20 @@ class DownloadManager {
       site: u.site,
       cancelToken: cancelToken,
       onBytes: _bytesReporter(onArchiveProgress),
-      partPath: p.join(cacheRoot, '${u.gid}', '.official-$dltype.part'),
+      part: File(p.join(cacheRoot, '${u.gid}', '.official-$dltype.part')),
       concurrency: archiveConcurrency.clamp(1, 16),
     );
     late final List<String> paths;
     try {
-      paths = await Unpacker().unpackToCache(
+      paths = await Unpacker().unpackSourceFile(
         zip,
-        u.gid,
-        cacheRoot,
+        zip.parent,
+        galleryId: u.gid,
         expectCount: meta.filecount,
       );
-    } catch (_) {
-      _cleanupFile(p.join(cacheRoot, '${u.gid}', '.official-$dltype.part'));
-      rethrow;
+    } finally {
+      _cleanupFile(zip.path);
     }
-    // 断点文件成功后清理(失败/取消时保留供续传)
-    try {
-      final part =
-          File(p.join(cacheRoot, '${u.gid}', '.official-$dltype.part'));
-      if (part.existsSync()) part.deleteSync();
-    } catch (_) {}
     return DownloadResult(imagePaths: paths, provenance: 'official($dltype)');
   }
 
@@ -332,12 +324,12 @@ class DownloadManager {
         resumed = true;
       }
 
-      Uint8List zip;
+      File zip;
       try {
-        zip = await aahClient.downloadArchive(url,
+        zip = await aahClient.downloadArchiveToFile(url,
             cancelToken: cancelToken,
             onBytes: onBytes,
-            partPath: partPath,
+            part: File(partPath),
             concurrency: archiveConcurrency.clamp(1, 16));
       } on DownloadInterrupt {
         rethrow;
@@ -354,27 +346,24 @@ class DownloadManager {
         );
         url = parsed.downloadUrl(dltype);
         await _writeResumeUrl(statePath, u, meta, url);
-        zip = await aahClient.downloadArchive(url,
+        zip = await aahClient.downloadArchiveToFile(url,
             cancelToken: cancelToken,
             onBytes: onBytes,
-            partPath: partPath,
+            part: File(partPath),
             concurrency: archiveConcurrency.clamp(1, 16));
       }
       late final List<String> paths;
       try {
-        paths = await Unpacker().unpackToCache(
+        paths = await Unpacker().unpackSourceFile(
           zip,
-          u.gid,
-          cacheRoot,
+          zip.parent,
+          galleryId: u.gid,
           expectCount: meta.filecount,
         );
-      } catch (_) {
+      } finally {
         _cleanupFile(partPath);
         _cleanupFile(statePath);
-        rethrow;
       }
-      _cleanupFile(partPath);
-      _cleanupFile(statePath);
       pool!.reportSuccess(key);
       final detail =
           resumed ? '断点续传' : (parsed?.cached == true ? '缓存命中' : '新解析');

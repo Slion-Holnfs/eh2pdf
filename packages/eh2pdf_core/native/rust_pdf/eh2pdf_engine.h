@@ -137,6 +137,12 @@ engine_append_jpeg (
     slice_mut_uint8_t error);
 
 /** <No documentation available> */
+uint32_t
+engine_crc32 (
+    uint32_t previous,
+    slice_ref_uint8_t bytes);
+
+/** <No documentation available> */
 int32_t
 engine_encrypt_pdf_cbc (
     slice_ref_uint8_t key,

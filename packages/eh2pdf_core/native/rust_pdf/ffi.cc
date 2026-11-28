@@ -8,6 +8,11 @@
 #define EH_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
+EH_EXPORT uint32_t eh2pdf_crc32(uint32_t previous, const uint8_t* bytes, size_t length) {
+  if (!bytes || length == 0) return previous;
+  return engine_crc32(previous, {bytes, length});
+}
+
 EH_EXPORT int32_t eh2pdf_pdf_probe(const char* input, ImageInfo_t* info,
                                    uint8_t* error, size_t capacity) {
   if (!input || !info || !error) return -1;

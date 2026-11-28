@@ -10,12 +10,25 @@ import 'package:path/path.dart' as p;
 
 import '../magic.dart';
 import '../staged_files.dart';
+import 'archive_crc.dart';
 
 /// 校验 ZIP 头与中央目录结构，不在下载线程中提前解压整包。
 /// 条目 CRC 在紧接其后的解包流程中逐项校验，避免归档路径重复解压。
 void validateZipStructure(Uint8List zipBytes) {
-  final archive = ar.ZipDecoder().decodeBytes(zipBytes);
-  if (archive.files.where((entry) => entry.isFile).isEmpty) {
+  _checkEntries(ar.ZipDecoder().decodeBytes(zipBytes));
+}
+
+Future<void> validateZipFile(File part) => Isolate.run(() {
+  final input = ar.InputFileStream(part.path);
+  try {
+    _checkEntries(ar.ZipDecoder().decodeStream(input));
+  } finally {
+    input.closeSync();
+  }
+});
+
+void _checkEntries(ar.Archive archive) {
+  if (!archive.files.any((entry) => entry.isFile)) {
     throw StateError('归档内没有文件');
   }
 }
@@ -81,13 +94,16 @@ class Unpacker {
   }
 
   /// Reads a source archive from disk and writes only generated image names.
-  Future<List<String>> unpackSourceFile(File zip, Directory directory) {
+  Future<List<String>> unpackSourceFile(File zip, Directory directory, {
+    int? galleryId,
+    int? expectCount,
+  }) {
     final limit = maxTotalBytes;
     return Isolate.run(() async {
       final stream = ar.InputFileStream(zip.path);
       try {
-        return await _unpackArchive(
-            ar.ZipDecoder().decodeStream(stream), directory, null, null, limit);
+        return await _unpackArchive(ar.ZipDecoder().decodeStream(stream),
+            directory, galleryId, expectCount, limit);
       } finally {
         stream.closeSync();
       }
@@ -150,7 +166,7 @@ Future<List<String>> _unpackArchive(ar.Archive archive, Directory dir, int? gid,
           if (actualTotal > maxTotalBytes) {
             throw StateError('归档实际解压内容超出安全上限(${maxTotalBytes >> 30}GB)');
           }
-          if (file.crc32 != null && ar.getCrc32(bytes) != file.crc32) {
+          if (file.crc32 != null && archiveCrc32(bytes) != file.crc32) {
             throw StateError('归档校验失败：${file.name} CRC-32 不一致');
           }
           if (!imageExtensions.contains(p.extension(file.name).toLowerCase()) ||

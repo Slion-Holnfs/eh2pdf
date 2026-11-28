@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as ar;
+import 'package:eh2pdf_core/download/archive_crc.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -22,6 +23,29 @@ final _webp = Uint8List.fromList(
     [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x00]);
 
 void main() {
+  test('ZIP CRC preserves offsets and chains across native chunks', () {
+    final source = Uint8List(200000);
+    for (var i = 0; i < source.length; i++) {
+      source[i] = (i * 37) ^ (i >> 8);
+    }
+    for (final size in [0, 1, 65535, 65536, 65537, 190000]) {
+      final view = Uint8List.sublistView(source, 5, 5 + size);
+      expect(archiveCrc32(view), ar.getCrc32(view));
+    }
+  });
+
+  test('file-backed gallery extraction keeps EH numbering and file order', () async {
+    final dir = await Directory.systemTemp.createTemp('archive_file_order_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final zip = File(p.join(dir.path, 'archive.part'));
+    await zip.writeAsBytes(_zip({'42-2.jpg': _jpg, '42-1.png': _png}));
+    final paths = await Unpacker().unpackSourceFile(zip, dir,
+        galleryId: 42, expectCount: 2);
+    expect(paths.map(p.basename), ['001.png', '002.jpg']);
+    expect(File(paths.first).readAsBytesSync(), _png);
+    expect(zip.existsSync(), isTrue);
+  });
+
   test('兼容官方与 AAH 的多种归档页码命名', () {
     expect(parsePageNumber('001.jpg', expectCount: 20), 1);
     expect(parsePageNumber('01_hash.jpg', expectCount: 20), 1);

@@ -1,7 +1,40 @@
 /// 归档流式请求的独立生命周期：停止读响应必须同时终止底层传输。
 library;
 
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
+
+/// The byte-returning API also serves callers without a resume file. Keep
+/// its temporary archive and any range segments together for cleanup.
+Future<Uint8List> readDownloadedArchive(
+  String? partPath,
+  Future<File> Function(File part) download,
+) async {
+  if (partPath != null) return (await download(File(partPath))).readAsBytes();
+  final dir = await Directory.systemTemp.createTemp('eh2pdf-archive-');
+  try {
+    final archive = await download(File.fromUri(dir.uri.resolve('archive.part')));
+    return await archive.readAsBytes();
+  } finally {
+    await dir.delete(recursive: true);
+  }
+}
+
+bool hasZipSignature(File part) {
+  final header = archivePrefix(part, 4);
+  return header.length == 4 && header[0] == 0x50 && header[1] == 0x4b;
+}
+
+Uint8List archivePrefix(File part, int length) {
+  final input = part.openSync();
+  try {
+    return input.readSync(length);
+  } finally {
+    input.closeSync();
+  }
+}
 
 final _bodyTokens = Expando<CancelToken>('archive request token');
 

@@ -132,6 +132,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "cbc",
+ "crc32fast",
  "fast_image_resize",
  "flate2",
  "getrandom",

@@ -86,6 +86,13 @@ fn report<T>(
 }
 
 #[ffi_export]
+fn engine_crc32(previous: u32, bytes: c_slice::Ref<'_, u8>) -> u32 {
+    let mut hash = crc32fast::Hasher::new_with_initial(previous);
+    hash.update(bytes.as_slice());
+    hash.finalize()
+}
+
+#[ffi_export]
 fn engine_probe_image(
     path: char_p::Ref<'_>,
     out: &mut ImageInfo,

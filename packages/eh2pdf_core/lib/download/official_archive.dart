@@ -75,15 +75,37 @@ class OfficialArchiver {
     void Function(int received, int? total)? onBytes,
     String? partPath,
     int concurrency = 1,
+  }) => readDownloadedArchive(partPath, (part) => downloadToFile(
+        session: session,
+        limiter: limiter,
+        gid: gid,
+        token: token,
+        dltype: dltype,
+        site: site,
+        cancelToken: cancelToken,
+        onBytes: onBytes,
+        part: part,
+        concurrency: concurrency,
+      ));
+
+  Future<File> downloadToFile({
+    required EhSession session,
+    required RateLimiter limiter,
+    required int gid,
+    required String token,
+    required String dltype,
+    EhSite site = EhSite.ehentai,
+    CancelToken? cancelToken,
+    void Function(int received, int? total)? onBytes,
+    required File part,
+    int concurrency = 1,
   }) async {
     final url = 'https://${site.host}/archiver.php?gid=$gid&token=$token';
     final initial = Uri.parse(url);
     if (!isAllowedEhSiteUri(initial)) {
       throw OfficialArchiveException('官方归档地址不在 EH/EX HTTPS 白名单内');
     }
-    final part = File(partPath ??
-        '${Directory.systemTemp.path}/eh2pdf_official_${DateTime.now().microsecondsSinceEpoch}.part');
-    if (partPath != null) part.parent.createSync(recursive: true);
+    await part.parent.create(recursive: true);
     // 旧版本可能把 "Locating archive server..." 准备页写进 .part。
     // 这种文件绝不能拿来发 Range，否则新的任务也会被同一缓存持续污染。
     await _discardInvalidPart(part);
@@ -101,7 +123,7 @@ class OfficialArchiver {
         );
         if (concurrency > 1) {
           try {
-            return await downloadParallelArchive(
+            return await downloadParallelArchiveToFile(
               dio: _dio,
               initial: downloadUri,
               part: part,
@@ -237,13 +259,6 @@ class OfficialArchiver {
       if (error.type == DioExceptionType.cancel)
         throw const DownloadInterrupt();
       rethrow;
-    } finally {
-      // 未传 partPath 的临时缓冲:用后即删(显式 partPath = 断点文件,保留)
-      if (partPath == null && part.existsSync()) {
-        try {
-          part.deleteSync();
-        } catch (_) {}
-      }
     }
   }
 
@@ -387,19 +402,19 @@ class OfficialArchiver {
     }
   }
 
-  /// 读 .part 校验 ZIP 魔数并返回字节;非 ZIP 时按错误页文本上抛。
-  Uint8List _finalize(
+  File _finalize(
       File part, int written, void Function(int received, int? total)? onBytes,
       {int? total}) {
-    final bytes = part.readAsBytesSync();
-    onBytes?.call(bytes.length, total ?? bytes.length);
-    if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+    onBytes?.call(written, total ?? written);
+    if (!hasZipSignature(part)) {
+      // A node can return an arbitrarily large error body in place of a ZIP.
+      final bytes = archivePrefix(part, 256 * 1024);
       final raw = utf8.decode(bytes, allowMalformed: true);
       if (_isPreparingPage(raw)) throw const _ArchivePreparing();
       final text = _extractErrorText(bytes);
       throw OfficialArchiveException(text.isEmpty ? '官方归档失败(未知原因)' : text);
     }
-    return bytes;
+    return part;
   }
 
   Future<Response<ResponseBody>> _post(Uri uri, Object data,

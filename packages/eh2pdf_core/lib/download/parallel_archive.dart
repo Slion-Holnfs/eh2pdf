@@ -37,6 +37,26 @@ Future<Uint8List> downloadParallelArchive({
   void Function(int received, int? total)? onBytes,
   int segmentBytes = _segmentBytes,
 }) async {
+  final file = await downloadParallelArchiveToFile(
+    dio: dio, initial: initial, part: part, concurrency: concurrency,
+    maxBytes: maxBytes, headersFor: headersFor, isAllowed: isAllowed,
+    cancelToken: cancelToken, onBytes: onBytes, segmentBytes: segmentBytes,
+  );
+  return file.readAsBytes();
+}
+
+Future<File> downloadParallelArchiveToFile({
+  required Dio dio,
+  required Uri initial,
+  required File part,
+  required int concurrency,
+  required int maxBytes,
+  required ArchiveHeaders headersFor,
+  required ArchiveUriValidator isAllowed,
+  CancelToken? cancelToken,
+  void Function(int received, int? total)? onBytes,
+  int segmentBytes = _segmentBytes,
+}) async {
   if (concurrency <= 1) throw const ParallelArchiveUnsupported();
   if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
   late final ({Uri uri, int total}) probe;
@@ -210,9 +230,8 @@ Future<Uint8List> downloadParallelArchive({
   if (await part.length() != total) {
     throw StateError('归档合并大小不一致：${await part.length()}/$total');
   }
-  final bytes = await part.readAsBytes();
   try {
-    validateZipStructure(bytes);
+    await validateZipFile(part);
   } catch (_) {
     await _clearSegments(part);
     await part.writeAsBytes(const [], flush: true);
@@ -220,7 +239,7 @@ Future<Uint8List> downloadParallelArchive({
   }
   await _clearSegments(part);
   onBytes?.call(total, total);
-  return bytes;
+  return part;
 }
 
 Future<({Uri uri, int total})> _probe({

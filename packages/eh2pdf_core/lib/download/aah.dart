@@ -172,20 +172,32 @@ class AahClient {
     void Function(int received, int? total)? onBytes,
     String? partPath,
     int concurrency = 1,
+  }) => readDownloadedArchive(partPath, (part) => downloadArchiveToFile(
+        url,
+        part: part,
+        cancelToken: cancelToken,
+        onBytes: onBytes,
+        concurrency: concurrency,
+      ));
+
+  Future<File> downloadArchiveToFile(
+    String url, {
+    required File part,
+    CancelToken? cancelToken,
+    void Function(int received, int? total)? onBytes,
+    int concurrency = 1,
   }) async {
     final parsed = Uri.tryParse(url);
     if (parsed == null || !_isDownloadableUri(parsed)) {
       throw AahException('归档下载地址异常(仅允许 https 地址): $url');
     }
-    final tmp = File(partPath ??
-        '${Directory.systemTemp.path}/eh2pdf_aah_${DateTime.now().microsecondsSinceEpoch}.part');
-    if (partPath != null) tmp.parent.createSync(recursive: true);
+    await part.parent.create(recursive: true);
     if (concurrency > 1) {
       try {
-        return await downloadParallelArchive(
+        return await downloadParallelArchiveToFile(
           dio: _dio,
           initial: parsed,
-          part: tmp,
+          part: part,
           concurrency: concurrency,
           maxBytes: maxArchiveBytes,
           headersFor: (_) => const {},
@@ -199,58 +211,46 @@ class AahClient {
     }
     // 断点续传:已存在的分片大小作为起始偏移(修复:此前恒为 0,
     // 恢复任务时未带 Range,整包重下,断点续传实测失效)
-    await restoreArchivePrefix(tmp);
-    var downloaded = tmp.existsSync() ? tmp.lengthSync() : 0;
+    await restoreArchivePrefix(part);
     int? total;
-    try {
-      var attempt = 0;
-      Object? lastError;
-      while (attempt < _maxDownloadRetries) {
-        attempt++;
-        downloaded = await tmp.exists() ? await tmp.length() : 0;
-        try {
-          final result = await _downloadOnce(
-              parsed, tmp, downloaded, total, cancelToken, onBytes);
-          downloaded = result.downloaded;
-          total = result.total;
-          if (result.done) {
-            final bytes = await tmp.readAsBytes();
-            if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
-              throw AahException('归档下载内容不是 ZIP');
-            }
-            return bytes;
+    var attempt = 0;
+    Object? lastError;
+    while (attempt < _maxDownloadRetries) {
+      attempt++;
+      final downloaded = await part.exists() ? await part.length() : 0;
+      try {
+        final result = await _downloadOnce(
+            parsed, part, downloaded, total, cancelToken, onBytes);
+        total = result.total;
+        if (result.done) {
+          if (!hasZipSignature(part)) {
+            throw AahException('归档下载内容不是 ZIP');
           }
-        } on DownloadInterrupt {
-          rethrow; // 取消/暂停:立即中止,.part 保留供续传
-        } on AahArchiveGoneException {
-          // 过期链接不是瞬时断流；立即交给上层重新 parse，避免对同一
-          // 404/410 地址进行 2/4/8 秒的无意义重试。
-          rethrow;
-        } catch (e, st) {
-          lastError = e;
-          if (attempt >= _maxDownloadRetries) rethrow;
-          Diagnostics.log('warning', 'download/aah',
-              '重试归档下载 ${attempt + 1}/$_maxDownloadRetries',
-              error: e, stackTrace: st);
-          // 退避后继续:已下载字节保留在 tmp,下轮带 Range 续传
-          await Future<void>.delayed(
-              Duration(seconds: (2 << (attempt - 1)).clamp(2, 16)));
+          return part;
         }
-      }
-      throw AahException('归档下载失败: $lastError');
-    } finally {
-      // 未传 partPath 的临时缓冲:用后即删(显式 partPath = 断点文件,保留)
-      if (partPath == null) {
-        try {
-          await tmp.delete();
-        } catch (_) {}
+      } on DownloadInterrupt {
+        rethrow; // 取消/暂停:立即中止,.part 保留供续传
+      } on AahArchiveGoneException {
+        // 过期链接不是瞬时断流；立即交给上层重新 parse，避免对同一
+        // 404/410 地址进行 2/4/8 秒的无意义重试。
+        rethrow;
+      } catch (e, st) {
+        lastError = e;
+        if (attempt >= _maxDownloadRetries) rethrow;
+        Diagnostics.log('warning', 'download/aah',
+            '重试归档下载 ${attempt + 1}/$_maxDownloadRetries',
+            error: e, stackTrace: st);
+        // 退避后继续:已下载字节保留在 part,下轮带 Range 续传
+        await Future<void>.delayed(
+            Duration(seconds: (2 << (attempt - 1)).clamp(2, 16)));
       }
     }
+    throw AahException('归档下载失败: $lastError');
   }
 
   /// 单次下载尝试:处理重定向与 Range 续传。
   /// [downloaded]/[total] 为本轮开始时的进度;[result.done] 为 true 时完整。
-  Future<({int downloaded, int? total, bool done})> _downloadOnce(
+  Future<({int? total, bool done})> _downloadOnce(
       Uri initial,
       File tmp,
       int downloaded,
@@ -298,7 +298,7 @@ class AahClient {
             '');
         if (resp.data != null) await _drain(resp.data!);
         if (serverTotal == downloaded) {
-          return (downloaded: downloaded, total: downloaded, done: true);
+          return (total: downloaded, done: true);
         }
         throw const ArchiveResumeException('服务器拒绝已有归档断点（HTTP 416）');
       }
@@ -367,11 +367,14 @@ class AahClient {
           if (cancelToken?.isCancelled ?? false) {
             throw const DownloadInterrupt();
           }
-          sink.writeFromSync(chunk);
           downloaded += chunk.length;
+          if (downloaded > maxArchiveBytes) {
+            throw AahException('归档超过安全大小上限');
+          }
           if (total > 0 && downloaded > total) {
             throw AahException('归档下载内容超过声明大小');
           }
+          sink.writeFromSync(chunk);
           onBytes?.call(downloaded, total);
         }
       } finally {
@@ -379,7 +382,7 @@ class AahClient {
       }
       // 完成判定:声明大小有效时按大小;否则视为读到流结束即完成
       final done = total > 0 ? downloaded >= total : downloaded > 0;
-      return (downloaded: downloaded, total: total, done: done);
+      return (total: total, done: done);
     }
     throw AahException('归档重定向次数过多: $initial');
   }

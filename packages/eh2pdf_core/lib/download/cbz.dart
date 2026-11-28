@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import '../models.dart';
 import '../tags/db.dart';
 import '../tags/translate.dart';
+import 'archive_crc.dart';
 
 /// XML 文本转义。
 String escapeXml(String s) => s
@@ -141,6 +142,13 @@ String buildComicInfoXml({
   return b.toString();
 }
 
+// The exporter only adds in-memory, uncompressed entries. The ZIP encoder
+// still owns offsets, ZIP64 and directory generation.
+class _CbzEncoder extends ar.ZipEncoder {
+  @override
+  int getFileCrc32(ar.ArchiveFile file) => archiveCrc32(file.content);
+}
+
 class CbzExporter {
   const CbzExporter._();
 
@@ -162,7 +170,7 @@ class CbzExporter {
       final temp = File(p.join(staging.path, 'output.cbz'));
       final output = ar.OutputFileStream(temp.path);
       try {
-        final encoder = ar.ZipEncoder()..startEncode(output);
+        final encoder = _CbzEncoder()..startEncode(output);
         if (meta != null) {
           final xml = utf8.encode(buildComicInfoXml(
               meta: meta, pageCount: imagePaths.length, tagDb: tagDb));

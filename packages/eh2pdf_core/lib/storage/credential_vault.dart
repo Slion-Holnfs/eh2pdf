@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
@@ -8,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'package:pointycastle/export.dart';
 
 import 'system_vault.dart';
+
+part 'native_vault.dart';
 
 class VaultException implements Exception {
   const VaultException(this.message);
@@ -26,26 +29,16 @@ Uint8List _random(int length) {
   return Uint8List.fromList(List.generate(length, (_) => rng.nextInt(256)));
 }
 
-Uint8List _crypt(bool encrypt, Uint8List key, Uint8List nonce, String label,
-    Uint8List input) {
-  final cipher = GCMBlockCipher(AESEngine())
-    ..init(
-        encrypt,
-        AEADParameters(KeyParameter(key), 128, nonce,
-            Uint8List.fromList(utf8.encode('org.slion.eh2pdf/v1/$label'))));
-  return cipher.process(input);
-}
-
 String _seal(Uint8List key, String label, Uint8List value) {
-  final nonce = _random(12);
-  return base64Encode([...nonce, ..._crypt(true, key, nonce, label, value)]);
+  return _withVaultRecord(key, label, _random(12), value, encrypt: true,
+      consume: base64Encode);
 }
 
 Uint8List _open(Uint8List key, String label, String value) {
   try {
     final bytes = base64Decode(value);
-    return _crypt(false, key, Uint8List.sublistView(bytes, 0, 12), label,
-        Uint8List.sublistView(bytes, 12));
+    return _withVaultRecord(key, label, Uint8List.sublistView(bytes, 0, 12),
+        Uint8List.sublistView(bytes, 12), encrypt: false, consume: Uint8List.fromList);
   } catch (_) {
     throw const VaultException('凭据认证失败，请检查解锁凭据及加密文件');
   }
@@ -190,16 +183,28 @@ class CredentialVault {
     }
   }
 
-  static String encrypt(String text, String label) =>
-      '$prefix${_seal(_key ?? (throw const VaultException('凭据库尚未解锁')), label, Uint8List.fromList(utf8.encode(text)))}';
+  static String encrypt(String text, String label) {
+    final key = _key ?? (throw const VaultException('凭据库尚未解锁'));
+    final bytes = utf8.encode(text);
+    try {
+      return '$prefix${_seal(key, label, bytes)}';
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
+  }
   static String decrypt(String text, String label) {
     if (!text.startsWith(prefix)) {
       if (text.startsWith('eh2pdf:enc:'))
         throw const VaultException('无法识别的加密格式');
       return text;
     }
-    return utf8.decode(_open(_key ?? (throw const VaultException('凭据库尚未解锁')),
-        label, text.substring(prefix.length)));
+    final bytes = _open(_key ?? (throw const VaultException('凭据库尚未解锁')),
+        label, text.substring(prefix.length));
+    try {
+      return utf8.decode(bytes);
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
   }
 
   static void atomicText(File file, String text) {

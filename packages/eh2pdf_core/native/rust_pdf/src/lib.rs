@@ -9,6 +9,7 @@ mod lossless;
 mod page;
 mod raster;
 mod unpack;
+mod vault;
 
 type Error = Box<dyn std::error::Error>;
 type Result<T> = std::result::Result<T, Error>;

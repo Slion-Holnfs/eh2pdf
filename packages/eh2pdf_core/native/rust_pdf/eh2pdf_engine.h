@@ -339,6 +339,31 @@ engine_validate_zip (
     slice_mut_uint8_t error);
 
 /** <No documentation available> */
+typedef struct VaultBuffer VaultBuffer_t;
+
+/** <No documentation available> */
+slice_mut_uint8_t
+engine_vault_bytes (
+    VaultBuffer_t * buffer);
+
+/** <No documentation available> */
+int32_t
+engine_vault_crypt (
+    VaultBuffer_t * buffer,
+    size_t aad_len,
+    uint8_t encrypt);
+
+/** <No documentation available> */
+void
+engine_vault_free (
+    VaultBuffer_t * buffer);
+
+/** <No documentation available> */
+VaultBuffer_t *
+engine_vault_new (
+    size_t size);
+
+/** <No documentation available> */
 int32_t
 engine_write_cbz (
     slice_ref_uint8_t output,

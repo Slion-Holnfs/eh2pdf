@@ -8,7 +8,11 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-aes = "0.8.4"
+aes = { version = "0.8.4", features = ["zeroize"] }
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "zeroize"] }
+# Enable erasure of the GCM authentication key in its underlying hash backends.
+ghash = { version = "0.5", default-features = false, features = ["zeroize"] }
+polyval = { version = "0.6", default-features = false, features = ["zeroize"] }
 cbc = "0.1.2"
 crc32fast = "1.5"
 safer-ffi = "0.1.13"

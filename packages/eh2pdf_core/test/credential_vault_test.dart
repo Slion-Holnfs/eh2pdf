@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:path/path.dart' as p;
+import 'package:pointycastle/export.dart' show AEADParameters, AESEngine, GCMBlockCipher, KeyParameter;
 import 'package:test/test.dart';
 
 void main() {
@@ -41,6 +42,39 @@ void main() {
     expect(
         () => CredentialVault.decrypt(
             '${CredentialVault.prefix}${base64Encode(bytes)}', 'account/one'),
+        throwsA(isA<VaultException>()));
+  });
+
+  test('v1 records interoperate with the original GCM encoder in both directions', () {
+    final key = Uint8List.fromList(List.generate(32, (i) => i));
+    CredentialVault.attach(key);
+    const label = 'profile/读者';
+    final aad = utf8.encode('org.slion.eh2pdf/v1/$label');
+    Uint8List legacy(bool encrypt, Uint8List nonce, Uint8List data) {
+      final cipher = GCMBlockCipher(AESEngine())
+        ..init(encrypt, AEADParameters(KeyParameter(key), 128, nonce, aad));
+      return cipher.process(data);
+    }
+
+    for (final text in ['', '密钥🔑', 'a' * 65537]) {
+      final plain = utf8.encode(text);
+      final nonce = Uint8List(12)..last = plain.length & 255;
+      final old = base64Encode([...nonce, ...legacy(true, nonce, plain)]);
+      expect(CredentialVault.decrypt('${CredentialVault.prefix}$old', label), text);
+
+      final stored = CredentialVault.encrypt(text, label);
+      final bytes = base64Decode(stored.substring(CredentialVault.prefix.length));
+      expect(bytes.length, 12 + plain.length + 16);
+      expect(legacy(false, Uint8List.sublistView(bytes, 0, 12),
+          Uint8List.sublistView(bytes, 12)), plain);
+      for (final length in [0, 11, 12, 27, bytes.length - 1]) {
+        final partial = base64Encode(Uint8List.sublistView(bytes, 0, length));
+        expect(() => CredentialVault.decrypt('${CredentialVault.prefix}$partial', label),
+            throwsA(isA<VaultException>()));
+      }
+    }
+    expect(CredentialVault.decrypt('legacy text', label), 'legacy text');
+    expect(() => CredentialVault.decrypt('eh2pdf:enc:2:record', label),
         throwsA(isA<VaultException>()));
   });
 

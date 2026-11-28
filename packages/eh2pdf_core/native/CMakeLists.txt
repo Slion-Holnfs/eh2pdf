@@ -17,7 +17,7 @@ elseif(UNIX AND NOT APPLE)
 endif()
 
 # Export the Dart ABI and link the Rust engine through its generated C header.
-add_library(eh2pdf_pdf SHARED rust_pdf/ffi.cc rust_pdf/cipher.cc)
+add_library(eh2pdf_pdf SHARED rust_pdf/ffi.cc rust_pdf/cipher.cc rust_pdf/vault.cc)
 target_compile_features(eh2pdf_pdf PRIVATE cxx_std_17)
 target_link_libraries(eh2pdf_pdf PRIVATE "${EH_RUST_PDF}")
 set_target_properties(eh2pdf_pdf PROPERTIES

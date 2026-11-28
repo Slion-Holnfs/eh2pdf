@@ -1,6 +1,6 @@
 # EH To PDF
 
-EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端与共享核心库。当前应用版本为 `1.12.1+42`。
+EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端与共享核心库。当前应用版本为 `1.12.2+43`。
 
 支持 Android、Linux 和 Windows。Linux 可构建 AppImage；Windows 工程已纳入仓库，但需在 Windows 主机上构建。
 
@@ -119,8 +119,8 @@ flutter run -d linux        # 或 windows / 已连接的 Android 设备
 
 ```bash
 cd app
-flutter build linux --release --no-tree-shake-icons
-flutter build apk --release --split-per-abi --no-tree-shake-icons
+flutter build linux --release
+flutter build apk --release --split-per-abi
 
 # 在仓库根目录运行；自动构建 Linux release 并封装 AppImage
 ./scripts/build_appimage.sh
@@ -128,11 +128,11 @@ flutter build apk --release --split-per-abi --no-tree-shake-icons
 
 AppImage 输出到 `app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage`。APK 输出到 Flutter 默认的 `app/build/app/outputs/flutter-apk/`，包含 `app-arm64-v8a-release.apk`、`app-armeabi-v7a-release.apk` 和 `app-x86_64-release.apk`，请按设备架构选择其中一个安装。发布归档安装包保留在仓库外，位于系统下载目录下的 `eh2pdf/releases`。
 
-本地源码构建 Flutter 客户端与 Dart 核心库需要 Go+cgo、稳定版 Rust/Cargo、C/C++ 工具链、CMake 3.22+ 与 Ninja。Windows 平台的 cgo 使用对应架构的 MinGW-w64 GCC（可通过 `CC` 设置），Rust 使用 MSVC。Android 平台需要 Android NDK 并执行 `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`。在开发机准备好上述工具后，Dart 构建钩子会自动编译并打包每个平台的原生库，首次拉取锁定的依赖需要网络。
+本地源码构建 Flutter 客户端与 Dart 核心库需要 Go 1.27.0 或更高（启用 cgo）、稳定版 Rust/Cargo、C/C++ 工具链、CMake 3.22+ 与 Ninja。Windows 平台的 cgo 使用对应架构的 MinGW-w64 GCC（可通过 `CC` 设置），Rust 使用 MSVC。Android 平台需要 Android NDK 并执行 `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`。在开发机准备好上述工具后，Dart 构建钩子会自动编译并打包每个平台的原生库，首次拉取锁定的依赖需要网络。
 
 构建 `ech_http` 原生 ECH 传输需要 CMake 3.22+ 和 Ninja。首次构建时需访问 GitHub Releases，用于下载并校验目标架构的依赖。
 
-Android release 签名前，复制 `app/android/key.properties.example` 为 `app/android/key.properties` 并填写仓库外部的 keystore 信息。不要提交签名文件或口令；丢失发布 keystore 后无法用同一签名升级已安装应用。
+Android 发布（release）签名可以让系统密钥管理器向构建进程注入 `EH2PDF_ANDROID_KEYSTORE`、`EH2PDF_ANDROID_KEY_ALIAS`、`EH2PDF_ANDROID_STORE_PASSWORD` 和 `EH2PDF_ANDROID_KEY_PASSWORD`，这样无需将密码写入磁盘；同时仍支持既有的 `app/android/key.properties` 方式（签名前复制 `app/android/key.properties.example` 为 `app/android/key.properties` 并填写仓库外部的 keystore 信息）。不要提交签名文件或口令；丢失发布 keystore 后无法用同一签名升级已安装应用。
 
 某些共享文件系统不支持 Flutter 插件使用的符号链接。遇到 `.plugin_symlinks` 错误时，将仓库同步到 ext4、NTFS 等原生文件系统后再构建。
 

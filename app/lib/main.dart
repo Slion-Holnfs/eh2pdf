@@ -6,8 +6,9 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
+
+import 'l10n/zh_localizations.dart';
 
 import 'platform/services.dart';
 import 'platform/network_route.dart';
@@ -166,7 +167,7 @@ class _Eh2pdfAppState extends State<Eh2pdfApp> with WidgetsBindingObserver {
             title: 'EH To PDF',
             locale: const Locale('zh', 'CN'),
             supportedLocales: const <Locale>[Locale('zh', 'CN')],
-            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            localizationsDelegates: ZhLocalizations.delegates,
             theme: AppTheme.light(
               colorScheme: appearance.dynamicColor ? lightDynamic : null,
               seedColor: appearance.themeSeedColor,

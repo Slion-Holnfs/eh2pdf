@@ -9,29 +9,46 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   const android = TargetPlatformVariant({TargetPlatform.android});
   const pasted = '测试文本';
+  late String clipboardText;
 
-  Future<void> longPressField(WidgetTester tester, Finder field) async {
+  Future<void> longPressField(
+    WidgetTester tester,
+    Finder field, {
+    String? initialText,
+    int offset = 2,
+  }) async {
     await tester.ensureVisible(field);
-    await tester.enterText(field, 'alpha beta gamma');
-    await tester.pumpAndSettle();
+    if (initialText != null) {
+      await tester.enterText(field, initialText);
+      await tester.pumpAndSettle();
+    }
     final editable = tester.state<EditableTextState>(
       find.descendant(of: field, matching: find.byType(EditableText)),
     );
     final render = editable.renderEditable;
-    final caret = render.getLocalRectForCaret(const TextPosition(offset: 2));
+    final caret = render.getLocalRectForCaret(TextPosition(offset: offset));
     await tester.longPressAt(render.localToGlobal(caret.center));
     await tester.pumpAndSettle();
   }
 
   setUp(() {
+    clipboardText = pasted;
     final binding = TestWidgetsFlutterBinding.ensureInitialized();
     binding.platformDispatcher.localesTestValue = const [Locale('en', 'US')];
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
-      (call) async => switch (call.method) {
-        'Clipboard.hasStrings' => {'value': true},
-        'Clipboard.getData' => {'text': pasted},
-        _ => null,
+      (call) async {
+        switch (call.method) {
+          case 'Clipboard.hasStrings':
+            return {'value': clipboardText.isNotEmpty};
+          case 'Clipboard.getData':
+            return {'text': clipboardText};
+          case 'Clipboard.setData':
+            clipboardText = (call.arguments as Map)['text'] as String;
+            return null;
+          default:
+            return null;
+        }
       },
     );
     addTearDown(() {
@@ -54,7 +71,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('settingsStorageTile')));
       await tester.pumpAndSettle();
       final field = find.widgetWithText(TextField, '输出目录');
-      await longPressField(tester, field);
+      await longPressField(tester, field, initialText: 'alpha beta gamma');
       for (final label in ['剪切', '复制', '粘贴', '全选']) {
         expect(find.text(label), findsOneWidget);
       }
@@ -63,6 +80,25 @@ void main() {
       await tester.tap(find.text('粘贴'));
       await tester.pumpAndSettle();
       expect(controller.text, '$pasted beta gamma');
+
+      await longPressField(
+        tester,
+        field,
+        offset: controller.text.indexOf('beta') + 1,
+      );
+      expect(controller.selection.textInside(controller.text), 'beta');
+      await tester.tap(find.text('复制'));
+      await tester.pumpAndSettle();
+      expect(clipboardText, 'beta');
+
+      await longPressField(
+        tester,
+        field,
+        offset: controller.text.indexOf('gamma') + 1,
+      );
+      await tester.tap(find.text('粘贴'));
+      await tester.pumpAndSettle();
+      expect(controller.text, '$pasted beta beta');
     },
     variant: android,
   );
@@ -83,7 +119,7 @@ void main() {
         matching: find.byType(TextField),
       );
       expect(tester.widget<TextField>(field).obscureText, isTrue);
-      await longPressField(tester, field);
+      await longPressField(tester, field, initialText: 'alpha beta gamma');
       expect(find.text('粘贴'), findsOneWidget);
       expect(find.text('剪切'), findsNothing);
       expect(find.text('复制'), findsNothing);

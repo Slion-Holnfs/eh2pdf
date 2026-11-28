@@ -1,12 +1,18 @@
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:eh2pdf_app/workers/coordinator_host.dart';
 
 import 'package:eh2pdf_app/services/venera_library.dart';
 import 'package:eh2pdf_app/state.dart';
 import 'package:eh2pdf_app/ui/gallery_download_controls.dart';
 import 'package:eh2pdf_app/ui/home_page.dart';
+import 'package:eh2pdf_app/ui/page_order_page.dart';
 import 'package:eh2pdf_app/ui/preview_sheet.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Map<String, dynamic> _taskJson({
@@ -647,5 +653,257 @@ void main() {
       expect(find.text('Updated Preview Title'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
+  );
+
+  testWidgets(
+    'opening PreviewSheet or PageOrderPage from task card does not restore prior input focus or jump scroll on Android',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(420, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const official = VeneraSource(
+        'ehentai',
+        'ehentai',
+        '1',
+        officialGalleryScript,
+      );
+      final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK']!;
+      final scripts = Directory('${Config.dataDirPath}/venera/scripts')
+        ..createSync(recursive: true);
+      File cached(String url, String version) => File(
+        '${scripts.path}/${sha256.convert(utf8.encode(jsonEncode([url, version])))}',
+      );
+      const sdkUrl =
+          'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
+      File(sdk).copySync(cached(sdkUrl, '2.8.1').path);
+      cached(veneraStorageUrl(officialGalleryScript), '1').writeAsStringSync(
+        "class Source extends ComicSource { key='ehentai'; }",
+      );
+      await VeneraLibrary.instance.rememberSource(official);
+
+      final base = DateTime.utc(2026, 1, 1, 12);
+      const previewId = 'task-preview-focus';
+      final host = CoordinatorHost.instance;
+      addTearDown(host.shutdown);
+      final orderRow = (await tester.runAsync(() async {
+        final album = Directory('${temp.path}/fixture-album')..createSync();
+        File('${album.path}/1.png').writeAsBytesSync(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAACgAAABGCAIAAAAxYkEQAAAAP0lEQVR4nO3NQQEAQAQAsHMhZFJE/wpieNgKLLLrbfgrq1gsFovFYrFYLBaLxWKxWCwWi8VisVgsFovF4jPxAGEiAU+3m7giAAAAAElFTkSuQmCC',
+          ),
+        );
+        await host.start();
+        final waiting = host.events
+            .firstWhere(
+              (event) =>
+                  event['type'] == 'task' &&
+                  event['data']?['task']?['stage'] == 'review_pages',
+            )
+            .timeout(const Duration(seconds: 15));
+        host.submitFolder(
+          album.path,
+          ConvertOptions(cover: false, outputDir: '${temp.path}/output'),
+        );
+        final event = await waiting;
+        return Map<String, dynamic>.from(event['data']['task'] as Map);
+      }))!;
+      final orderId = orderRow['id'] as String;
+      final finished = host.events.firstWhere(
+        (event) => event['type'] == 'done' && event['task_id'] == orderId,
+      );
+      Map<String, dynamic> task(
+        String id,
+        String state,
+        String stage,
+        int sec, {
+        int pages = 20,
+        String? out,
+      }) => _taskJson(
+        id: id,
+        title: id,
+        state: state,
+        stage: stage,
+        createdAt: base.add(Duration(seconds: sec)),
+        pageTotal: pages,
+        outputPath: out,
+      );
+      AppState.instance.handleEventForTesting({
+        'type': 'snapshot',
+        'tasks': [
+          for (var i = 4; i >= 1; i--)
+            task(
+              'task-top-$i',
+              'done',
+              'done',
+              10 + i,
+              out: '${temp.path}/top_$i.pdf',
+            ),
+          task(previewId, 'awaitingConfirm', 'preview', 4, pages: 18),
+          {
+            ...orderRow,
+            'created_at': base
+                .add(const Duration(seconds: 3))
+                .toIso8601String(),
+          },
+          for (var i = 2; i >= 1; i--)
+            task(
+              'task-bottom-$i',
+              'done',
+              'done',
+              i,
+              out: '${temp.path}/bottom_$i.pdf',
+            ),
+        ],
+      });
+      AppState.instance.handleEventForTesting({
+        'type': 'preview',
+        'task_id': previewId,
+        'data': {
+          'preview': {
+            'title': 'Focus Regression Preview',
+            'category': 'Doujinshi',
+            'filecount': 18,
+            'posted': 1700000000,
+            'tags': [
+              {'raw': 'artist:demo', 'display': 'demo'},
+            ],
+          },
+        },
+      });
+
+      await tester.pumpWidget(const MaterialApp(home: HomePage()));
+      await tester.pumpAndSettle();
+      final recentSource = find.byKey(
+        ValueKey('recentSource:${official.key}:${official.identityUrl}'),
+      );
+      await tester.ensureVisible(recentSource);
+      await tester.pump();
+      await tester.tap(recentSource);
+      final inputFinder = find.byKey(const ValueKey('galleryUrlInput'));
+      for (var i = 0; i < 180 && inputFinder.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pumpAndSettle();
+      final editableFinder = find.descendant(
+        of: inputFinder,
+        matching: find.byType(EditableText),
+      );
+      final inputFocus = tester.widget<EditableText>(editableFinder).focusNode;
+      final scrollController = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      final listScrollable = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.controller == scrollController,
+      );
+
+      Future<void> focusInput({String? text, bool hideIme = false}) async {
+        scrollController.jumpTo(0);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(inputFinder);
+        await tester.pump();
+        await tester.tap(inputFinder);
+        await tester.pump();
+        if (text != null) {
+          await tester.enterText(inputFinder, text);
+          await tester.pump();
+        }
+        expect(inputFocus.hasPrimaryFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        if (hideIme) {
+          await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+          await tester.pump();
+          expect(inputFocus.hasPrimaryFocus, isTrue);
+          expect(tester.testTextInput.isVisible, isFalse);
+        }
+      }
+
+      final cases = <(String, String, Type, String?, bool, String?)>[
+        (
+          previewId,
+          '预览',
+          PreviewSheet,
+          null,
+          false,
+          'https://e-hentai.org/g/12345/abcdef1234/',
+        ),
+        (previewId, '预览', PreviewSheet, '开始转换', true, null),
+        (orderId, '校对顺序', PageOrderPage, null, false, null),
+        (orderId, '校对顺序', PageOrderPage, '确认并合成', true, null),
+      ];
+      for (final (taskId, btnText, routeType, confirmText, hideIme, text)
+          in cases) {
+        await focusInput(text: text, hideIme: hideIme);
+        final button = find.descendant(
+          of: find.byKey(ValueKey(taskId)),
+          matching: find.text(btnText),
+        );
+        await tester.scrollUntilVisible(
+          button,
+          240.0,
+          scrollable: listScrollable,
+        );
+        if (scrollController.offset <= 150) {
+          await tester.drag(listScrollable, const Offset(0, -240));
+          await tester.pumpAndSettle();
+        }
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        final offsetBefore = scrollController.offset;
+        expect(offsetBefore, greaterThan(150));
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        final routeFinder = find.byType(routeType);
+        expect(routeFinder, findsOneWidget);
+        if (confirmText != null) {
+          await tester.tap(
+            find.descendant(of: routeFinder, matching: find.text(confirmText)),
+          );
+          if (routeType == PageOrderPage) {
+            await tester.pump();
+            for (var i = 0; i < 180 && routeFinder.evaluate().isNotEmpty; i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 10)),
+              );
+              await tester.pump(const Duration(milliseconds: 40));
+            }
+            await tester.runAsync(
+              () => finished.timeout(const Duration(seconds: 15)),
+            );
+            expect(
+              Directory('${temp.path}/output')
+                  .listSync()
+                  .whereType<File>()
+                  .where((f) => f.path.endsWith('.pdf')),
+              hasLength(1),
+            );
+          }
+        } else {
+          await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+            SystemChannels.navigation.name,
+            const JSONMethodCodec().encodeMethodCall(
+              const MethodCall('popRoute'),
+            ),
+            (_) {},
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(routeFinder, findsNothing);
+        expect(inputFocus.hasFocus, isFalse);
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(scrollController.offset, closeTo(offsetBefore, 1.0));
+      }
+
+      const updatedUrl = 'https://e-hentai.org/g/67890/fedcba9876/';
+      await focusInput(text: updatedUrl);
+      expect(
+        tester.widget<EditableText>(editableFinder).controller.text,
+        updatedUrl,
+      );
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    skip: Platform.environment['EH2PDF_VENERA_TEST_SDK'] == null,
   );
 }

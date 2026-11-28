@@ -2077,6 +2077,53 @@ class _TaskCard extends StatelessWidget {
     }
   }
 
+  void _clearRouteFocusHistory(BuildContext context) {
+    final routeScope = FocusScope.of(context);
+    final scopesToClear = <FocusScopeNode>[];
+    FocusScopeNode? current = routeScope;
+    while (current != null) {
+      scopesToClear.add(current);
+      final child = current.focusedChild;
+      current = child is FocusScopeNode ? child : null;
+    }
+
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null && primary is! FocusScopeNode) {
+      final primaryScope = primary.enclosingScope;
+      if (primaryScope != null &&
+          (primaryScope == routeScope ||
+              primaryScope.ancestors.contains(routeScope))) {
+        primary.unfocus();
+        FocusManager.instance.applyFocusChangesIfNeeded();
+      }
+    }
+
+    for (final scope in scopesToClear.reversed) {
+      if (scope.focusedChild == null ||
+          !scope.canRequestFocus ||
+          !scope.descendantsAreFocusable) {
+        continue;
+      }
+      final probe = FocusNode(skipTraversal: true);
+      try {
+        scope.requestFocus(probe);
+        FocusManager.instance.applyFocusChangesIfNeeded();
+        probe.unfocus();
+        FocusManager.instance.applyFocusChangesIfNeeded();
+      } finally {
+        probe.dispose();
+      }
+    }
+  }
+
+  Future<void> _openTaskOverlay(
+    BuildContext context,
+    Future<void> Function() open,
+  ) {
+    _clearRouteFocusHistory(context);
+    return open();
+  }
+
   Widget _buildActions(BuildContext context) {
     final dangerStyle = IconButton.styleFrom(
       foregroundColor: Theme.of(context).colorScheme.error,
@@ -2085,9 +2132,14 @@ class _TaskCard extends StatelessWidget {
       if (task.state == TaskState.awaitingConfirm &&
           task.stage == 'review_pages')
         FilledButton.tonalIcon(
-          onPressed: () => Navigator.push<void>(
+          onPressed: () => _openTaskOverlay(
             context,
-            MaterialPageRoute<void>(builder: (_) => PageOrderPage(task: task)),
+            () => Navigator.push<void>(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => PageOrderPage(task: task),
+              ),
+            ),
           ),
           icon: const Icon(Icons.reorder_rounded, size: 16),
           label: const Text('校对顺序'),
@@ -2097,10 +2149,13 @@ class _TaskCard extends StatelessWidget {
         _PdfPasswordActionButton(task: task)
       else if (task.state == TaskState.awaitingConfirm)
         TextButton(
-          onPressed: () => showModalBottomSheet<void>(
-            context: context,
-            isScrollControlled: true,
-            builder: (_) => PreviewSheet(task: task),
+          onPressed: () => _openTaskOverlay(
+            context,
+            () => showModalBottomSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              builder: (_) => PreviewSheet(task: task),
+            ),
           ),
           child: const Text('预览'),
         ),

@@ -429,13 +429,10 @@ void main() {
       );
       expect(titleFinder, findsOneWidget);
 
-      final group = find.byWidgetPredicate(
-        (widget) =>
-            widget is Column &&
-            widget.children.whereType<Text>().any(
-              (title) => title.data?.startsWith('同时封装任务：') == true,
-            ),
-      );
+      final group = find.ancestor(
+        of: find.textContaining('同时封装任务：'),
+        matching: find.byType(Column),
+      ).first;
       final sliderFinder = find.descendant(
         of: group,
         matching: find.byType(Slider),

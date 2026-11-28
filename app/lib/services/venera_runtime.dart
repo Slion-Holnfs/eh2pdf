@@ -166,21 +166,26 @@ class _Runtime {
           "Network.fetchBytes === sdkFetchBytes && globalThis.sendMessage === sdkSendMessage",
         ) ==
         true;
-    Future<dynamic> load(int i) async {
+    Future<Uint8List> readImage(String url, int i) async {
+      final dynamic data;
       if (!plainUrls) {
-        return vm.evaluate('readPage(${jsonEncode([urls[i], id, chapter])})');
+        data = await vm.evaluate('readPage(${jsonEncode([url, id, chapter])})');
+      } else {
+        // Use the SDK transport without copying plain GETs through QuickJS.
+        final response = await host.message({
+          'method': 'http',
+          'http_method': 'GET',
+          'url': url,
+          'bytes': true,
+        }) as Map;
+        final status = response['status'] as int;
+        if (status < 200 || status >= 300) throw HttpException('HTTP $status');
+        data = response['body'];
       }
-      // Same cookie jar, redirects, cancellation and byte limits as the SDK.
-      // Avoid copying a complete image into QuickJS and back for an ordinary GET.
-      final response = await host.message({
-        'method': 'http',
-        'http_method': 'GET',
-        'url': urls[i],
-        'bytes': true,
-      }) as Map;
-      final status = response['status'] as int;
-      if (status < 200 || status >= 300) throw HttpException('HTTP $status');
-      return response['body'];
+      if (data is! Uint8List || !isImageMagic(data)) {
+        throw FormatException('第 ${i + 1} 页未返回图片');
+      }
+      return data;
     }
 
     Future<String> retrieve(int i) async {
@@ -196,9 +201,14 @@ class _Runtime {
           File('$base.$ext').existsSync()) {
         return '$base.$ext';
       } else {
-        final data = await load(i);
-        if (data is! Uint8List || !isImageMagic(data)) {
-          throw FormatException('第 ${i + 1} 页未返回图片');
+        late Uint8List data;
+        try {
+          data = await readImage(urls[i], i);
+        } catch (_) {
+          final alternate = host.pageAlternates[urls[i]];
+          if (alternate == null) rethrow;
+          host.checkSession();
+          data = await readImage(alternate, i);
         }
         final extension = detectImageExt(data);
         final file = File('$base.$extension');

@@ -74,6 +74,7 @@ class _Host {
   final HttpClient http;
   final HttpClientAdapter? direct;
   final docs = <int, _Html>{};
+  final pageAlternates = <String, String>{};
   final images = <img.Image>[];
   final random = Random.secure();
 
@@ -287,10 +288,16 @@ class _Host {
           final body = m['data'] as String;
           final document = html.parse(body);
           gallery?.parsed(body, document);
-          if (source?._official('jcomic') == true) {
-            for (final image in document.querySelectorAll('img.comic-thumb[data-src]')) {
-              if ((image.attributes['src'] ?? '').trim().isEmpty) {
-                image.attributes['src'] = image.attributes['data-src']!;
+          if (operation == 'download' && source?._official('jcomic') == true) {
+            for (final image in document.querySelectorAll('img.comic-thumb')) {
+              final attrs = image.attributes;
+              final src = (attrs['src'] ?? '').trim();
+              final url = src.isNotEmpty ? src : attrs['data-src']?.trim();
+              if (url == null || url.isEmpty) continue;
+              attrs['src'] = url;
+              final alternate = Uri.tryParse(attrs['data-fallback'] ?? '');
+              if (alternate != null && alternate.isScheme('https') && alternate.hasAuthority && alternate.toString() != url) {
+                pageAlternates[url] = alternate.toString();
               }
             }
           }

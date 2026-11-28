@@ -68,7 +68,9 @@ void main() {
         res.statusCode = HttpStatus.unauthorized;
       } else if (path == '/art-page') {
         res.write('<img class="comic-thumb" src="$root/art-1.png">'
-            '<img class="comic-thumb" data-src="$root/art-2.png">');
+            '<img class="comic-thumb" data-src="$root/deleted-image" data-fallback="https://backup.jcomic.test/art">');
+      } else if (path == '/deleted-image') {
+        res.write('file not found');
       } else if (path.startsWith('/art-') && path.endsWith('.png')) {
         res.add(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='));
       } else if (path == '/favorites.php') {
@@ -641,7 +643,7 @@ void main() {
           loadEp:()=>({images:this.galleryCache.files.map(x=>x)})
         };
       ''' : '''
-        comic={loadEp:async()=>{
+        comic={onImageLoad:url=>({url:url==='https://backup.jcomic.test/art'?'$root/art-2.png':url}),loadEp:async()=>{
           const doc=new HtmlDocument((await Network.get('$root/art-page')).body);
           return {images:doc.querySelectorAll('img.comic-thumb').map(e=>e.attributes.src)};
         }};
@@ -654,6 +656,7 @@ void main() {
       expect(images, hasLength(2));
       expect(received['/art-1.png'], hasLength(1));
       expect(received['/art-2.png'], hasLength(1));
+      if (key == 'jcomic') expect(received['/deleted-image'], hasLength(1));
       if (key == 'hitomi') expect(received['/art-info'], hasLength(1));
     }, skip: sdk == null);
   }

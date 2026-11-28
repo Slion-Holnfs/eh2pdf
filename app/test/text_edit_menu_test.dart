@@ -51,6 +51,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('设置'));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('settingsStorageTile')));
+      await tester.pumpAndSettle();
       final field = find.widgetWithText(TextField, '输出目录');
       await longPressField(tester, field);
       for (final label in ['剪切', '复制', '粘贴', '全选']) {

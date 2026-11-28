@@ -22,6 +22,19 @@ void main() {
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 
+  Future<void> openSection(WidgetTester tester, Key tileKey) async {
+    final tile = find.byKey(tileKey);
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('EhViewer 直连开关独立保存、重建持久且不改动已存直连图源', (tester) async {
     final savedUrls = [
       veneraStorageUrl(officialGalleryScript),
@@ -49,6 +62,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openSection(tester, const ValueKey('settingsNetworkTile'));
 
       final switchFinder = find.byKey(const ValueKey('ehViewerDirectSwitch'));
       await tester.scrollUntilVisible(
@@ -106,8 +120,38 @@ void main() {
     expect(tester.widget<Switch>(ehSwitch).value, isFalse);
   });
 
-  testWidgets('设置项分组并保留移动端间距', (tester) async {
+  testWidgets('设置首屏精简分组、移除技术项且子页保留移动端间距', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('settingsStorageTile')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settingsOutputTile')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settingsThemeTile')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('preferJapaneseTitleSwitch')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('settingsTagDbTile')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settingsNetworkTile')), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('settingsAboutTile')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(
+      find.byKey(const ValueKey('settingsDiagnosticsTile')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('settingsAboutTile')), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.text('User-Agent'), findsNothing);
+    expect(find.text('中文字体（可选）'), findsNothing);
+    expect(find.textContaining('JPEG 质量'), findsNothing);
+    expect(find.text('重试次数'), findsNothing);
+    expect(find.text('超时（秒）'), findsNothing);
+
+    await openSection(tester, const ValueKey('settingsStorageTile'));
     final output = find.widgetWithText(TextField, '输出目录');
     final cache = find.widgetWithText(TextField, '缓存目录');
     expect(
@@ -118,13 +162,117 @@ void main() {
       tester.getTopLeft(cache).dy - tester.getBottomLeft(output).dy,
       greaterThanOrEqualTo(12),
     );
-    await tester.drag(find.byType(ListView), const Offset(0, -4800));
-    await tester.pumpAndSettle();
-    expect(find.text('保存'), findsOneWidget);
     expect(
       find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
       findsOneWidget,
     );
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await openSection(tester, const ValueKey('settingsOutputTile'));
+    expect(find.text('PDF 加密'), findsOneWidget);
+    expect(find.text('统一图片尺寸'), findsOneWidget);
+    expect(find.textContaining('同时下载任务：'), findsOneWidget);
+    expect(find.text('中文字体（可选）'), findsNothing);
+    expect(find.textContaining('JPEG 质量'), findsNothing);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await openSection(tester, const ValueKey('settingsTagDbTile'));
+    expect(find.text('自动更新间隔'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await openSection(tester, const ValueKey('settingsNetworkTile'));
+    expect(find.text('自动切换连接'), findsOneWidget);
+    expect(find.text('代理（可选）'), findsOneWidget);
+    expect(find.text('User-Agent'), findsNothing);
+    expect(find.text('重试次数'), findsNothing);
+    expect(find.text('超时（秒）'), findsNothing);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await openSection(tester, const ValueKey('settingsDiagnosticsTile'));
+    expect(find.text('日志等级'), findsOneWidget);
+    expect(find.text('运行日志'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('保存设置时原样保留已移除项的自定义与空字符串配置', (tester) async {
+    await tester.runAsync(
+      () => const Config(
+        settings: AppSettings(
+          cjkFont: '/custom/NotoSansCJK.otf',
+          userAgent: 'CustomUA/2.0',
+          jpegQuality: 73,
+          retry: 8,
+          timeoutSeconds: 180,
+          preferJapaneseTitle: false,
+        ),
+      ).save(),
+    );
+
+    await tester.pumpWidget(
+      const MaterialApp(key: ValueKey('custom_removed'), home: SettingsPage()),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('preferJapaneseTitleSwitch')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
+    );
+    for (var i = 0; i < 60 && !Config.load().settings.preferJapaneseTitle; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    await tester.pumpAndSettle();
+
+    final savedCustom = Config.load().settings;
+    expect(savedCustom.preferJapaneseTitle, isTrue);
+    expect(savedCustom.cjkFont, '/custom/NotoSansCJK.otf');
+    expect(savedCustom.userAgent, 'CustomUA/2.0');
+    expect(savedCustom.jpegQuality, 73);
+    expect(savedCustom.retry, 8);
+    expect(savedCustom.timeoutSeconds, 180);
+
+    await tester.runAsync(
+      () => const Config(
+        settings: AppSettings(
+          cjkFont: '',
+          userAgent: '',
+          pdfEncryption: false,
+        ),
+      ).save(),
+    );
+    final beforeEmpty = Config.load().settings;
+
+    await tester.pumpWidget(
+      const MaterialApp(key: ValueKey('empty_removed'), home: SettingsPage()),
+    );
+    await tester.pumpAndSettle();
+    await openSection(tester, const ValueKey('settingsOutputTile'));
+
+    await tester.tap(find.text('PDF 加密'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
+    );
+    for (var i = 0; i < 60 && !Config.load().settings.pdfEncryption; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    await tester.pumpAndSettle();
+
+    final savedEmpty = Config.load().settings;
+    expect(savedEmpty.pdfEncryption, isTrue);
+    expect(savedEmpty.cjkFont, beforeEmpty.cjkFont);
+    expect(savedEmpty.userAgent, beforeEmpty.userAgent);
   });
 
   testWidgets('Android 封装滑块按设备内存限制且显示与换设备不写盘', (tester) async {
@@ -147,6 +295,7 @@ void main() {
         MaterialApp(key: ValueKey(ram), home: const SettingsPage()),
       );
       await tester.pumpAndSettle();
+      await openSection(tester, const ValueKey('settingsOutputTile'));
 
       final titleFinder = find.text('同时封装任务：$cap（当前设备上限 $cap）');
       await tester.scrollUntilVisible(
@@ -201,18 +350,10 @@ void main() {
     expect(find.text('仅 AAH'), findsNothing);
     expect(find.textContaining('归档下载线程'), findsNothing);
 
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('requestIntervalMin')),
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('归档'), findsNothing);
-    expect(find.text('仅 AAH'), findsNothing);
-    expect(find.textContaining('归档下载线程'), findsNothing);
-
+    await openSection(tester, const ValueKey('settingsOutputTile'));
     await tester.scrollUntilVisible(
       find.text('统一图片尺寸'),
-      -250,
+      250,
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.text('归档'), findsNothing);
@@ -223,6 +364,19 @@ void main() {
       find.widgetWithText(SwitchListTile, '统一图片尺寸'),
     );
     expect(normalize.value, isTrue);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await openSection(tester, const ValueKey('settingsNetworkTile'));
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('requestIntervalMin')),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('归档'), findsNothing);
+    expect(find.text('仅 AAH'), findsNothing);
+    expect(find.textContaining('归档下载线程'), findsNothing);
   });
 
   testWidgets('自动切换连接开关默认关闭、独立可见并持久化', (tester) async {
@@ -234,6 +388,7 @@ void main() {
     Future<void> openPage(Key key) async {
       await tester.pumpWidget(MaterialApp(key: key, home: const SettingsPage()));
       await tester.pumpAndSettle();
+      await openSection(tester, const ValueKey('settingsNetworkTile'));
       await tester.scrollUntilVisible(
         autoSwitch,
         300,
@@ -256,7 +411,9 @@ void main() {
 
     await tester.tap(saveButton);
     for (var i = 0; i < 60 && !Config.load().settings.autoRoute; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
       await tester.pump(const Duration(milliseconds: 40));
     }
     await tester.pumpAndSettle();
@@ -292,6 +449,8 @@ void main() {
       );
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
+      await openSection(tester, const ValueKey('settingsNetworkTile'));
+
       final lower = find.byKey(const ValueKey('requestIntervalMin'));
       final upper = find.byKey(const ValueKey('requestIntervalMax'));
       Future<void> show(Finder field) async {
@@ -334,16 +493,25 @@ void main() {
       expect(value(lower), 1.25);
       expect(value(upper), 7.5);
       await edit(lower, '9');
+      expect(find.text('不能大于最长间隔'), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(find.text('请求间隔范围有误，请修正'), findsOneWidget);
+
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       await tester.tap(find.text('保存并退出'));
       await tester.pumpAndSettle();
       expect(find.byType(SettingsPage), findsOneWidget);
       expect(Config.load().settings.delayJitter, [1.25, 7.5]);
-      if (find.text('取消').evaluate().isNotEmpty) {
-        await tester.tap(find.text('取消'));
-        await tester.pumpAndSettle();
-      }
+      ScaffoldMessenger.of(
+        tester.element(find.byType(Scaffold)),
+      ).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      await openSection(tester, const ValueKey('settingsNetworkTile'));
       await edit(lower, '0.125');
       await edit(upper, '7200.75');
       await saveAndCheck(0.125, 7200.75);
@@ -376,7 +544,7 @@ void main() {
     },
   );
 
-  testWidgets('修改设置后退出会询问保存，取消与不保存均可用', (tester) async {
+  testWidgets('子页修改后返回首屏再退出会询问保存，页面返回与系统返回均一致', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
@@ -394,24 +562,55 @@ void main() {
     await tester.tap(find.text('打开设置'));
     await tester.pumpAndSettle();
 
+    await openSection(tester, const ValueKey('settingsStorageTile'));
     final outputDir = find.widgetWithText(TextField, '输出目录');
     await tester.enterText(outputDir, '/tmp/changed-output');
     await tester.pump();
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
 
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(find.textContaining('自定义输出目录'), findsOneWidget);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
     expect(find.text('保存设置？'), findsOneWidget);
     expect(find.text('保存并退出'), findsOneWidget);
     expect(find.text('不保存'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
-    expect(find.text('设置'), findsWidgets);
+    expect(find.byType(SettingsPage), findsOneWidget);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await tester.tap(find.text('不保存'));
     await tester.pumpAndSettle();
     expect(find.text('打开设置'), findsOneWidget);
+    expect(Config.load().settings.downloadDir, isNull);
+
+    await tester.tap(find.text('打开设置'));
+    await tester.pumpAndSettle();
+    await openSection(tester, const ValueKey('settingsStorageTile'));
+    await tester.enterText(
+      find.widgetWithText(TextField, '输出目录'),
+      '/tmp/saved-output',
+    );
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存并退出'));
+    for (var i = 0; i < 60 && Config.load().settings.downloadDir == null; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('打开设置'), findsOneWidget);
+    expect(Config.load().settings.downloadDir, '/tmp/saved-output');
   });
 
   testWidgets('图源直连默认关闭、未选保存给提示、选源与 DNS 仅全局保存且不重建订阅', (tester) async {
@@ -430,6 +629,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openSection(tester, const ValueKey('settingsNetworkTile'));
 
     final pageScrollable = find.byType(Scrollable).first;
     final switchTileFinder = find.byKey(const ValueKey('sourceDirectSwitch'));
@@ -488,7 +688,7 @@ void main() {
     expect(Config.load().settings.sourceDirectEnabled, isFalse);
 
     ScaffoldMessenger.of(
-      tester.element(find.byType(SettingsPage)),
+      tester.element(find.byType(Scaffold)),
     ).clearSnackBars();
     await tester.pumpAndSettle();
 
@@ -511,6 +711,19 @@ void main() {
     expect(find.text('已选 1 个：E-Hentai'), findsOneWidget);
     expect(Config.load().settings.directSourceUrls, isEmpty);
 
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await openSection(tester, const ValueKey('settingsNetworkTile'));
+    await tester.scrollUntilVisible(
+      sourcesTileFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(sourcesTileFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 个：E-Hentai'), findsOneWidget);
+    expect(subscribeCount, 1);
+
     await tester.tap(sourcesTileFinder);
     await tester.pumpAndSettle();
     await tester.tap(
@@ -523,6 +736,11 @@ void main() {
     expect(find.text('已选 1 个：E-Hentai'), findsOneWidget);
     expect(subscribeCount, 1);
 
+    await tester.scrollUntilVisible(
+      dnsChoiceFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.ensureVisible(dnsChoiceFinder);
     await tester.pumpAndSettle();
     await tester.tap(find.text('阿里公共 DNS（默认）'));
@@ -579,6 +797,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openSection(tester, const ValueKey('settingsNetworkTile'));
 
     final pageScrollable = find.byType(Scrollable).first;
     final switchTileFinder = find.byKey(const ValueKey('sourceDirectSwitch'));
@@ -774,6 +993,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openSection(tester, const ValueKey('settingsNetworkTile'));
 
     final pageScrollable = find.byType(Scrollable).first;
     final switchTileFinder = find.byKey(const ValueKey('sourceDirectSwitch'));
@@ -924,6 +1144,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openSection(tester, const ValueKey('settingsNetworkTile'));
 
     final pageScrollable = find.byType(Scrollable).first;
     final switchTileFinder = find.byKey(const ValueKey('sourceDirectSwitch'));
@@ -1032,26 +1253,30 @@ void main() {
     await tester.runAsync(() => Config(settings: seed).save());
     final pending = <Completer<Duration>>[];
     final tested = <DirectDnsProvider>[];
-    await tester.pumpWidget(MaterialApp(
-      home: SettingsPage(
-        directSourceCatalogStream: () => const Stream.empty(),
-        directDnsTester: (p) {
-          tested.add(p);
-          final c = Completer<Duration>();
-          pending.add(c);
-          return c.future;
-        },
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsPage(
+          directSourceCatalogStream: () => const Stream.empty(),
+          directDnsTester: (p) {
+            tested.add(p);
+            final c = Completer<Duration>();
+            pending.add(c);
+            return c.future;
+          },
+        ),
       ),
-    ));
+    );
     await tester.pumpAndSettle();
+    await openSection(tester, const ValueKey('settingsNetworkTile'));
+
     final directSwitch = find.byKey(const ValueKey('sourceDirectSwitch'));
     final dnsChoice = find.byKey(const ValueKey('directDnsChoice'));
     final testBtn = find.byKey(const ValueKey('testDirectDnsButton'));
     final urlField = find.byKey(const ValueKey('directDnsCustomUrl'));
     final ipField = find.byKey(const ValueKey('directDnsBootstrapIps'));
-    void clearBar() => ScaffoldMessenger.of(
-      tester.element(find.byType(SettingsPage)),
-    ).clearSnackBars();
+    void clearBar() =>
+        ScaffoldMessenger.of(tester.element(find.byType(Scaffold)))
+            .clearSnackBars();
     Future<void> reveal(Finder f) async {
       if (f.evaluate().isEmpty) {
         await tester.scrollUntilVisible(
@@ -1063,11 +1288,13 @@ void main() {
       await tester.ensureVisible(f);
       await tester.pump();
     }
+
     Future<void> act(Finder f, [String? text]) async {
       await reveal(f);
       await (text == null ? tester.tap(f) : tester.enterText(f, text));
       await tester.pump();
     }
+
     Future<void> pickDns(String from, String to) async {
       await reveal(dnsChoice);
       await tester.tap(find.text(from).first);
@@ -1085,15 +1312,19 @@ void main() {
         await tester.pump();
       }
     }
+
     Future<void> saveUntil(bool Function(AppSettings s) ok) async {
       await tester.tap(find.text('保存'));
       for (var i = 0; i < 60 && !ok(Config.load().settings); i++) {
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 40));
       }
       clearBar();
       await tester.pumpAndSettle();
     }
+
     await reveal(directSwitch);
     await tester.pumpAndSettle();
     expect(testBtn, findsNothing);
@@ -1128,18 +1359,74 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('directDnsTestStatus')), findsNothing);
     await act(testBtn);
-    pending.removeLast().completeError(Exception('https://u:p@doh.example/dns-query?token=xyz timeout'));
+    pending.removeLast().completeError(
+      Exception('https://u:p@doh.example/dns-query?token=xyz timeout'),
+    );
     await tester.pumpAndSettle();
     expect(find.textContaining('timeout'), findsOneWidget);
     expect(find.textContaining('u:p'), findsNothing);
     expect(find.textContaining('xyz'), findsNothing);
     await saveUntil((s) => s.directDns == DirectDnsProvider.dns360);
-    expect(Config.load().settings.savedCustomDns?.url, 'https://doh.example/resolve?ct=1');
+    expect(
+      Config.load().settings.savedCustomDns?.url,
+      'https://doh.example/resolve?ct=1',
+    );
     await pickDns('360 安全 DNS', '自定义 DoH');
     await act(directSwitch);
     await tester.pumpAndSettle();
     await saveUntil((s) => !s.sourceDirectEnabled);
-    expect(Config.load().settings.savedCustomDns?.url, 'https://doh.example/resolve?ct=1');
+    expect(
+      Config.load().settings.savedCustomDns?.url,
+      'https://doh.example/resolve?ct=1',
+    );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('窄屏大字号与宽屏下首屏及各子页无溢出且核心控件可见', (tester) async {
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    const cases = [
+      (name: 'narrow_large_type', size: Size(360, 640), scale: 1.6),
+      (name: 'wide', size: Size(1100, 800), scale: 1.0),
+    ];
+
+    for (final (:name, :size, :scale) in cases) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey(name),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!,
+          ),
+          home: SettingsPage(
+            directSourceCatalogStream: () => const Stream.empty(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      for (final tileKey in const [
+        ValueKey('settingsStorageTile'),
+        ValueKey('settingsOutputTile'),
+        ValueKey('settingsTagDbTile'),
+        ValueKey('settingsNetworkTile'),
+        ValueKey('settingsDiagnosticsTile'),
+      ]) {
+        await openSection(tester, tileKey);
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+    }
   });
 }

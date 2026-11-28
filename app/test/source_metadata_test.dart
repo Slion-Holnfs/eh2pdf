@@ -12,6 +12,36 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pointycastle/export.dart' as pc;
 
+Future<void> _openssl(List<String> args, Directory dir) async {
+  final result = await Process.run('openssl', args, workingDirectory: dir.path);
+  if (result.exitCode != 0) throw StateError('openssl: ${result.stderr}');
+}
+
+Future<SecurityContext> _galleryTls(String caDir) async {
+  final dir = await Directory.systemTemp.createTemp('eh-gallery-cert-');
+  try {
+    await _openssl([
+      'req', '-new', '-newkey', 'rsa:2048', '-nodes',
+      '-subj', '/CN=e-hentai.org', '-keyout', 'key.pem', '-out', 'leaf.csr',
+    ], dir);
+    await File(p.join(dir.path, 'leaf.ext')).writeAsString(
+      'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n'
+      'subjectAltName=DNS:e-hentai.org,DNS:exhentai.org\n',
+    );
+    await _openssl([
+      'x509', '-req', '-in', 'leaf.csr',
+      '-CA', p.join(caDir, 'ca.pem'), '-CAkey', p.join(caDir, 'private.pem'),
+      '-set_serial', DateTime.now().microsecondsSinceEpoch.toString(), '-days', '1',
+      '-extfile', 'leaf.ext', '-out', 'leaf.pem',
+    ], dir);
+    return SecurityContext()
+      ..useCertificateChain(p.join(dir.path, 'leaf.pem'))
+      ..usePrivateKey(p.join(dir.path, 'key.pem'));
+  } finally {
+    await dir.delete(recursive: true);
+  }
+}
+
 String _jmCiphertext(String secret, Object payload) {
   final key = utf8.encode(md5.convert(utf8.encode(secret)).toString());
   final cipher = pc.PaddedBlockCipher('AES/ECB/PKCS7')
@@ -38,12 +68,45 @@ void main() {
   const library = VeneraLibrary.instance;
   late Directory dir;
   late HttpServer server;
+  HttpServer? galleryServer;
+  late Future<void> Function(HttpRequest) serve;
   late String root;
   final received = <String, List<String>>{};
   final dailyAccounts = <String?>[];
   var signResult = 0;
   Completer<void>? dailyStarted, finishDaily;
   Future<void> Function(HttpRequest)? jmEndpoint;
+
+  final tlsDir = Platform.environment['EH2PDF_VENERA_TEST_TLS_DIR'];
+  late final galleryContext = _galleryTls(tlsDir!);
+
+  Future<String> galleryFixture() async {
+    if (tlsDir != null) {
+      galleryServer = await HttpServer.bindSecure(
+        InternetAddress.loopbackIPv4,
+        0,
+        await galleryContext,
+      );
+      galleryServer!.listen(serve);
+      return '';
+    }
+
+    // Without a test CA, send the script's preference cookie to loopback.
+    // The local proxy serves the anonymous redirect under the real gallery
+    // hostname, which the SDK uses to associate parsed HTML with EH or EX.
+    return '''
+      const fixtureGet = Network.get.bind(Network);
+      Network.get = (url, headers) => {
+        for (const host of ['e-hentai.org', 'exhentai.org']) {
+          const origin = 'https://' + host;
+          if (url.startsWith(origin + '/g/')) {
+            return fixtureGet('$root/gallery-fixture/' + host + url.slice(origin.length), headers);
+          }
+        }
+        return fixtureGet(url, headers);
+      };
+    ''';
+  }
 
   void cache(String url, String version, String js) {
     final scripts = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
@@ -71,6 +134,7 @@ void main() {
     ${galleryTags.map((t) => '<div id="td_$t"><a href="/tag/$t">$t</a></div>').join()}</div>
   ''';
   String? encounterHref;
+  String? lastGalleryHost;
   var newsChallenge = false;
 
   setUp(() async {
@@ -81,24 +145,61 @@ void main() {
     received.clear();
     dailyAccounts.clear();
     encounterHref = null;
+    lastGalleryHost = null;
     newsChallenge = false;
     signResult = 0;
     dailyStarted = finishDaily = null;
     jmEndpoint = null;
-    server.listen((req) async {
+    serve = (req) async {
       final path = req.uri.path;
       (received[path] ??= []).add(req.headers.value('cookie') ?? '');
       final res = req.response;
       if (path.startsWith('/jm-fixture/')) {
         await jmEndpoint!(req);
       } else if (req.method == 'CONNECT') {
+        final tls = galleryServer;
+        const sites = {'e-hentai.org:443', 'exhentai.org:443'};
+        if (tls != null && sites.contains(req.uri.toString())) {
+          final peer = await Socket.connect(
+            InternetAddress.loopbackIPv4,
+            tls.port,
+          );
+          final client = await res.detachSocket(writeHeaders: false);
+          client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          await client.flush();
+          try {
+            await Future.wait([
+              client.cast<List<int>>().pipe(peer),
+              peer.cast<List<int>>().pipe(client),
+            ]);
+          } on SocketException {
+            // A completed or cancelled source call can close its tunnel first.
+          } finally {
+            peer.destroy();
+            client.destroy();
+          }
+          return;
+        }
         res.statusCode = HttpStatus.badGateway;
+      } else if (path.startsWith('/gallery-fixture/')) {
+        final host = req.uri.pathSegments[1];
+        if (req.headers.host == '127.0.0.1' &&
+            const {'e-hentai.org', 'exhentai.org'}.contains(host)) {
+          final gallery = Uri(
+            scheme: 'http',
+            host: host,
+            pathSegments: req.uri.pathSegments.skip(2),
+          );
+          await res.redirect(gallery);
+          return;
+        }
+        res.statusCode = HttpStatus.badRequest;
       } else if (path == '/set') {
         res.cookies.add(Cookie('sid', 'fixture')..path = '/');
         res.cookies.add(Cookie('pref', 'old')..path = '/');
       } else if (path == '/redirect') {
         res.statusCode = HttpStatus.found;
-        res.headers.set('location', 'http://other.example.test/landing');
+        res.headers.set('location', 'http://localhost:${server.port}/landing');
       } else if (path == '/public/api/categories') {
         res.write('[]');
       } else if (path == '/private/api/categories') {
@@ -116,6 +217,7 @@ void main() {
           '<span class="gt" title="artist:Ada" style="background-color:#aabbcc;color:#223344">Ada</span></div>',
         );
       } else if (path.startsWith('/g/42/')) {
+        lastGalleryHost = req.headers.host;
         res.write(galleryHtml);
         if (encounterHref != null) {
           res.write(
@@ -164,7 +266,8 @@ void main() {
         }
       }
       await res.close();
-    });
+    };
+    server.listen(serve);
     if (sdk != null) {
       cache(
         'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js',
@@ -175,6 +278,8 @@ void main() {
   });
 
   tearDown(() async {
+    await galleryServer?.close(force: true);
+    galleryServer = null;
     await server.close(force: true);
     Config.dirOverride = previous;
     await dir.delete(recursive: true);
@@ -239,11 +344,11 @@ void main() {
   test(
     'script cookie preferences merge by name and stop at a different origin',
     () async {
-      await Config(settings: AppSettings(globalProxy: root)).save();
+      await Config(settings: AppSettings(globalProxy: 'direct')).save();
       final s = fixture('cookies', '''
     comic={loadInfo:async id=>{
-      await Network.get('http://one.example.test/set',{});
-      await Network.get('http://one.example.test/redirect',{cookie:'nw=1; pref=new'});
+      await Network.get('$root/set',{});
+      await Network.get('$root/redirect',{cookie:'nw=1; pref=new'});
       return {title:id};
     }};''');
       await library.detailsById(s, 'atlas');
@@ -262,8 +367,6 @@ void main() {
       settings: AppSettings(globalProxy: root, preferJapaneseTitle: false),
     ).save();
     const s = VeneraSource('ehentai', 'EH', '1.2.0', officialGalleryScript);
-    // Redirect only the test transport to the loopback HTTP fixture; source
-    // parser, host, SDK and the official script's cookie header run unchanged.
     final body = official == null
         ? '''
       class LocalEh extends ComicSource {
@@ -277,11 +380,7 @@ void main() {
       }
     '''
         : File(official).readAsStringSync();
-    cache(
-      s.scriptUrl,
-      s.version,
-      "const originalGet=Network.get.bind(Network); Network.get=(url,headers)=>originalGet(url.replace(/^https:/,'http:'),headers);\n$body",
-    );
+    cache(s.scriptUrl, s.version, '${await galleryFixture()}\n$body');
     final d = await library.detailsById(s, '42/0123456789');
     expect(d.title, 'Botanical atlas');
     expect(d.japaneseTitle, '植物図譜');
@@ -292,7 +391,14 @@ void main() {
     expect(d.cover, 'https://ehgt.org/atlas.jpg');
     expect(d.tagStyles['artist:Ada Lin']?.background, '#aabbcc');
     expect(d.tags, containsAll(galleryTags));
-    expect(received['/g/42/0123456789/'], ['nw=1']);
+    expect(lastGalleryHost, 'e-hentai.org');
+    const path = '/g/42/0123456789/';
+    if (tlsDir == null) {
+      expect(received['/gallery-fixture/e-hentai.org$path'], ['nw=1']);
+      expect(received[path], ['']);
+    } else {
+      expect(received[path], ['nw=1']);
+    }
     await expectLater(
       library.detailsByLink(s, 'https://e-hentai.org/g/43/0123456789/'),
       throwsA(
@@ -1254,8 +1360,7 @@ void main() {
   test('official EH encounter appears only for a permitted gallery event and a signed-in opted-in account', () async {
     await Config(settings: AppSettings(globalProxy: root)).save();
     final s = withOfficialScript('ehentai', '''
-      const get = Network.get.bind(Network);
-      Network.get = (url,headers)=>get(url.replace(/^https:/,'http:'),headers);
+      ${await galleryFixture()}
       Ehentai.prototype.init = function(){this.account.login=()=>true;};
     ''');
     Future<VeneraDetails> read() => library.detailsById(s, '42/0123456789');
@@ -1279,6 +1384,7 @@ void main() {
       'https://exhentai.org/g/42/0123456789/',
     );
     expect(alternate.encounterUrl.toString(), encounterHref);
+    expect(lastGalleryHost, 'exhentai.org');
     encounterHref = 'https://hentaiverse.org.other.example/?s=Battle';
     expect((await read()).encounterUrl, isNull);
     encounterHref = 'https://alt.hentaiverse.org/';

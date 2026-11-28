@@ -835,6 +835,15 @@ void main() {
       for (final (taskId, btnText, routeType, confirmText, hideIme, text)
           in cases) {
         await focusInput(text: text, hideIme: hideIme);
+        final inputScope = FocusScope.of(tester.element(inputFinder));
+        if (routeType == PageOrderPage && confirmText == null) {
+          // A dismissed input can still be the route's remembered child.
+          inputScope.unfocus();
+          await tester.pump();
+        }
+        final detached = inputScope.descendants
+            .where((node) => node.skipTraversal && node.context == null)
+            .toSet();
         final button = find.descendant(
           of: find.byKey(ValueKey(taskId)),
           matching: find.text(btnText),
@@ -893,6 +902,12 @@ void main() {
         expect(inputFocus.hasFocus, isFalse);
         expect(tester.testTextInput.isVisible, isFalse);
         expect(scrollController.offset, closeTo(offsetBefore, 1.0));
+        expect(
+          inputScope.descendants.where(
+            (node) => node.skipTraversal && node.context == null && !detached.contains(node),
+          ),
+          isEmpty,
+        );
       }
 
       const updatedUrl = 'https://e-hentai.org/g/67890/fedcba9876/';

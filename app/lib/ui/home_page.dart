@@ -2104,7 +2104,7 @@ class _TaskCard extends StatelessWidget {
           !scope.descendantsAreFocusable) {
         continue;
       }
-      final probe = FocusNode(skipTraversal: true);
+      final probe = FocusNode(skipTraversal: true)..attach(context);
       try {
         scope.requestFocus(probe);
         FocusManager.instance.applyFocusChangesIfNeeded();

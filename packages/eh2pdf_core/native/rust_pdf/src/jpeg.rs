@@ -553,6 +553,14 @@ mod tests {
                 let encoded = recompress(source.clone(), header.display_size(), &target, false)
                     .unwrap()
                     .unwrap();
+                if (width, height) == header.display_size() {
+                    let bounded =
+                        recompress(source.clone(), (width, height), &target, true).unwrap();
+                    assert_eq!(
+                        bounded.as_deref(),
+                        (encoded.len() < source.len()).then_some(encoded.as_slice())
+                    );
+                }
                 let result = read_header(&mut Cursor::new(&encoded)).unwrap();
                 assert_eq!(result.components, header.components);
                 assert_eq!(result.display_size(), (width, height));

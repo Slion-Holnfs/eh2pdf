@@ -150,12 +150,25 @@ impl Transport {
         expect_continue: bool,
         use_pool: bool,
     ) -> Result<Sender, Event> {
-        let secure = url.scheme() == "https";
         if persistent && use_pool {
             if let Some(channel) = self.cached(route, expect_continue).await {
                 return Ok(Sender::Pooled(channel));
             }
         }
+        // Handshakes have a large async state. Allocate it only on a pool miss.
+        Box::pin(self.dial(url, proxy, route, persistent, expect_continue, use_pool)).await
+    }
+
+    async fn dial(
+        &self,
+        url: &Url,
+        proxy: Option<&Proxy>,
+        route: &Arc<Route>,
+        persistent: bool,
+        expect_continue: bool,
+        use_pool: bool,
+    ) -> Result<Sender, Event> {
+        let secure = url.scheme() == "https";
         // HTTP/2 Expect requests use h2's public informational-response API.
         // An ordinary pooled Hyper H2 sender cannot expose interim statuses.
         let mut gate = None;
@@ -431,14 +444,17 @@ impl Connection {
                     }
                     Sender::Expect(conn) => {
                         strip_h2_connection_headers(request.headers_mut());
-                        return conn.send(request).await.map_err(SendFailure::from).map(
-                            |response| {
+                        // Keep the HTTP/2 informational-response state out of
+                        // every ordinary HTTP/1 and HTTP/2 request task.
+                        return Box::pin(conn.send(request))
+                            .await
+                            .map_err(SendFailure::from)
+                            .map(|response| {
                                 response.map(|body| ResponseBody {
                                     body: Source::Expect(body),
                                     owner: None,
                                 })
-                            },
-                        );
+                            });
                     }
                     Sender::Pooled(Channel::One(_)) => unreachable!(),
                 }

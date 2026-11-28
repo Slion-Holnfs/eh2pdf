@@ -2,6 +2,7 @@
 
 mod exchange;
 mod response;
+mod runtime;
 mod transport;
 mod wire;
 
@@ -11,7 +12,6 @@ use std::collections::{hash_map::Entry, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use tokio::runtime::Runtime;
 use transport::Transport;
 use wire::Event;
 
@@ -38,6 +38,7 @@ impl Callbacks {
 }
 
 struct Client {
+    reactor: Arc<runtime::Reactor>,
     transport: Transport,
     agent: Vec<u8>,
     callbacks: Callbacks,
@@ -54,12 +55,6 @@ struct Handles {
 
 static LAST_ID: AtomicUsize = AtomicUsize::new(0);
 static HANDLES: LazyLock<Mutex<Handles>> = LazyLock::new(Mutex::default);
-static RUNTIME: LazyLock<Option<Runtime>> = LazyLock::new(|| {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .ok()
-});
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
@@ -108,9 +103,9 @@ fn eh_rs_http_open(id: usize, post: PostBytes, vm: VmPost, setting_length: usize
         let input = lock(&HANDLES).inputs.remove(&id)?;
         let (setting, agent) = input.split_at_checked(setting_length)?;
         let setting = std::str::from_utf8(setting).ok()?;
-        RUNTIME.as_ref()?;
         let client = Arc::new(Client {
             transport: Transport::new(setting).ok()?,
+            reactor: runtime::for_client().ok()?,
             agent: agent.to_vec(),
             callbacks: Callbacks { post, vm },
         });
@@ -138,7 +133,6 @@ fn eh_rs_http_start(
     read: i64,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        let runtime = RUNTIME.as_ref()?;
         let (client, exchange, owned) = {
             let mut handles = lock(&HANDLES);
             let owned = handles.inputs.remove(&id)?;
@@ -148,7 +142,7 @@ fn eh_rs_http_start(
             slot.insert(exchange.clone());
             (client, exchange, owned)
         };
-        runtime.spawn(async move {
+        client.reactor.handle.clone().spawn(async move {
             use futures_util::FutureExt;
             let work = exchange.serve(&client, owned, flags, Timeouts::new(connect, send, read));
             let outcome = tokio::select! {
@@ -173,8 +167,8 @@ fn eh_rs_http_close(id: usize) {
         handles.inputs.remove(&id);
         handles.clients.remove(&id)
     };
-    if let (Some(client), Some(runtime)) = (client, RUNTIME.as_ref()) {
-        runtime.spawn(async move {
+    if let Some(client) = client {
+        client.reactor.handle.clone().spawn(async move {
             client.transport.close_idle();
         });
     }

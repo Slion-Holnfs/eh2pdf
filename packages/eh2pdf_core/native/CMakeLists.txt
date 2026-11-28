@@ -15,3 +15,36 @@ if(ANDROID)
 elseif(UNIX AND NOT APPLE)
   target_link_options(ehviewer_tls PRIVATE "-Wl,--exclude-libs,ALL")
 endif()
+
+# Export the Dart ABI and link the Rust engine through its generated C header.
+add_library(eh2pdf_pdf SHARED rust_pdf/ffi.cc rust_pdf/cipher.cc)
+target_compile_features(eh2pdf_pdf PRIVATE cxx_std_17)
+target_link_libraries(eh2pdf_pdf PRIVATE "${EH_RUST_PDF}")
+set_target_properties(eh2pdf_pdf PROPERTIES
+  CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+  LIBRARY_OUTPUT_DIRECTORY "${EH_OUT}" RUNTIME_OUTPUT_DIRECTORY "${EH_OUT}"
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE "${EH_OUT}"
+  MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+if(ANDROID)
+  target_link_libraries(eh2pdf_pdf PRIVATE log dl m)
+  target_link_options(eh2pdf_pdf PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
+elseif(WIN32)
+  target_link_libraries(eh2pdf_pdf PRIVATE bcrypt advapi32 legacy_stdio_definitions
+    kernel32 ntdll userenv ws2_32 dbghelp synchronization)
+elseif(APPLE)
+  target_link_libraries(eh2pdf_pdf PRIVATE "-framework Security" "-framework CoreFoundation")
+else()
+  target_link_libraries(eh2pdf_pdf PRIVATE pthread dl m)
+  target_link_options(eh2pdf_pdf PRIVATE "-Wl,--exclude-libs,ALL" "$<$<CONFIG:Release>:-Wl,--strip-all>")
+endif()
+
+# Go supports c-archive on iOS. Keep its exported entry points when linking
+# the bundle that Flutter signs and embeds.
+if(EH_GO_ARCHIVE)
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/go_archive.c" "/* Go c-archive entry points */\n")
+  add_library(go_http SHARED "${CMAKE_CURRENT_BINARY_DIR}/go_archive.c")
+  set_target_properties(go_http PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${EH_OUT}"
+    LINK_DEPENDS "${EH_GO_ARCHIVE}")
+  target_link_options(go_http PRIVATE "-Wl,-force_load,${EH_GO_ARCHIVE}")
+  target_link_libraries(go_http PRIVATE "-framework CoreFoundation" "-framework Security" resolv)
+endif()

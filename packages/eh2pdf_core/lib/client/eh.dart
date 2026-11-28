@@ -7,6 +7,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
@@ -22,6 +23,7 @@ import 'mytags.dart';
 import 'retry.dart';
 import 'session.dart';
 import 'adaptive_source.dart';
+import 'source_redirects.dart';
 import 'source_transport.dart';
 import 'url_policy.dart';
 
@@ -30,6 +32,41 @@ class EhApiException implements Exception {
   final String message;
   @override
   String toString() => 'EhApiException: $message';
+}
+
+/// Only the configured legacy IP pool needs Dart's certificate callback.
+/// CDN downloads and other hosts on the same session keep their ordinary
+/// transport. Check each redirect against the destination it actually uses.
+class _FrontingTransport extends IOHttpClientAdapter {
+  _FrontingTransport(String? proxy, this.ips, Duration timeout)
+    : other = sourceHttpTransport(proxy ?? 'direct'),
+      super(
+        createHttpClient: () {
+          final client = HttpClient()..connectionTimeout = timeout;
+          configureSourceTransport(client, proxy ?? 'direct');
+          client.badCertificateCallback = (_, host, _) => ips.contains(host);
+          return client;
+        },
+      );
+
+  final Set<String> ips;
+  final HttpClientAdapter other;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? body,
+    Future<void>? cancel,
+  ) => followSourceRedirects(options, body, cancel, (hop, stream, stop) {
+    if (ips.contains(hop.uri.host)) return super.fetch(hop, stream, stop);
+    return other.fetch(hop, stream, stop);
+  });
+
+  @override
+  void close({bool force = false}) {
+    other.close(force: force);
+    super.close(force: force);
+  }
 }
 
 /// 图页解析结果(移植自 JHenTai 的 GalleryImage / imagePage2GalleryImage)。
@@ -86,19 +123,33 @@ class EhClient {
     HostIpProvider? ipProvider,
     Dio? dio,
   }) : ipProvider = ipProvider ?? HostIpProvider(ehHostIps) {
-    _dio = dio ??
-        Dio(BaseOptions(
-          connectTimeout: connectTimeout,
-          receiveTimeout: receiveTimeout,
-        ));
-    if (dio == null) {
-      _dio.httpClientAdapter = sourceRouteAdapter(session.proxy, directDns, ehViewerDirect: ehViewerDirect) ??
-          IOHttpClientAdapter(createHttpClient: _createHttpClient);
-    }
-    if (domainFronting &&
+    _dio =
+        dio ??
+        Dio(
+          BaseOptions(
+            connectTimeout: connectTimeout,
+            receiveTimeout: receiveTimeout,
+          ),
+        );
+    final fronting =
+        domainFronting &&
         !ehViewerDirect &&
         directDns == null &&
-        session.proxy != automaticProxySetting) {
+        session.proxy != automaticProxySetting;
+    if (dio == null) {
+      _dio.httpClientAdapter = fronting
+          ? _FrontingTransport(
+              session.proxy,
+              this.ipProvider.allIps,
+              connectTimeout,
+            )
+          : sourceRouteAdapter(
+              session.proxy ?? 'direct',
+              directDns,
+              ehViewerDirect: ehViewerDirect,
+            );
+    }
+    if (fronting) {
       _dio.interceptors.add(InterceptorsWrapper(
         onRequest: _frontingOnRequest,
         onError: _frontingOnError,
@@ -131,19 +182,6 @@ class EhClient {
 
   // ------------------------------------------------------------ 网络栈
 
-  /// 每会话独立 HttpClient:代理 + 证书豁免(仅前置 IP 池)。
-  HttpClient _createHttpClient() {
-    final c = HttpClient();
-    c.connectionTimeout = connectTimeout;
-    configureSourceTransport(c, session.proxy ?? 'direct');
-    final ips = ipProvider.allIps;
-    if (domainFronting && !ehViewerDirect && ips.isNotEmpty) {
-      // 与 JHenTai 一致:仅当连接目标是前置 IP 池时跳过证书校验
-      c.badCertificateCallback = (_, String host, __) => ips.contains(host);
-    }
-    return c;
-  }
-
   /// 代理配置解析:'http://h:p' → 'PROXY h:p';'socks5://h:p' → 'SOCKS5 h:p';
   /// 'direct'/空 → 'DIRECT'。未识别返回 null(不设置 findProxy)。
   static String? proxyDirective(String? raw) {
@@ -164,34 +202,32 @@ class EhClient {
     Duration connectTimeout = const Duration(seconds: 10),
     Duration receiveTimeout = const Duration(seconds: 15),
   }) {
-    final dio = Dio(BaseOptions(
-      connectTimeout: connectTimeout,
-      receiveTimeout: receiveTimeout,
-      headers: {
-        'User-Agent': userAgent ?? EhSession.defaultUserAgent,
-      },
-    ));
-    final routed = sourceRouteAdapter(proxy, directDns, ehViewerDirect: ehViewerDirect);
-    if (routed != null) {
-      dio.httpClientAdapter = routed;
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: connectTimeout,
+        receiveTimeout: receiveTimeout,
+        headers: {'User-Agent': userAgent ?? EhSession.defaultUserAgent},
+      ),
+    );
+    if (!domainFronting ||
+        ehViewerDirect ||
+        directDns != null ||
+        proxy == automaticProxySetting) {
+      dio.httpClientAdapter = sourceRouteAdapter(
+        proxy ?? 'direct',
+        directDns,
+        ehViewerDirect: ehViewerDirect,
+      );
       return dio;
     }
     final provider = HostIpProvider(ehHostIps);
-    dio.httpClientAdapter = IOHttpClientAdapter(
-      createHttpClient: () {
-        final c = HttpClient();
-        c.connectionTimeout = connectTimeout;
-        configureSourceTransport(c, proxy ?? 'direct');
-        final ips = provider.allIps;
-        if (domainFronting && !ehViewerDirect && ips.isNotEmpty) {
-          // 与 EhClient 一致:仅当目标是前置 IP 池时跳过证书校验
-          c.badCertificateCallback = (_, String host, __) => ips.contains(host);
-        }
-        return c;
-      },
+    dio.httpClientAdapter = _FrontingTransport(
+      proxy,
+      provider.allIps,
+      connectTimeout,
     );
-    if (domainFronting && !ehViewerDirect) {
-      dio.interceptors.add(InterceptorsWrapper(
+    dio.interceptors.add(
+      InterceptorsWrapper(
         onRequest: (options, handler) {
           final host = options.uri.host;
           if (!provider.supports(host)) return handler.next(options);
@@ -212,8 +248,8 @@ class EhClient {
           }
           handler.next(e);
         },
-      ));
-    }
+      ),
+    );
     return dio;
   }
 

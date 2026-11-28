@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:eh2pdf_core/client/go_http.dart';
 import 'package:eh2pdf_core/client/source_dns.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
@@ -40,6 +41,69 @@ class _LocalTls extends HttpOverrides {
 }
 
 void main() {
+  test(
+    'gallery, cover and source requests use Go for ordinary connections',
+    () {
+      final gallery = EhClient(session: EhSession(), limiter: RateLimiter());
+      final cover = EhClient.buildDio(proxy: 'http://127.0.0.1:8080');
+      final source = sourceRouteAdapter(null, null);
+      addTearDown(() => gallery.dio.close(force: true));
+      addTearDown(() => cover.close(force: true));
+      addTearDown(() => source.close(force: true));
+      for (final adapter in [
+        gallery.dio.httpClientAdapter,
+        cover.httpClientAdapter,
+        source,
+      ]) {
+        expect(adapter, isA<GoHttpClientAdapter>());
+      }
+    },
+  );
+
+  test(
+    'a 303 to another origin drops upload metadata and account headers',
+    () async {
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final landing = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      addTearDown(() => landing.close(force: true));
+      final submitted = <String>[];
+      origin.listen((request) async {
+        submitted.add(await utf8.decodeStream(request));
+        await request.response.redirect(
+          Uri.parse('http://127.0.0.1:${landing.port}/page'),
+          status: HttpStatus.seeOther,
+        );
+      });
+      final requests = <(String, String?, String?, String?, int)>[];
+      landing.listen((request) async {
+        requests.add((
+          request.method,
+          request.headers.value('cookie'),
+          request.headers.value('authorization'),
+          request.headers.value('content-type'),
+          (await request.expand((chunk) => chunk).toList()).length,
+        ));
+        request.response.write('ok');
+        await request.response.close();
+      });
+      final dio = EhClient.buildDio();
+      addTearDown(() => dio.close(force: true));
+      final reply = await dio.post<String>(
+        'http://127.0.0.1:${origin.port}/submit',
+        data: 'upload',
+        options: Options(
+          contentType: 'text/plain',
+          headers: {'Cookie': 'account=one', 'Authorization': 'Bearer example'},
+        ),
+      );
+      expect(reply.data, 'ok');
+      expect(reply.realUri.port, landing.port);
+      expect(submitted, ['upload']);
+      expect(requests, [('GET', null, null, null, 0)]);
+    },
+  );
+
   test('IPv6-only mobile networks can use public NAT64 addresses', () {
     expect(isPublicNetworkAddress(InternetAddress('64:ff9b::101:101')), isTrue);
     for (final ip in ['64:ff9b::', '64:ff9b::7f00:1', '::ffff:169.254.0.1']) {

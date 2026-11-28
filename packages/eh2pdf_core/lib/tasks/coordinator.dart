@@ -1739,7 +1739,11 @@ class Coordinator {
 
   AahKeyPool? _aahPool() {
     if (config.aahKeys.isEmpty) return null;
-    return _aahKeyPool ??= AahKeyPool(keys: config.aahKeys);
+    return _aahKeyPool ??= AahKeyPool(
+      keys: config.aahKeys,
+      proxy: config.settings.effectiveGlobalProxy,
+      userAgent: config.settings.userAgent,
+    );
   }
 
   // ---------------------------------------------------------------- 工具

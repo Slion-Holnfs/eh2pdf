@@ -4,7 +4,6 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:dio/io.dart';
 
 import '../diagnostics.dart';
 import '../models.dart';
@@ -74,9 +73,22 @@ class SystemRoutes {
   }
 }
 
-/// Optional route selection for callers which otherwise use their existing IO
-/// client (including source-specific TLS and proxy configuration).
-HttpClientAdapter? sourceRouteAdapter(
+Dio sourceDio({
+  required Duration connectTimeout,
+  required Duration receiveTimeout,
+  String? proxy,
+  String? userAgent,
+}) => Dio(
+  BaseOptions(
+    connectTimeout: connectTimeout,
+    receiveTimeout: receiveTimeout,
+    headers: {if (userAgent != null) 'User-Agent': userAgent},
+  ),
+)..httpClientAdapter = sourceRouteAdapter(proxy, null);
+
+/// Select the transport for one source or session, including the ordinary
+/// HTTP client used for manual proxies and system/VPN routes.
+HttpClientAdapter sourceRouteAdapter(
   String? proxy,
   DirectDnsProvider? dns, {
   bool picacg = false,
@@ -89,14 +101,7 @@ HttpClientAdapter? sourceRouteAdapter(
   final viewer =
       ehViewerDirect &&
           (proxy == null || proxy.isEmpty || proxy == 'direct' || automatic)
-      ? EhViewerAdapter(
-          direct ??
-              IOHttpClientAdapter(
-                createHttpClient: () =>
-                    HttpClient()..findProxy = (_) => 'DIRECT',
-              ),
-          doh: direct,
-        )
+      ? EhViewerAdapter(direct ?? sourceHttpTransport('direct'), doh: direct)
       : null;
   if (automatic) {
     return AdaptiveSourceAdapter(
@@ -106,7 +111,7 @@ HttpClientAdapter? sourceRouteAdapter(
       gallery: viewer,
     );
   }
-  return viewer ?? direct;
+  return viewer ?? direct ?? sourceHttpTransport(proxy, picacg: picacg);
 }
 
 class AdaptiveSourceAdapter implements HttpClientAdapter {
@@ -128,7 +133,7 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
   final HttpClientAdapter? _enhanced;
   final SystemRouteLookup _lookup;
   final Future<bool> Function(Uri, String?)? _probeOverride;
-  final _io = <SystemNetworkRoute, IOHttpClientAdapter>{};
+  final _transports = <SystemNetworkRoute, HttpClientAdapter>{};
   final _checks =
       <
         (String, SystemNetworkRoute),
@@ -257,12 +262,22 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
       return withoutProxy();
     }
     check();
+    var uploadStarted = false;
+    Stream<Uint8List> upload(Stream<Uint8List> body) async* {
+      uploadStarted = true;
+      yield* body;
+    }
     try {
-      return await _official(route, options, stream, cancel);
+      return await _official(
+        route,
+        options,
+        stream == null ? null : upload(stream),
+        cancel,
+      );
     } catch (error) {
-      // IOHttpClientAdapter reports SocketException from openUrl and its
-      // connect timeout before setting headers or subscribing to the body.
-      // An EOF while waiting for the response can also be a connectionError.
+      // Both clients distinguish a failed connection from a failure awaiting
+      // the HTTP response. A single-use upload must also still be untouched.
+      if (uploadStarted) rethrow;
       final tunnelDenied =
           error is HttpException &&
           error.message.startsWith('Proxy failed to establish tunnel ');
@@ -293,12 +308,16 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
     Stream<Uint8List>? stream,
     Future<void>? cancel,
   ) {
-    if (!_io.containsKey(route) && _io.length >= 8) {
-      _io.remove(_io.keys.first)?.close(force: false);
+    if (!_transports.containsKey(route) && _transports.length >= 8) {
+      _transports.remove(_transports.keys.first)?.close(force: false);
     }
-    final adapter = _io.putIfAbsent(
+    final adapter = _transports.putIfAbsent(
       route,
-      () => IOHttpClientAdapter(createHttpClient: () => _client(route.proxy)),
+      () => sourceHttpTransport(
+        route.proxy ?? 'direct',
+        systemProxy: true,
+        picacg: picacg,
+      ),
     );
     _recordRoute(
       options.uri,
@@ -319,10 +338,10 @@ class AdaptiveSourceAdapter implements HttpClientAdapter {
     for (final client in _probing) {
       client.close(force: true);
     }
-    for (final adapter in _io.values) {
+    for (final adapter in _transports.values) {
       adapter.close(force: force);
     }
     _checks.clear();
-    _io.clear();
+    _transports.clear();
   }
 }

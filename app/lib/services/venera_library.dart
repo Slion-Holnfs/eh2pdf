@@ -9,7 +9,16 @@ import 'dart:ui' show IsolateNameServer;
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart'
-    show CancelToken, Dio, DioException, Headers, HttpClientAdapter, RequestOptions, ResponseBody;
+    show
+        CancelToken,
+        Dio,
+        DioException,
+        DioExceptionType,
+        Headers,
+        HttpClientAdapter,
+        RequestOptions,
+        ResponseBody;
+import 'package:eh2pdf_core/client/source_transport.dart' show sourceRetryGuard;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:enough_convert/enough_convert.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
@@ -411,13 +420,15 @@ _NetworkSettings _networkSettings([String? proxy, VeneraSource? source]) {
   );
 }
 
-HttpClient _client(_NetworkSettings settings, {bool picacg = false}) {
-  final http = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 20)
-    ..userAgent = settings.userAgent ?? EhSession.defaultUserAgent;
-  configureSourceTransport(http, settings.proxy, picacg: picacg);
-  return http;
-}
+const _sourceConnectTimeout = Duration(seconds: 20);
+
+HttpClientAdapter _client(_NetworkSettings settings, {bool picacg = false}) =>
+    sourceRouteAdapter(
+      settings.proxy,
+      settings.directDns,
+      picacg: picacg,
+      ehViewerDirect: settings.ehViewerDirect,
+    );
 
 String _hash(String value) => sha256.convert(utf8.encode(value)).toString();
 void _atomic(File file, List<int> data) {
@@ -639,12 +650,13 @@ class VeneraLibrary {
   Future<List<VeneraSource>> _loadCatalog(Uri url) async {
     final cache = _catalogFile(url);
     final settings = _networkSettings();
-    final http = _client(settings);
-    final transport = sourceRouteAdapter(
-      settings.proxy, settings.directDns, ehViewerDirect: settings.ehViewerDirect,
-    );
+    final transport = _client(settings);
     try {
-      final raw = await _fetch(http, url, transport);
+      final raw = await _fetch(
+        transport,
+        url,
+        settings.userAgent ?? EhSession.defaultUserAgent,
+      );
       final result = _parseCatalog(url, utf8.decode(raw));
       CredentialVault.atomicText(
         cache,
@@ -667,8 +679,7 @@ class VeneraLibrary {
       }
       rethrow;
     } finally {
-      transport?.close(force: true);
-      http.close(force: true);
+      transport.close(force: true);
     }
   }
 

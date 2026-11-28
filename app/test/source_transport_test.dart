@@ -1,11 +1,41 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:dio/dio.dart';
 import 'package:eh2pdf_app/platform/windows_network_route.dart';
 import 'package:eh2pdf_app/services/source_transport.dart';
+import 'package:eh2pdf_core/eh2pdf_core.dart' show sourceRouteAdapter;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:socks5_proxy/socks_server.dart';
+
+Future<String> _picacgPost(Uri uri, {String? recoveryCertificate}) =>
+    Isolate.run(() async {
+      if (recoveryCertificate != null) {
+        // Only the Dart recovery connection in this isolate trusts the fixture.
+        SecurityContext.defaultContext.setTrustedCertificates(
+          recoveryCertificate,
+        );
+      }
+      final adapter = sourceRouteAdapter('direct', null, picacg: true);
+      try {
+        final bytes = utf8.encode('fixture-password');
+        final response = await adapter.fetch(
+          RequestOptions(
+            path: uri.toString(),
+            method: 'POST',
+            headers: {'content-length': bytes.length},
+            connectTimeout: const Duration(seconds: 3),
+          ),
+          Stream.value(bytes),
+          null,
+        );
+        return await utf8.decodeStream(response.stream);
+      } finally {
+        adapter.close(force: true);
+      }
+    });
 
 void main() {
   test(
@@ -122,8 +152,9 @@ void main() {
           );
           addTearDown(relay.close);
           var handshakes = 0;
+          var disconnectAll = false;
           relay.listen((incoming) async {
-            if (++handshakes == 1) {
+            if (++handshakes == 1 || disconnectAll) {
               incoming.destroy();
               return;
             }
@@ -134,96 +165,108 @@ void main() {
             backend.addStream(incoming).whenComplete(backend.close).ignore();
             incoming.addStream(backend).whenComplete(incoming.close).ignore();
           });
-          final client = HttpClient(context: clientContext)
-            ..findProxy = (_) => 'DIRECT';
-          addTearDown(() => client.close(force: true));
-          configureSourceTransport(
-            client,
-            'direct',
-            picacg: true,
-            context: clientContext,
-          );
           final uri = Uri.parse('https://127.0.0.1:${relay.port}/auth/sign-in');
-          final req = await client.postUrl(uri);
-          req.write('fixture-password');
-          expect(await utf8.decoder.bind(await req.close()).join(), 'ok');
+          expect(
+            await _picacgPost(
+              uri,
+              recoveryCertificate: '${temp.path}/cert.pem',
+            ),
+            'ok',
+          );
           expect(handshakes, 2);
           expect(posts, ['fixture-password']);
 
-          final untrusted = HttpClient()..findProxy = (_) => 'DIRECT';
-          addTearDown(() => untrusted.close(force: true));
-          configureSourceTransport(untrusted, 'direct', picacg: true);
           await expectLater(
-            untrusted.postUrl(uri),
-            throwsA(isA<HandshakeException>()),
+            _picacgPost(uri),
+            throwsA(
+              isA<DioException>().having(
+                (e) => e.type,
+                'type',
+                DioExceptionType.badCertificate,
+              ),
+            ),
           );
           expect(handshakes, 3);
+          expect(posts, hasLength(1));
+
+          disconnectAll = true;
+          await expectLater(
+            _picacgPost(uri),
+            throwsA(isA<HandshakeException>()),
+          );
+          expect(handshakes, 5);
           expect(posts, hasLength(1));
         },
       );
 
-      test('uses authenticated SOCKS and verifies the origin name with proxy-side DNS', () async {
-        final endpoint = await HttpServer.bindSecure(
-          InternetAddress.loopbackIPv4,
-          0,
-          serverContext,
-        );
-        addTearDown(() => endpoint.close(force: true));
-        final received = <String>[];
-        endpoint.listen((req) async {
-          received.add(req.headers.host!);
-          req.response.write('ok');
-          await req.response.close();
-        });
-        final credentials = <String>[];
-        final proxyLookups = <String>[];
-        final proxy = SocksServer(
-          lookup: (host, {type = InternetAddressType.any}) async {
-            proxyLookups.add(host);
-            return [InternetAddress.loopbackIPv4];
-          },
-          authHandler: (user, password) {
-            credentials.add('$user/$password');
-            return user == 'test' && password == 'a:b';
-          },
-        );
-        final listener = await ServerSocket.bind(
-          InternetAddress.loopbackIPv4,
-          0,
-        );
-        await proxy.addServerSocket(listener);
-        addTearDown(proxy.stop);
-        proxy.connections.listen((connection) async {
-          await connection.accept();
-          final origin = await Socket.connect(
+      test(
+        'uses authenticated SOCKS and verifies the origin name with proxy-side DNS',
+        () async {
+          final endpoint = await HttpServer.bindSecure(
             InternetAddress.loopbackIPv4,
-            endpoint.port,
+            0,
+            serverContext,
           );
-          origin.addStream(connection).whenComplete(origin.close).ignore();
-          connection.addStream(origin).whenComplete(connection.close).ignore();
-        });
-        for (final mode in ['socks5h', 'socks5']) {
-          final host = mode == 'socks5h' ? 'fixture.invalid' : '127.0.0.1';
-          final client = HttpClient(context: clientContext);
-          try {
-            configureSourceTransport(
-              client,
-              '$mode://test:a%3Ab@127.0.0.1:${listener.port}',
-              picacg: true,
-              context: clientContext,
+          addTearDown(() => endpoint.close(force: true));
+          final received = <String>[];
+          endpoint.listen((req) async {
+            received.add(req.headers.host!);
+            req.response.write('ok');
+            await req.response.close();
+          });
+          final credentials = <String>[];
+          final proxyLookups = <String>[];
+          final proxy = SocksServer(
+            lookup: (host, {type = InternetAddressType.any}) async {
+              proxyLookups.add(host);
+              return [InternetAddress.loopbackIPv4];
+            },
+            authHandler: (user, password) {
+              credentials.add('$user/$password');
+              return user == 'test' && password == 'a:b';
+            },
+          );
+          final listener = await ServerSocket.bind(
+            InternetAddress.loopbackIPv4,
+            0,
+          );
+          await proxy.addServerSocket(listener);
+          addTearDown(proxy.stop);
+          proxy.connections.listen((connection) async {
+            await connection.accept();
+            final origin = await Socket.connect(
+              InternetAddress.loopbackIPv4,
+              endpoint.port,
             );
-            final req = await client.getUrl(
-              Uri.parse('https://$host:${endpoint.port}/'),
-            );
-            expect(await utf8.decoder.bind(await req.close()).join(), 'ok');
-          } finally {
-            client.close(force: true);
+            origin.addStream(connection).whenComplete(origin.close).ignore();
+            connection
+                .addStream(origin)
+                .whenComplete(connection.close)
+                .ignore();
+          });
+          for (final mode in ['socks5h', 'socks5']) {
+            final host = mode == 'socks5h' ? 'fixture.invalid' : '127.0.0.1';
+            final client = HttpClient(context: clientContext);
+            try {
+              configureSourceTransport(
+                client,
+                '$mode://test:a%3Ab@127.0.0.1:${listener.port}',
+                picacg: true,
+                context: clientContext,
+              );
+              final req = await client.getUrl(
+                Uri.parse('https://$host:${endpoint.port}/'),
+              );
+              expect(await utf8.decoder.bind(await req.close()).join(), 'ok');
+            } finally {
+              client.close(force: true);
+            }
           }
-        }
-        expect(proxyLookups, ['fixture.invalid']);
-        expect(received, ['fixture.invalid', '127.0.0.1']);
-        expect(credentials, ['test/a:b', 'test/a:b']);
-      });
+          expect(proxyLookups, ['fixture.invalid']);
+          expect(received, ['fixture.invalid', '127.0.0.1']);
+          expect(credentials, ['test/a:b', 'test/a:b']);
+        },
+      );
 
       test(
         'CONNECT authenticates to the configured HTTP or HTTPS proxy only',

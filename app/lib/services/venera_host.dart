@@ -15,54 +15,43 @@ Future<Uint8List> _readBody(
 }
 
 Future<Uint8List> _fetch(
-  HttpClient client, Uri uri, [HttpClientAdapter? transport]
+  HttpClientAdapter transport,
+  Uri uri,
+  String userAgent,
 ) async {
-  if (transport != null) {
-    final response = await transport.fetch(
-      RequestOptions(
-        path: uri.toString(),
-        headers: {HttpHeaders.userAgentHeader: client.userAgent},
-        connectTimeout: client.connectionTimeout,
-        receiveTimeout: const Duration(seconds: 35),
-      ),
-      null,
-      null,
-    );
-    if (response.statusCode != 200) {
-      await response.stream.listen(null).cancel();
-      throw HttpException('HTTP ${response.statusCode}', uri: uri);
-    }
-    return _readBody(response.stream, 8 << 20);
+  final response = await transport.fetch(
+    RequestOptions(
+      path: uri.toString(),
+      headers: {HttpHeaders.userAgentHeader: userAgent},
+      connectTimeout: _sourceConnectTimeout,
+      receiveTimeout: const Duration(seconds: 35),
+    ),
+    null,
+    null,
+  );
+  if (response.statusCode != 200) {
+    await response.stream.listen(null).cancel();
+    throw HttpException('HTTP ${response.statusCode}', uri: uri);
   }
-  client.connectionTimeout = const Duration(seconds: 20);
-  final req = await client.getUrl(uri);
-  final res = await req.close().timeout(const Duration(seconds: 35));
-  if (res.statusCode != 200) {
-    throw HttpException('HTTP ${res.statusCode}', uri: uri);
-  }
-  return _readBody(res, 8 << 20);
+  return _readBody(response.stream, 8 << 20);
 }
 
 class _Host {
   _Host(
     this.dir,
     this.settingsDir,
-    this.http,
+    _NetworkSettings network,
     this.trackSession,
     this.taskSettings,
     this.validateAccount, {
     this.gallery,
     this.source,
-    this.proxy,
-    DirectDnsProvider? directDns,
-    bool ehViewerDirect = false,
-  }) : direct = sourceRouteAdapter(
-         proxy, directDns, ehViewerDirect: ehViewerDirect, picacg: source?.isOfficialPicacg ?? false,
-       ),
+  }) : transport = _client(network, picacg: source?.isOfficialPicacg ?? false),
+       userAgent = network.userAgent ?? EhSession.defaultUserAgent,
        cookies = _Cookies(Directory(p.join(dir.path, 'cookies')));
   final _GalleryDocuments? gallery;
   final VeneraSource? source;
-  final String? proxy;
+  final String userAgent;
   VeneraLoginConnectionException? loginConnectionError;
   PicacgLoginException? picacgLoginError;
   _JmCheckInFailure? jmCheckInFailure;
@@ -77,8 +66,7 @@ class _Host {
       _read(_slot(dir, 'data', '_wnacgAgent')) as Map?;
   final Directory dir, settingsDir;
   final _Cookies cookies;
-  final HttpClient http;
-  final HttpClientAdapter? direct;
+  final HttpClientAdapter transport;
   final docs = <int, _Html>{};
   final pageAlternates = <String, String>{};
   final images = <img.Image>[];
@@ -111,8 +99,7 @@ class _Host {
   final timers = <Timer, Completer<void>>{};
   void stop() {
     stopped = true;
-    http.close(force: true);
-    direct?.close(force: true);
+    transport.close(force: true);
     for (final entry in timers.entries) {
       entry.key.cancel();
       entry.value.complete();
@@ -592,55 +579,34 @@ class _Host {
     throw StateError('站点未能确认当前账号的登录状态');
   }
 
-  Future<HttpClientRequest> _openPicacgLogin(String method, Uri uri) async {
-    Future<HttpClientRequest> connect() async {
-      try {
-        return await http.openUrl(method, uri);
-      } on HandshakeException catch (e) {
-        // Direct TLS handles each DNS address in its connection factory.
-        // Through a proxy, retry only the tunnel handshake, before the POST.
-        final proxied = proxy == null
-            ? HttpClient.findProxyFromEnvironment(uri) != 'DIRECT'
-            : proxy!.isNotEmpty && proxy != 'direct';
-        if (!proxied || !isEarlyTlsDisconnect(e)) rethrow;
-        checkSession();
-        return http.openUrl(method, uri);
-      }
-    }
-
-    try {
-      // HttpClient.connectionTimeout does not include the CONNECT exchange.
-      return await connect().timeout(
-        http.connectionTimeout!,
-        onTimeout: () {
-          http.close(force: true);
-          throw TimeoutException('TLS connection timed out');
-        },
-      );
-    } catch (e) {
-      _recordLoginTransportError(uri, e);
-      rethrow;
-    }
-  }
-
   void _recordLoginTransportError(Uri uri, Object error) {
+    final type = error is DioException ? error.type : null;
     final cause = error is DioException ? error.error ?? error : error;
     if (cause is! TlsException &&
         cause is! SocketException &&
         cause is! TimeoutException &&
-        cause is! HttpException) {
+        cause is! HttpException &&
+        !const {
+          DioExceptionType.connectionError,
+          DioExceptionType.connectionTimeout,
+          DioExceptionType.sendTimeout,
+          DioExceptionType.receiveTimeout,
+          DioExceptionType.badCertificate,
+        }.contains(type)) {
       return;
     }
     final reason = cause.toString().toUpperCase();
     loginConnectionError = VeneraLoginConnectionException(
       uri.host,
       certificateFailure:
-          cause is TlsException &&
-          (reason.contains('CERTIFICATE') || reason.contains('UNKNOWN_CA')),
+          type == DioExceptionType.badCertificate ||
+          (cause is TlsException &&
+              (reason.contains('CERTIFICATE') ||
+                  reason.contains('UNKNOWN_CA'))),
     );
   }
 
-  Future<Uint8List> fetchScript(Uri uri) => _fetch(http, uri, direct);
+  Future<Uint8List> fetchScript(Uri uri) => _fetch(transport, uri, userAgent);
 
   Future<ResponseBody> _send(
     String method,
@@ -649,56 +615,36 @@ class _Host {
     List<int>? body,
     bool picacgLogin,
   ) async {
-    final transport = direct;
-    if (transport != null) {
-      final options = RequestOptions(
-        method: method,
-        path: uri.toString(),
-        headers: {
-          HttpHeaders.userAgentHeader: http.userAgent,
-          for (final field in headers.map.entries)
-            field.key: field.key.toLowerCase() == HttpHeaders.contentTypeHeader
-                ? headers.value(field.key)
-                : field.value,
-        },
-        connectTimeout: http.connectionTimeout,
-        receiveTimeout: const Duration(seconds: 40),
-        followRedirects: false,
-        preserveHeaderCase: true,
-      );
-      final bytes = body == null
-          ? null
-          : (body is Uint8List ? body : Uint8List.fromList(body));
-      try {
-        return await transport.fetch(
-          options,
-          bytes == null ? null : Stream.value(bytes),
-          null,
-        );
-      } catch (error) {
-        if (picacgLogin) _recordLoginTransportError(uri, error);
-        rethrow;
-      }
-    }
-    final req = picacgLogin
-        ? await _openPicacgLogin(method, uri)
-        : await http.openUrl(method, uri);
-    req.followRedirects = false;
-    headers.forEach((name, values) => req.headers.set(name, values));
-    if (body != null) {
-      req.contentLength = body.length;
-      req.add(body);
-    }
-    final res = await req.close().timeout(const Duration(seconds: 40));
-    final fields = <String, List<String>>{};
-    res.headers.forEach((name, values) => fields[name] = values);
-    return ResponseBody(
-      res.map(
-        (chunk) => chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
-      ),
-      res.statusCode,
-      headers: fields,
+    final bytes = body == null
+        ? null
+        : (body is Uint8List ? body : Uint8List.fromList(body));
+    final options = RequestOptions(
+      method: method,
+      path: uri.toString(),
+      extra: {if (picacgLogin) sourceRetryGuard: checkSession},
+      headers: {
+        HttpHeaders.userAgentHeader: userAgent,
+        if (bytes != null) HttpHeaders.contentLengthHeader: bytes.length,
+        for (final field in headers.map.entries)
+          field.key: field.key.toLowerCase() == HttpHeaders.contentTypeHeader
+              ? headers.value(field.key)
+              : field.value,
+      },
+      connectTimeout: _sourceConnectTimeout,
+      receiveTimeout: const Duration(seconds: 40),
+      followRedirects: false,
+      preserveHeaderCase: true,
     );
+    try {
+      return await transport.fetch(
+        options,
+        bytes == null ? null : Stream.value(bytes),
+        null,
+      );
+    } catch (error) {
+      if (picacgLogin) _recordLoginTransportError(uri, error);
+      rethrow;
+    }
   }
 
   Future<Map> network(
@@ -789,7 +735,7 @@ class _Host {
         );
       }
       for (final h in headers.entries) {
-        // Dart's HttpClient decodes gzip. A browser's broader Accept-Encoding
+        // The transport decodes gzip. A browser's broader Accept-Encoding
         // can otherwise leave compressed bytes in a source's JSON or HTML text.
         if (h.key.toLowerCase() == HttpHeaders.acceptEncodingHeader &&
             m['bytes'] != true &&

@@ -68,7 +68,7 @@ void main() {
         await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
         Uint8List.fromList(List.generate(256, (i) => i)));
     addTearDown(server.close);
-    final dio = Dio();
+    final dio = EhClient.buildDio();
     addTearDown(() => dio.close(force: true));
     final response = await archiveGet(dio, server.uri.toString(),
         options: Options(
@@ -95,7 +95,7 @@ void main() {
     addTearDown(server.close);
     final dir = await Directory.systemTemp.createTemp('archive_wire_');
     addTearDown(() => dir.delete(recursive: true));
-    final dio = Dio();
+    final dio = EhClient.buildDio();
     addTearDown(() => dio.close(force: true));
     final result = await downloadParallelArchive(
         dio: dio,

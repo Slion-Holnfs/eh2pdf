@@ -41,19 +41,13 @@ Future<ResponseBody> followSourceRedirects(
     final headers = {...current.headers};
     headers.removeWhere((name, _) {
       final key = name.toLowerCase();
-      return (uri.origin != next.origin &&
-              const {
-                'cookie',
-                'authorization',
-                'proxy-authorization',
-                'host',
-              }.contains(key)) ||
-          (seeOther &&
-              const {
-                'content-length',
-                'content-type',
-                'transfer-encoding',
-              }.contains(key));
+      return uri.origin != next.origin &&
+          const {
+            'cookie',
+            'authorization',
+            'proxy-authorization',
+            'host',
+          }.contains(key);
     });
     final method = seeOther ? 'GET' : current.method;
     redirects.add(RedirectRecord(result.statusCode, method, next));
@@ -64,6 +58,13 @@ Future<ResponseBody> followSourceRedirects(
       headers: headers,
       method: method,
     );
+    if (seeOther || stream != null) {
+      // RequestOptions.copyWith inherits the original content type. Clear
+      // body metadata on the new hop after Dio has finished copying it.
+      current.contentType = null;
+      current.headers.remove(Headers.contentLengthHeader);
+      current.headers.remove(HttpHeaders.transferEncodingHeader);
+    }
     stream = null;
   }
 }

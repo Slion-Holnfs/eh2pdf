@@ -138,7 +138,12 @@ class _KeysPageState extends State<KeysPage> {
     });
 
     try {
-      final balances = await AahKeyPool(keys: snapshot).refreshAll();
+      final settings = Config.load().settings;
+      final balances = await AahKeyPool(
+        keys: snapshot,
+        proxy: settings.effectiveGlobalProxy,
+        userAgent: settings.userAgent,
+      ).refreshAll();
       var matchedCount = 0;
       var updatedCount = 0;
       String? singleLabel;

@@ -1,24 +1,42 @@
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:socks5_proxy/socks_client.dart';
 
 import '../models.dart' show automaticProxySetting;
+import 'go_http.dart';
+import 'source_redirects.dart';
 
-int _httpProxyPort(Uri proxy, bool systemProxy) =>
-    systemProxy || proxy.hasPort || proxy.isScheme('https') ? proxy.port : 8080;
+/// RequestOptions.extra key for a source session check immediately before a
+/// credentialed connection is retried. Options copies retain the callback.
+const sourceRetryGuard = 'eh2pdf.sourceRetryGuard';
+
+Uri? _configuredProxy(String? setting, {bool systemProxy = false}) {
+  final text = setting?.trim() ?? '';
+  if (text.isEmpty || text == 'direct' || text == automaticProxySetting) {
+    return null;
+  }
+  try {
+    return normalizeHttpProxy(text, systemProxy: systemProxy);
+  } on FormatException {
+    return null;
+  }
+}
+
+String _proxyAddress(Uri proxy) {
+  final host = proxy.host.contains(':') ? '[${proxy.host}]' : proxy.host;
+  return '$host:${proxy.port}';
+}
 
 String? sourceProxyDirective(String? setting, {bool systemProxy = false}) {
   if (setting == null || setting == automaticProxySetting) return null;
-  final uri = Uri.tryParse(setting.trim());
-  if (uri != null && uri.host.isNotEmpty) {
-    if (uri.scheme == 'socks5' || uri.scheme == 'socks5h') return 'DIRECT';
-    if (uri.scheme == 'https' || uri.scheme == 'http') {
-      final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
-      final port = _httpProxyPort(uri, systemProxy);
-      return 'PROXY $host:$port';
-    }
-  }
-  return baseProxyDirective(setting);
+  if (setting.trim().isEmpty || setting.trim() == 'direct') return 'DIRECT';
+  final uri = _configuredProxy(setting, systemProxy: systemProxy);
+  if (uri == null) return null;
+  if (uri.scheme == 'socks5' || uri.scheme == 'socks5h') return 'DIRECT';
+  return 'PROXY ${_proxyAddress(uri)}';
 }
 
 bool isEarlyTlsDisconnect(Object error) {
@@ -29,6 +47,100 @@ bool isEarlyTlsDisconnect(Object error) {
       message.contains('connection reset');
 }
 
+/// General HTTP traffic uses Go. An explicit Dart override can provide an
+/// application-owned connection factory or trust store that Go cannot import.
+HttpClientAdapter sourceHttpTransport(
+  String? proxy, {
+  bool systemProxy = false,
+  bool picacg = false,
+}) {
+  final overrides = HttpOverrides.current;
+  HttpClientAdapter dartTransport() => IOHttpClientAdapter(
+    createHttpClient: () {
+      final client = overrides?.createHttpClient(null) ?? HttpClient();
+      _configureSourceTransport(
+        client,
+        proxy,
+        systemProxy: systemProxy,
+        picacg: picacg,
+        retryAddressesOnly: overrides == null,
+      );
+      return client;
+    },
+  );
+  if (overrides != null) return dartTransport();
+  final go = GoHttpClientAdapter(proxy: proxy, systemProxy: systemProxy);
+  return picacg ? _PicacgTlsRecovery(go, proxy, dartTransport) : go;
+}
+
+/// Keep the existing verified address/tunnel retry for a Picacg connection
+/// terminated during its initial TLS handshake. Go reports this specific cause
+/// before giving the request a connection or subscribing to an upload.
+class _PicacgTlsRecovery implements HttpClientAdapter {
+  _PicacgTlsRecovery(this.go, this.proxy, this.createRecovery);
+  final HttpClientAdapter go;
+  final String? proxy;
+  final HttpClientAdapter Function() createRecovery;
+  HttpClientAdapter? _recovery;
+  bool _closed = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? body,
+    Future<void>? cancel,
+  ) => followSourceRedirects(options, body, cancel, _send);
+
+  Future<ResponseBody> _send(
+    RequestOptions options,
+    Stream<Uint8List>? body,
+    Future<void>? cancel,
+  ) async {
+    final watch = Stopwatch()..start();
+    var cancelled = false;
+    cancel?.then((_) => cancelled = true);
+    try {
+      return await go.fetch(options, body, cancel);
+    } on DioException catch (error) {
+      final cause = error.error;
+      if (_closed ||
+          cancelled ||
+          error.type != DioExceptionType.connectionError ||
+          cause == null ||
+          !isEarlyTlsDisconnect(cause))
+        rethrow;
+      final uri = options.uri;
+      final proxied = proxy == null
+          ? HttpClient.findProxyFromEnvironment(uri) != 'DIRECT'
+          : proxy!.isNotEmpty && proxy != 'direct';
+      if (proxied &&
+          !(options.method == 'POST' && uri.path.endsWith('/auth/sign-in'))) {
+        rethrow;
+      }
+      final timeout = options.connectTimeout;
+      if (timeout != null && timeout > Duration.zero) {
+        final remaining = timeout - watch.elapsed;
+        if (remaining <= Duration.zero) {
+          throw DioException.connectionTimeout(
+            requestOptions: options,
+            timeout: timeout,
+          );
+        }
+        options = options.copyWith(connectTimeout: remaining);
+      }
+      (options.extra[sourceRetryGuard] as void Function()?)?.call();
+      return (_recovery ??= createRecovery()).fetch(options, body, cancel);
+    }
+  }
+
+  @override
+  void close({bool force = false}) {
+    _closed = true;
+    go.close(force: force);
+    _recovery?.close(force: force);
+  }
+}
+
 /// Dart's HttpClient accepts HTTP proxy directives only. A SOCKS connection
 /// must supply the socket itself, including TLS for the original hostname.
 void configureSourceTransport(
@@ -37,10 +149,25 @@ void configureSourceTransport(
   bool picacg = false,
   bool systemProxy = false,
   SecurityContext? context,
+}) => _configureSourceTransport(
+  client,
+  setting,
+  picacg: picacg,
+  systemProxy: systemProxy,
+  context: context,
+);
+
+void _configureSourceTransport(
+  HttpClient client,
+  String? setting, {
+  required bool picacg,
+  required bool systemProxy,
+  bool retryAddressesOnly = false,
+  SecurityContext? context,
 }) {
   final directive = sourceProxyDirective(setting, systemProxy: systemProxy);
   if (directive != null) client.findProxy = (_) => directive;
-  final proxy = setting == null ? null : Uri.tryParse(setting.trim());
+  final proxy = _configuredProxy(setting, systemProxy: systemProxy);
   final userInfo = proxy?.userInfo ?? '';
   final separator = userInfo.indexOf(':');
   final username = Uri.decodeComponent(
@@ -78,7 +205,7 @@ void configureSourceTransport(
               [
                 ProxySettings(
                   server,
-                  proxy.hasPort ? proxy.port : 1080,
+                  proxy.port,
                   username: username.isEmpty ? null : username,
                   password: username.isEmpty ? null : password,
                 ),
@@ -138,7 +265,7 @@ void configureSourceTransport(
       username.isNotEmpty) {
     client.addProxyCredentials(
       proxy.host,
-      _httpProxyPort(proxy, systemProxy),
+      proxy.port,
       '',
       HttpClientBasicCredentials(username, password),
     );
@@ -157,7 +284,7 @@ void configureSourceTransport(
       return Socket.startConnect(proxyHost, proxyPort!);
     }
     if (!uri.isScheme('https')) return Socket.startConnect(uri.host, uri.port);
-    return _verifiedTls(uri, context);
+    return _verifiedTls(uri, context, retryAddressesOnly: retryAddressesOnly);
   };
 }
 
@@ -166,15 +293,19 @@ void configureSourceTransport(
 /// TLS handshakes do not. Continue to verify each peer against the same name.
 Future<ConnectionTask<Socket>> _verifiedTls(
   Uri uri,
-  SecurityContext? context,
-) async {
-  final first = await SecureSocket.startConnect(
-    uri.host,
-    uri.port,
-    context: context,
-    supportedProtocols: ['http/1.1'],
-  );
-  ConnectionTask<Socket> pending = first;
+  SecurityContext? context, {
+  required bool retryAddressesOnly,
+}) async {
+  // The Go primary has already tried the hostname on the recovery path.
+  final first = retryAddressesOnly
+      ? null
+      : await SecureSocket.startConnect(
+          uri.host,
+          uri.port,
+          context: context,
+          supportedProtocols: ['http/1.1'],
+        );
+  ConnectionTask<Socket>? pending = first;
   Socket? raw;
   var cancelled = false;
   void checkActive() {
@@ -182,21 +313,24 @@ Future<ConnectionTask<Socket>> _verifiedTls(
   }
 
   Future<Socket> connect() async {
-    late Object lastError;
-    try {
-      return await first.socket;
-    } on HandshakeException catch (e) {
-      if (!isEarlyTlsDisconnect(e)) rethrow;
-      lastError = e;
+    Object? lastError;
+    if (first != null) {
+      try {
+        return await first.socket;
+      } on HandshakeException catch (e) {
+        if (!isEarlyTlsDisconnect(e)) rethrow;
+        lastError = e;
+      }
     }
     checkActive();
     final addresses = await InternetAddress.lookup(uri.host);
     for (final address in addresses.take(4)) {
       checkActive();
       try {
-        pending = await Socket.startConnect(address, uri.port);
-        if (cancelled) pending.cancel();
-        raw = await pending.socket;
+        final dial = await Socket.startConnect(address, uri.port);
+        pending = dial;
+        if (cancelled) dial.cancel();
+        raw = await dial.socket;
         checkActive();
         return await SecureSocket.secure(
           raw!,
@@ -211,12 +345,12 @@ Future<ConnectionTask<Socket>> _verifiedTls(
         lastError = e;
       }
     }
-    throw lastError;
+    throw lastError ?? const SocketException('No destination address');
   }
 
   return ConnectionTask.fromSocket(connect(), () {
     cancelled = true;
-    pending.cancel();
+    pending?.cancel();
     raw?.destroy();
   });
 }
@@ -224,12 +358,11 @@ Future<ConnectionTask<Socket>> _verifiedTls(
 String? baseProxyDirective(String? raw) {
   final text = raw?.trim() ?? '';
   if (text.isEmpty || text == 'direct') return 'DIRECT';
-  final uri = Uri.tryParse(text.contains('://') ? text : 'http://$text');
-  if (uri == null || uri.host.isEmpty) return null;
-  final port = uri.hasPort ? uri.port : (uri.scheme == 'socks5' ? 1080 : 8080);
-  if (uri.scheme == 'socks5') return 'SOCKS5 ${uri.host}:$port';
+  final uri = _configuredProxy(text);
+  if (uri == null) return null;
+  if (uri.scheme == 'socks5') return 'SOCKS5 ${_proxyAddress(uri)}';
   if (uri.scheme == 'http' || uri.scheme == 'https') {
-    return 'PROXY ${uri.host}:$port';
+    return 'PROXY ${_proxyAddress(uri)}';
   }
   return null;
 }

@@ -201,8 +201,13 @@ class ConvertCommand extends Command<void> {
       pageDelayMinMs: delay.min,
       pageDelayMaxMs: delay.max,
     );
-    final pool =
-        config.aahKeys.isEmpty ? null : AahKeyPool(keys: config.aahKeys);
+    final pool = config.aahKeys.isEmpty
+        ? null
+        : AahKeyPool(
+            keys: config.aahKeys,
+            proxy: config.settings.effectiveGlobalProxy,
+            userAgent: config.settings.userAgent,
+          );
     final manager = DownloadManager(
       client: client,
       direct: direct,
@@ -213,28 +218,31 @@ class ConvertCommand extends Command<void> {
       archiveConcurrency: config.settings.archiveConcurrency,
     );
 
-    _log('解析图廊 ${parsed.gid}(${parsed.site.host})...');
-    final meta = await client.metadata(parsed);
-    _log('标题: ${meta.title}');
-    _log('页数: ${meta.filecount ?? '未知'}  标签: ${meta.tags.length}');
+    final GalleryMeta meta;
+    final DownloadResult result;
+    try {
+      _log('解析图廊 ${parsed.gid}(${parsed.site.host})...');
+      meta = await client.metadata(parsed);
+      _log('标题: ${meta.title}');
+      _log('页数: ${meta.filecount ?? '未知'}  标签: ${meta.tags.length}');
 
-    final mode =
-        DownloadMode.values.firstWhere((m) => m.name == argResults!['mode']);
-    final source = argResults!['source'] as String;
-    final dltype = argResults!['dltype'] as String;
-
-    final result = await manager.download(
-      u: parsed,
-      meta: meta,
-      cacheRoot: config.cacheRootDir,
-      mode: mode,
-      source: source,
-      dltype: dltype,
-      imageSize: argResults!['size'] as String,
-      onProgress: (done, total) {
-        if (done % 5 == 0 || done == total) _log('下载 $done/$total');
-      },
-    );
+      final mode =
+          DownloadMode.values.firstWhere((m) => m.name == argResults!['mode']);
+      result = await manager.download(
+        u: parsed,
+        meta: meta,
+        cacheRoot: config.cacheRootDir,
+        mode: mode,
+        source: argResults!['source'] as String,
+        dltype: argResults!['dltype'] as String,
+        imageSize: argResults!['size'] as String,
+        onProgress: (done, total) {
+          if (done % 5 == 0 || done == total) _log('下载 $done/$total');
+        },
+      );
+    } finally {
+      client.dio.close(force: true);
+    }
     _log('下载完成: ${result.imagePaths.length} 张(通道: ${result.provenance})');
 
     // 封面(可选):CJK 字体解析链 + 汉化标签库
@@ -544,7 +552,11 @@ class KeysRefreshCommand extends Command<void> {
       stdout.writeln('(无密钥)');
       return;
     }
-    final pool = AahKeyPool(keys: config.aahKeys);
+    final pool = AahKeyPool(
+      keys: config.aahKeys,
+      proxy: config.settings.effectiveGlobalProxy,
+      userAgent: config.settings.userAgent,
+    );
     final balances = await pool.refreshAll();
     final updated = Config(
       accounts: config.accounts,
@@ -593,7 +605,12 @@ class TagsUpdateCommand extends Command<void> {
   @override
   Future<void> run() async {
     _log('下载 EhTagTranslation 数据库...');
-    final db = await TagDb.fetch(Config.dataDirPath);
+    final settings = Config.load().settings;
+    final db = await TagDb.fetch(
+      Config.dataDirPath,
+      proxy: settings.effectiveGlobalProxy,
+      userAgent: settings.userAgent,
+    );
     stdout.writeln(
         '已更新: 版本 ${db.version},命名空间 ${db.namespaceCount},标签 ${db.tagCount}');
     stdout.writeln('缓存: ${Config.dataDirPath}/tagdb.json');

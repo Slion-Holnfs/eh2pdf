@@ -36,17 +36,13 @@ extension VeneraThumbnails on VeneraLibrary {
       ], cancel: cancel);
     } else {
       final net = _networkSettings(accountProxy(source), source);
-      final http = _client(net);
       final host = _Host(
         session,
         profile,
-        http,
+        net,
         true,
         const {},
         check,
-        proxy: net.proxy,
-        directDns: net.directDns,
-        ehViewerDirect: net.ehViewerDirect,
       );
       cancel.whenCancel.then((_) => host.stop());
       try {

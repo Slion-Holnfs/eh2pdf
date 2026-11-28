@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:html/parser.dart' as html_parser;
 
+import '../client/adaptive_source.dart';
 import '../client/limiter.dart';
 import '../client/session.dart';
 import '../client/url_policy.dart';
@@ -35,11 +36,12 @@ class OfficialArchiver {
     Duration receiveTimeout = const Duration(minutes: 2),
     this.preparePollInterval = const Duration(seconds: 1),
     this.maxPrepareAttempts = 120,
-  }) : _dio = dio ??
-            Dio(BaseOptions(
-              connectTimeout: connectTimeout,
-              receiveTimeout: receiveTimeout,
-            ));
+  }) : _dio =
+           dio ??
+           sourceDio(
+             connectTimeout: connectTimeout,
+             receiveTimeout: receiveTimeout,
+           );
 
   final Dio _dio;
   final Duration preparePollInterval;

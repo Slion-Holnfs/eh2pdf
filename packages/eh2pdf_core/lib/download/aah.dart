@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../client/adaptive_source.dart';
 import '../client/url_policy.dart';
 import '../diagnostics.dart';
 import 'interrupt.dart';
@@ -69,16 +70,22 @@ class AahParseResult {
 class AahClient {
   AahClient({
     Dio? dio,
+    String? proxy,
+    String? userAgent,
     Duration connectTimeout = const Duration(seconds: 10),
     Duration receiveTimeout = const Duration(minutes: 2),
-  }) : _dio = dio ??
-            Dio(BaseOptions(
-              connectTimeout: connectTimeout,
-              receiveTimeout: receiveTimeout,
-            ));
+  }) : _dio =
+           dio ??
+           sourceDio(
+             connectTimeout: connectTimeout,
+             receiveTimeout: receiveTimeout,
+             proxy: proxy,
+             userAgent: userAgent,
+           );
 
   static const String baseUrl = 'https://api.archive-at-home.org';
   final Dio _dio;
+  void close({bool force = false}) => _dio.close(force: force);
 
   static const int maxArchiveBytes = 2 << 30;
 

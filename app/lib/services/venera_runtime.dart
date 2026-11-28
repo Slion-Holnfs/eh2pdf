@@ -13,7 +13,7 @@ class _Runtime {
   }) : host = _Host(
          session,
          _profileLocation(root, source),
-         _client(settings, picacg: source.isOfficialPicacg),
+         settings,
          trackSession,
          taskSettings,
          () {
@@ -24,9 +24,6 @@ class _Runtime {
          },
          gallery: source.isEhGallery ? _GalleryDocuments() : null,
          source: source,
-         directDns: settings.directDns,
-         ehViewerDirect: settings.ehViewerDirect,
-         proxy: settings.proxy,
        );
   final Directory root;
   final VeneraSource source;

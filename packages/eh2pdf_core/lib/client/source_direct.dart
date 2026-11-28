@@ -11,6 +11,7 @@ import '../diagnostics.dart';
 import '../models.dart';
 import 'source_dns.dart';
 import 'source_redirects.dart';
+import 'source_transport.dart';
 
 /// One DNS decision per hop, including zero-TTL records and concurrent requests
 /// to the same host. Both TLS implementations consume that exact decision.
@@ -71,6 +72,7 @@ class SourceDirectAdapter implements HttpClientAdapter {
               : Socket.startConnect(uri.host, uri.port);
         },
     );
+    _other = context == null ? sourceHttpTransport('direct') : _ordinary;
   }
 
   // Thumbnail clients are short lived. Reuse DNS answers and in-flight lookups
@@ -86,6 +88,7 @@ class SourceDirectAdapter implements HttpClientAdapter {
   final _lastAddress = <String, String>{};
 
   late final IOHttpClientAdapter _ordinary;
+  late final HttpClientAdapter _other;
   final _encrypted = <Duration, EchClient>{};
   bool _closed = false;
 
@@ -125,7 +128,11 @@ class SourceDirectAdapter implements HttpClientAdapter {
     return runZoned(
       () => ech
           ? _sendEch(options, stream, cancelFuture)
-          : _ordinary.fetch(options, stream, cancelFuture),
+          : (route == null ? _other : _ordinary).fetch(
+              options,
+              stream,
+              cancelFuture,
+            ),
       zoneValues: {_hop: route == null ? null : (origin: uri, route: route)},
     );
   }
@@ -280,6 +287,7 @@ class SourceDirectAdapter implements HttpClientAdapter {
       _sharedDns.remove(custom)?.close();
     }
     _ordinary.close(force: force);
+    if (!identical(_other, _ordinary)) _other.close(force: force);
     for (final client in _encrypted.values) {
       client.close();
     }

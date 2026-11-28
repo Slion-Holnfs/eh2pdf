@@ -9,6 +9,8 @@ import 'package:ech_http/src/build_support/prebuilt.dart';
 import 'package:hooks/hooks.dart';
 import 'package:path/path.dart' as p;
 
+import 'native_engines.dart';
+
 Future<void> main(List<String> args) => build(args, (input, output) async {
   if (!input.config.buildCodeAssets) return;
   final code = input.config.code;
@@ -23,7 +25,9 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
   output.dependencies.addAll([
     manifest.uri,
     roots.uri,
-    ...source.listSync().whereType<File>().map((f) => f.uri),
+    ...engineSources(source),
+    for (final header in ['dart_native_api.h', 'dart_api.h'])
+      File(p.join(dartInclude, header)).uri,
   ]);
   final target = dependencyTarget(
     code.targetOS,
@@ -127,6 +131,14 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     }
   }
   final buildDir = p.join(out, 'build');
+  flags.addAll(
+    await buildNativeEngines(
+      code,
+      source,
+      out,
+      input.outputDirectoryShared.toFilePath(),
+    ),
+  );
   Future<void> run(List<String> arguments) async {
     final result = await Process.run(cmake, arguments);
     if (result.exitCode != 0)
@@ -143,9 +155,19 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     '-DEH_OUT=$out',
     ...flags,
   ]);
-  await run(['--build', buildDir, '--config', 'Release', '--parallel', '4',
-    '--target', 'ehviewer_tls', 'eh2pdf_avif']);
-  for (final target in ['ehviewer_tls', 'eh2pdf_avif']) {
+  final targets = ['ehviewer_tls', 'eh2pdf_avif', 'eh2pdf_pdf'];
+  await run([
+    '--build',
+    buildDir,
+    '--config',
+    'Release',
+    '--parallel',
+    '4',
+    '--target',
+    ...targets,
+    if (code.targetOS == OS.iOS) 'go_http',
+  ]);
+  for (final target in [...targets, 'go_http']) {
     output.assets.code.add(
       CodeAsset(
         package: input.packageName,

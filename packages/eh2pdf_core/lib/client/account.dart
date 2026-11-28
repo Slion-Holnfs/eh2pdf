@@ -5,6 +5,7 @@ import 'package:html/parser.dart' as html_parser;
 
 import '../diagnostics.dart';
 import '../models.dart';
+import 'adaptive_source.dart';
 import 'session.dart';
 
 class AccountCheckResult {
@@ -29,11 +30,9 @@ class AccountChecker {
   AccountChecker({Dio? dio, this.forumCookies})
     : _dio =
           dio ??
-          Dio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 12),
-              receiveTimeout: const Duration(seconds: 15),
-            ),
+          sourceDio(
+            connectTimeout: const Duration(seconds: 12),
+            receiveTimeout: const Duration(seconds: 15),
           );
 
   final Dio _dio;

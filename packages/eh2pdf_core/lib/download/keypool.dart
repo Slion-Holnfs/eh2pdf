@@ -27,6 +27,8 @@ class PoolExhaustedException implements Exception {
 class AahKeyPool {
   AahKeyPool({
     required this.keys,
+    this.proxy,
+    this.userAgent,
     this.balanceTtl = const Duration(minutes: 5),
     this.baseCooldown = const Duration(seconds: 60),
     Future<int?> Function(AahKey)? balanceFetcher,
@@ -34,6 +36,8 @@ class AahKeyPool {
 
   /// 已启用密钥(池只读配置;运行时状态在 [_states])。
   final List<AahKey> keys;
+  final String? proxy;
+  final String? userAgent;
 
   /// 余额快照有效期。
   final Duration balanceTtl;
@@ -50,7 +54,12 @@ class AahKeyPool {
 
   Future<int> _fetchBalance(AahKey k) async {
     if (_balanceFetcher != null) return (await _balanceFetcher!(k)) ?? 0;
-    return AahClient().balance(k.key);
+    final client = AahClient(proxy: proxy, userAgent: userAgent);
+    try {
+      return await client.balance(k.key);
+    } finally {
+      client.close(force: true);
+    }
   }
 
   /// 取一个可用密钥:余额未知/充足且未冷却,轮询选取。

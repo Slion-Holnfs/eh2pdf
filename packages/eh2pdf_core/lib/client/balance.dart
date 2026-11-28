@@ -12,6 +12,7 @@ import 'package:dio/dio.dart';
 import 'package:html/parser.dart' as html_parser;
 
 import '../models.dart';
+import 'adaptive_source.dart';
 import 'session.dart';
 
 /// 账号余额快照。
@@ -75,11 +76,12 @@ String? hathPage2Hath(String html) {
 /// 与 JHenTai 一致,不随 exhentai 站点切换)。
 class AccountBalanceChecker {
   AccountBalanceChecker({Dio? dio})
-      : _dio = dio ??
-            Dio(BaseOptions(
-              connectTimeout: const Duration(seconds: 20),
-              receiveTimeout: const Duration(seconds: 20),
-            ));
+    : _dio =
+          dio ??
+          sourceDio(
+            connectTimeout: const Duration(seconds: 20),
+            receiveTimeout: const Duration(seconds: 20),
+          );
 
   final Dio _dio;
 

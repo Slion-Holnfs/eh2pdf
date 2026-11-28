@@ -742,18 +742,25 @@ class HomeSettings {
     reviewPages: reviewPages ?? this.reviewPages,
   );
 
-  ConvertOptions toOptions({String? accountName}) => ConvertOptions(
-    accountName: accountName,
-    mode: mode,
-    source: archiveSource,
-    dltype: dltype,
-    imageSize: imageSize,
-    cover: cover,
-    cbz: cbz,
-    encryptPdf: Config.load().settings.pdfEncryption,
-    requireConfirm: confirm,
-    reviewPages: reviewPages,
-  );
+  ConvertOptions toOptions({String? accountName}) {
+    final settings = Config.load().settings;
+    return ConvertOptions(
+      accountName: accountName,
+      mode: mode,
+      source: archiveSource,
+      dltype: dltype,
+      imageSize: imageSize,
+      cover: cover,
+      cbz: cbz,
+      quality: settings.compressImages
+          ? settings.imageCompressionQuality
+          : ConvertOptions.defaultQuality,
+      compressImages: settings.compressImages,
+      encryptPdf: settings.pdfEncryption,
+      requireConfirm: confirm,
+      reviewPages: reviewPages,
+    );
+  }
 
   /// 简短描述(站点导入界面展示「按首页设置入队」)。
   String get label => switch (mode) {

@@ -115,4 +115,63 @@ void main() {
       );
     },
   );
+
+  test(
+    'toOptions snapshots compression and encryption without cross-pollution',
+    () async {
+      final previousDir = Config.dirOverride;
+      final isolatedDir = Directory.systemTemp.createTempSync(
+        'eh2pdf_hs_compress_',
+      );
+      Config.dirOverride = isolatedDir.path;
+      try {
+        const home = HomeSettings(mode: 'direct', imageSize: 'original');
+
+        final legacy = home.toOptions();
+        expect(ConvertOptions.defaultQuality, 95);
+        expect(
+          [legacy.compressImages, legacy.quality, legacy.encryptPdf],
+          [false, ConvertOptions.defaultQuality, false],
+        );
+
+        await const Config(
+          settings: AppSettings(
+            compressImages: true,
+            imageCompressionQuality: 68,
+            pdfEncryption: true,
+          ),
+        ).save();
+        final first = home.toOptions();
+        expect(
+          [first.compressImages, first.quality, first.encryptPdf],
+          [true, 68, true],
+        );
+
+        await const Config(
+          settings: AppSettings(
+            compressImages: false,
+            imageCompressionQuality: 42,
+            pdfEncryption: false,
+          ),
+        ).save();
+        final second = home.toOptions();
+        expect(
+          [second.compressImages, second.quality, second.encryptPdf],
+          [false, ConvertOptions.defaultQuality, false],
+        );
+
+        expect(
+          [legacy.compressImages, legacy.quality, legacy.encryptPdf],
+          [false, ConvertOptions.defaultQuality, false],
+        );
+        expect(
+          [first.compressImages, first.quality, first.encryptPdf],
+          [true, 68, true],
+        );
+      } finally {
+        Config.dirOverride = previousDir;
+        if (isolatedDir.existsSync()) isolatedDir.deleteSync(recursive: true);
+      }
+    },
+  );
 }

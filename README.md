@@ -1,6 +1,6 @@
 # EH To PDF
 
-EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端、共享核心库与命令行客户端（多图源能力以图形客户端为准，CLI 仍按旧版 E-Hentai / ExHentai 模式运行）。当前应用版本为 `1.11.12+40`。
+EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端、共享核心库与命令行客户端（多图源能力以图形客户端为准，CLI 仍按旧版 E-Hentai / ExHentai 模式运行）。当前应用版本为 `1.12.0+41`。
 
 支持 Android、Linux 和 Windows。Linux 可构建 AppImage；Windows 工程已纳入仓库，但需在 Windows 主机上构建。
 
@@ -128,6 +128,8 @@ flutter build apk --release --split-per-abi --no-tree-shake-icons
 
 AppImage 输出到 `app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage`。APK 输出到 Flutter 默认的 `app/build/app/outputs/flutter-apk/`，包含 `app-arm64-v8a-release.apk`、`app-armeabi-v7a-release.apk` 和 `app-x86_64-release.apk`，请按设备架构选择其中一个安装。发布归档安装包保留在仓库外，位于系统下载目录下的 `eh2pdf/releases`。
 
+本地源码构建 Flutter 和 Dart CLI 需要 Go+cgo、稳定版 Rust/Cargo、C/C++ 工具链、CMake 3.22+ 与 Ninja。Windows 平台的 cgo 使用对应架构的 MinGW-w64 GCC（可通过 `CC` 设置），Rust 使用 MSVC。Android 平台需要 Android NDK 并执行 `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`。在开发机准备好上述工具后，Dart 构建钩子会自动编译并打包每个平台的原生库，首次拉取锁定的依赖需要网络。
+
 构建 `ech_http` 原生 ECH 传输需要 CMake 3.22+ 和 Ninja。首次构建时需访问 GitHub Releases，用于下载并校验目标架构的依赖。
 
 Android release 签名前，复制 `app/android/key.properties.example` 为 `app/android/key.properties` 并填写仓库外部的 keystore 信息。不要提交签名文件或口令；丢失发布 keystore 后无法用同一签名升级已安装应用。
@@ -213,6 +215,8 @@ Flutter UI → CoordinatorHost → Coordinator isolate
                               ├─ 归档解包 isolate
                               └─ PDF/CBZ 封装 isolate 池 → 输出文件
 ```
+
+Go 提供普通 HTTP/HTTPS 网络传输与连接池，各站点账号、队列和路由由 Dart 维护，特定 TLS 和系统内置网页登录继续按平台实现。Rust 用于加速 PDF 正文图片处理、写入以及 AES 加密，封面排版和按序进度仍由 Dart 负责。
 
 核心库是业务规则的唯一实现，App 与 CLI 不应各自复制下载、回退或 PDF 逻辑。具体行为以源码与对应测试为准。
 

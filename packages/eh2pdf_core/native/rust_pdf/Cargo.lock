@@ -162,6 +162,7 @@ dependencies = [
  "libc",
  "safer-ffi",
  "sha2",
+ "simd-adler32",
  "tiff",
  "zeroize",
  "zune-core",

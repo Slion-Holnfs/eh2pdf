@@ -5,6 +5,9 @@ use std::ops::Range;
 
 use flate2::{bufread, write::ZlibEncoder, Compression};
 
+mod rgb_flate;
+pub(crate) use rgb_flate::RgbFlate;
+
 use crate::{
     cipher,
     ffi::{Offsets, PageSpec},
@@ -14,13 +17,20 @@ use crate::{
 
 const END_STREAM: &[u8] = b"\nendstream\nendobj\n";
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Prediction {
+    None,
+    Horizontal,
+    RgbTriplets,
+}
+
 pub(crate) struct LosslessImage<'a> {
     pub width: u32,
     pub height: u32,
     pub components: u8,
     pub bits: u8,
     pub has_alpha: bool,
-    pub horizontal_prediction: bool,
+    pub prediction: Prediction,
     // Packed native-endian color samples (or 8-bit horizontal differences),
     // followed by straight alpha if present.
     pub samples: &'a [u8],
@@ -368,7 +378,8 @@ pub(crate) fn write_lossless_fragment(
     let stride = color_bytes + usize::from(image.has_alpha) * sample_bytes;
     if pixels == 0
         || !matches!(image.bits, 8 | 16)
-        || (image.horizontal_prediction && (image.bits != 8 || image.has_alpha))
+        || (image.prediction != Prediction::None && (image.bits != 8 || image.has_alpha))
+        || (image.prediction == Prediction::RgbTriplets && image.components != 3)
         || pixels.checked_mul(stride as u64) != Some(image.samples.len() as u64)
     {
         return Err("invalid lossless PDF sample buffer".into());
@@ -396,7 +407,7 @@ pub(crate) fn write_lossless_fragment(
         image.width, image.height, image.bits
     );
     let mut color = format!("{geometry}/ColorSpace{space}");
-    if image.horizontal_prediction {
+    if image.prediction != Prediction::None {
         color.push_str(&format!(
             "/DecodeParms<</Predictor 2/Colors {}/BitsPerComponent 8/Columns {}>>",
             image.components, image.width
@@ -409,7 +420,16 @@ pub(crate) fn write_lossless_fragment(
     let mut offsets = Offsets::default();
     let swap_u16 = cfg!(target_endian = "little") && image.bits == 16;
     let plane = |channels| PixelPlane::new(image.samples, stride, channels, swap_u16);
-    let mut next = if image.horizontal_prediction {
+    let mut next = if image.prediction == Prediction::RgbTriplets {
+        write_flate_stream(
+            &mut out,
+            0,
+            page.image,
+            &color,
+            RgbFlate::new(image.samples)?,
+            key,
+        )?
+    } else if image.prediction == Prediction::Horizontal {
         let buffer = RefCell::new(Vec::with_capacity(64 * 1024));
         let encoder = fdeflate::Compressor::new(BufWriter::new(FlateOutput(&buffer)))?;
         let stream = PredictedFlate {

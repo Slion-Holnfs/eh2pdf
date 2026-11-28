@@ -71,6 +71,25 @@ void main() {
     await core.dispose();
   });
   group('ConvertTask JSON', () {
+    test('image compression is captured when a gallery is queued', () {
+      expect(const ConvertOptions(compressImages: true).quality, 80);
+      expect(ConvertOptions.fromJson(const {'compress_images': true}).quality, 80);
+      expect(ConvertOptions.fromJson(const {'quality': 'invalid'}).quality, 95);
+      const options = ConvertOptions(compressImages: true, quality: 32);
+      final task = ConvertTask(
+        id: 'queued',
+        url: 'https://example.org/book',
+        options: options.forGalleryProfile('sample'),
+      );
+      final json = jsonDecode(jsonEncode(task.toJson())) as Map<String, dynamic>;
+      final restored = ConvertTask.fromJson(json).options;
+      expect(restored.compressImages, isTrue);
+      expect(restored.quality, 32);
+      final legacy = ConvertOptions.fromJson(const {'quality': 91});
+      expect(legacy.compressImages, isFalse);
+      expect(legacy.quality, 91);
+    });
+
     test('round-trip 保留选项/状态/进度', () {
       final t = ConvertTask(
         id: 'x1',

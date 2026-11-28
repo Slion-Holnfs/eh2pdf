@@ -152,17 +152,24 @@ class _CbzEncoder extends ar.ZipEncoder {
 class CbzExporter {
   const CbzExporter._();
 
+  static final _invalidNameChars = RegExp(r'[<>:"|?*\x00-\x1f\x7f]');
+
   /// [imagePaths] 按页序;输出 {outPath}(.cbz)。
+  /// [entryNames] carries the archive names when the bytes come from staging.
   ///
   /// [meta] 提供时,在包内写入 ComicInfo.xml(ComicRack 标准元数据);
   /// [tagDb] 提供时 ComicInfo 的 Tags 字段输出汉化标签。
   static Future<File> export({
     required List<String> imagePaths,
     required String outPath,
+    List<String>? entryNames,
     GalleryMeta? meta,
     TagDb? tagDb,
     bool numberPages = false,
   }) async {
+    if (entryNames != null && entryNames.length != imagePaths.length) {
+      throw ArgumentError('Each CBZ page must have one entry name');
+    }
     final out = File(outPath);
     await out.parent.create(recursive: true);
     final staging = await out.parent.createTemp('.eh2pdf-cbz-');
@@ -177,10 +184,19 @@ class CbzExporter {
           encoder
               .add(ar.ArchiveFile.noCompress('ComicInfo.xml', xml.length, xml));
         }
-        final names = imagePaths.map(p.basename).toList();
+        final names = entryNames == null
+            ? imagePaths.map(p.basename).toList()
+            : entryNames
+                .map((path) => p.windows.basename(p.posix.basename(path))
+                    .replaceAll(_invalidNameChars, '_'))
+                .toList();
         final unique = {if (meta != null) 'comicinfo.xml'};
-        final needsNumbers =
-            numberPages || names.any((name) => !unique.add(name.toLowerCase()));
+        final needsNumbers = numberPages ||
+            names.any((name) =>
+                name.isEmpty ||
+                name == '.' ||
+                name == '..' ||
+                !unique.add(name.toLowerCase()));
         for (var i = 0; i < imagePaths.length; i++) {
           final name = needsNumbers
               ? '${(i + 1).toString().padLeft(imagePaths.length.toString().length, '0')}${p.extension(names[i])}'

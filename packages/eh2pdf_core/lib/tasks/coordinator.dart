@@ -79,11 +79,14 @@ enum TaskState {
 
 /// 单次转换任务的选项。
 class ConvertOptions {
+  static const defaultQuality = 95;
+
   const ConvertOptions({
     this.mode = 'direct',
     this.source = 'auto',
     this.dltype = 'org',
-    this.quality = 95,
+    int? quality,
+    this.compressImages = false,
     this.cover = true,
     this.cbz = false,
     this.encryptPdf = false,
@@ -94,7 +97,8 @@ class ConvertOptions {
     this.galleryProfileId,
     this.galleryBook,
     this.imageSize = 'resample',
-  });
+  }) : quality = quality ??
+            (compressImages ? AppSettings.defaultImageCompressionQuality : defaultQuality);
 
   /// auto | archive | direct
   final String mode;
@@ -105,8 +109,9 @@ class ConvertOptions {
   /// org | res(官方归档类型)
   final String dltype;
 
-  /// 非 JPEG 转码质量(1-100)。
+  /// Quality for pages that the task encodes, including opt-in recompression.
   final int quality;
+  final bool compressImages;
 
   /// 是否生成封面页。
   final bool cover;
@@ -137,6 +142,7 @@ class ConvertOptions {
         'source': source,
         'dltype': dltype,
         'quality': quality,
+        if (compressImages) 'compress_images': true,
         'cover': cover,
         'cbz': cbz,
         if (encryptPdf) 'encrypt_pdf': true,
@@ -153,7 +159,8 @@ class ConvertOptions {
         mode: json['mode'] as String? ?? 'direct',
         source: json['source'] as String? ?? 'auto',
         dltype: json['dltype'] as String? ?? 'org',
-        quality: (json['quality'] as num?)?.toInt() ?? 95,
+        quality: AppSettings.readImageQuality(json['quality']),
+        compressImages: json['compress_images'] == true,
         cover: json['cover'] as bool? ?? true,
         cbz: json['cbz'] as bool? ?? false,
         encryptPdf: json['encrypt_pdf'] == true,
@@ -1556,6 +1563,7 @@ class Coordinator {
               t._orderApproved,
           meta: meta,
           quality: t.options.quality,
+          compressImages: t.options.compressImages,
           coverEnabled: wantCover,
           normalizeImageSize: config.settings.normalizeImageSize,
           cjkFont: config.settings.cjkFont,

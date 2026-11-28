@@ -421,6 +421,11 @@ class AahKey {
 
 /// 全局设置。
 class AppSettings {
+  static const defaultImageCompressionQuality = 80;
+
+  static int? readImageQuality(Object? value) =>
+      value is num && value.isFinite ? value.clamp(1, 100).toInt() : null;
+
   const AppSettings({
     this.processing = 'local',
     this.downloadDir,
@@ -436,6 +441,8 @@ class AppSettings {
     this.delayJitter = const [1.0, 4.0],
     this.pdfCover = true,
     this.pdfEncryption = false,
+    this.compressImages = false,
+    this.imageCompressionQuality = defaultImageCompressionQuality,
     this.jpegQuality = 95,
     this.normalizeImageSize = true,
     this.cjkFont,
@@ -478,6 +485,8 @@ class AppSettings {
   /// 是否生成封面页。
   final bool pdfCover;
   final bool pdfEncryption;
+  final bool compressImages;
+  final int imageCompressionQuality;
 
   /// 非 JPEG 图片转 JPEG 的质量(1-100)。
   final int jpegQuality;
@@ -612,6 +621,8 @@ class AppSettings {
           'cover': pdfCover,
           'encryption': pdfEncryption,
           'jpeg_quality': jpegQuality,
+          'compress_images': compressImages,
+          'image_compression_quality': imageCompressionQuality,
           'cjk_font': cjkFont,
           'normalize_image_size': normalizeImageSize,
         },
@@ -682,7 +693,10 @@ class AppSettings {
               .map((e) => e.toDouble())),
       pdfCover: pdf['cover'] as bool? ?? true,
       pdfEncryption: pdf['encryption'] == true,
-      jpegQuality: ((pdf['jpeg_quality'] as num?)?.toInt() ?? 95).clamp(1, 100),
+      compressImages: pdf['compress_images'] == true,
+      imageCompressionQuality: readImageQuality(pdf['image_compression_quality']) ??
+          defaultImageCompressionQuality,
+      jpegQuality: readImageQuality(pdf['jpeg_quality']) ?? 95,
       normalizeImageSize: pdf['normalize_image_size'] as bool? ?? true,
       cjkFont: pdf['cjk_font'] as String?,
       userAgent: http['user_agent'] as String?,

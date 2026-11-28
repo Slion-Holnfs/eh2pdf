@@ -9,6 +9,30 @@ import 'package:test/test.dart';
 
 void main() {
   group('AppSettings', () {
+    test('export recompression has independent, bounded quality settings', () {
+      final legacy = AppSettings.fromJson(const {
+        'pdf': {'jpeg_quality': 95},
+      });
+      expect(legacy.compressImages, isFalse);
+      expect(legacy.imageCompressionQuality, 80);
+      for (final enabled in [false, true]) {
+        final settings = AppSettings(
+          compressImages: enabled,
+          imageCompressionQuality: 37,
+        );
+        final saved = jsonDecode(jsonEncode(settings.toJson()));
+        final restored = AppSettings.fromJson(saved as Map<String, dynamic>);
+        expect(restored.compressImages, enabled);
+        expect(restored.imageCompressionQuality, 37);
+      }
+      for (final (value, expected) in [(-5, 1), (150, 100), ('?', 80)]) {
+        final settings = AppSettings.fromJson({
+          'pdf': {'image_compression_quality': value},
+        });
+        expect(settings.imageCompressionQuality, expected);
+      }
+    });
+
     test('默认值:并发 4/4、优先日语标题、标签库每天自动更新、转前预览开', () {
       const s = AppSettings();
       expect(s.maxConcurrency, 4);

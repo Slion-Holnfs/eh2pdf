@@ -5,6 +5,32 @@ import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('staged pages keep their export names, order and original output on error', () async {
+    final dir = await Directory.systemTemp.createTemp('cbz_names_');
+    addTearDown(() => dir.delete(recursive: true));
+    final source = File('${dir.path}/staged')..writeAsBytesSync([1, 2]);
+    final paths = [source.path, source.path];
+    final out = await CbzExporter.export(
+      imagePaths: paths,
+      entryNames: const ['cover.jpg', 'p02.jpg'],
+      outPath: '${dir.path}/book.cbz',
+    );
+    final saved = out.readAsBytesSync();
+    expect(ar.ZipDecoder().decodeBytes(saved).files.map((f) => f.name),
+        ['cover.jpg', 'p02.jpg']);
+    await expectLater(CbzExporter.export(
+      imagePaths: paths, entryNames: const ['one.jpg'], outPath: out.path,
+    ), throwsArgumentError);
+    expect(out.readAsBytesSync(), saved);
+    await CbzExporter.export(
+      imagePaths: paths,
+      entryNames: const ['spreads/P01.jpg', 'P01.jpg'],
+      outPath: out.path,
+    );
+    expect(ar.ZipDecoder().decodeBytes(out.readAsBytesSync()).files.map((f) => f.name),
+        ['1.jpg', '2.jpg']);
+  });
+
   test('CBZ 往返:条目名与顺序保持', () async {
     final dir = await Directory.systemTemp.createTemp('cbz_test');
     final f1 = File('${dir.path}/001.jpg')

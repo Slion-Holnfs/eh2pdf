@@ -15,6 +15,16 @@ val releaseRequested = gradle.startParameter.taskNames.any {
 if (releasePropertiesFile.exists()) {
     FileInputStream(releasePropertiesFile).use { releaseProperties.load(it) }
 }
+val signingStore = providers.environmentVariable("EH2PDF_ANDROID_KEYSTORE").orNull
+    ?: releaseProperties.getProperty("storeFile")
+val signingAlias = providers.environmentVariable("EH2PDF_ANDROID_KEY_ALIAS").orNull
+    ?: releaseProperties.getProperty("keyAlias")
+val signingStorePassword = providers.environmentVariable("EH2PDF_ANDROID_STORE_PASSWORD").orNull
+    ?: releaseProperties.getProperty("storePassword")
+val signingKeyPassword = providers.environmentVariable("EH2PDF_ANDROID_KEY_PASSWORD").orNull
+    ?: releaseProperties.getProperty("keyPassword")
+val releaseSigningReady = listOf(signingStore, signingAlias, signingStorePassword, signingKeyPassword)
+    .all { !it.isNullOrBlank() }
 
 android {
     namespace = "org.slion.eh2pdf"
@@ -44,23 +54,25 @@ android {
     }
 
     signingConfigs {
-        if (releasePropertiesFile.exists()) {
+        if (releaseSigningReady) {
             create("release") {
-                keyAlias = releaseProperties["keyAlias"] as String?
-                keyPassword = releaseProperties["keyPassword"] as String?
-                storeFile = file(releaseProperties["storeFile"] as String)
-                storePassword = releaseProperties["storePassword"] as String?
+                keyAlias = signingAlias
+                keyPassword = signingKeyPassword
+                storeFile = file(requireNotNull(signingStore))
+                storePassword = signingStorePassword
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
 
     buildTypes {
         release {
-            if (releasePropertiesFile.exists()) {
+            if (releaseSigningReady) {
                 signingConfig = signingConfigs.getByName("release")
             } else if (releaseRequested) {
                 throw GradleException(
-                    "Missing app/android/key.properties. Copy key.properties.example and configure a release keystore."
+                    "Release signing requires a keystore, alias and passwords from EH2PDF_ANDROID_* or app/android/key.properties."
                 )
             }
         }

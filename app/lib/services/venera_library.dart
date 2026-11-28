@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show NativePort;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
@@ -1146,7 +1147,13 @@ bool _privateOperation(String op) => const {
 }.contains(op);
 
 String _dailyGate(Directory session) => 'eh2pdf.daily.${_hash(session.path)}';
-final _sourceLaunchId = const Uuid().v4();
+final _standaloneLaunchId = const Uuid().v4();
+// The UI and download coordinators share the same routing service for this
+// launch. Switching callers must not retrigger a startup mirror refresh.
+String get _sourceLaunchId {
+  final broker = SystemRoutes.broker;
+  return broker == null ? _standaloneLaunchId : '$pid/${broker.nativePort}';
+}
 
 void _releaseDaily(Directory session, SendPort? owner) {
   final gate = _dailyGate(session);

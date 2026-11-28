@@ -1075,8 +1075,9 @@ class _Html {
       final nth = _nthChild.firstMatch(q);
       if (nth != null) {
         var selector = q.substring(0, nth.start);
-        if (selector.isEmpty || RegExp(r'[\s>+~]$').hasMatch(selector))
+        if (selector.isEmpty || RegExp(r'[\s>+~]$').hasMatch(selector)) {
           selector += '*';
+        }
         final candidates = op == 'querySelector' || op == 'querySelectorAll'
             ? doc.querySelectorAll(selector)
             : (nodes[m['key']] as Element).querySelectorAll(selector);

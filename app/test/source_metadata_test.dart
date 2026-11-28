@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show CancelToken;
@@ -8,6 +10,18 @@ import 'package:eh2pdf_app/services/venera_library.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+
+Future<String> _loginUrlInCoordinator(
+  String? base,
+  Uint8List key,
+  SendPort broker,
+  VeneraSource source,
+) => Isolate.run(() {
+  Config.dirOverride = base;
+  CredentialVault.attach(key);
+  SystemRoutes.broker = broker;
+  return VeneraLibrary.instance.webLoginUrl(source);
+});
 
 void main() {
   final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK'];
@@ -769,7 +783,9 @@ void main() {
       messages.add(notice.message);
     });
     addTearDown(subscription.cancel);
+    await library.saveSettings(s, {'ehevent': true});
     await library.search(s, 'guest', 1);
+    await library.saveSettings(s, {'ehevent': false});
     await library.login(s, ['fixture', 'fixture']);
     await library.search(s, 'disabled', 1);
     expect(received['/dawn-news'], isNull);
@@ -827,6 +843,21 @@ void main() {
       );
       await library.sourceSettings(b);
       expect(received['/mirror-list'], hasLength(3));
+      await library.saveSettings(b, {'domainSelection': '2'});
+      final port = ReceivePort(), previousBroker = SystemRoutes.broker;
+      final broker = port.sendPort;
+      SystemRoutes.broker = broker;
+      addTearDown(() {
+        SystemRoutes.broker = previousBroker;
+        port.close();
+      });
+      final base = Config.dirOverride, key = CredentialVault.isolateKey;
+      await library.webLoginUrl(b);
+      final before = received['/mirror-list']!.length;
+      expect(before, 4);
+      final url = await _loginUrlInCoordinator(base, key, broker, b);
+      expect(Uri.parse(url).host, 'second.example.test');
+      expect(received['/mirror-list'], hasLength(before));
     },
     skip: sdk == null || officialScripts == null,
   );
@@ -851,6 +882,14 @@ void main() {
           .toString(),
       encounterHref,
     );
+    encounterHref = null;
+    expect((await read()).encounterUrl, isNull);
+    encounterHref = 'https://alt.hentaiverse.org/';
+    final alternate = await library.detailsByLink(
+      s,
+      'https://exhentai.org/g/42/0123456789/',
+    );
+    expect(alternate.encounterUrl.toString(), encounterHref);
     encounterHref = 'https://hentaiverse.org.other.example/?s=Battle';
     expect((await read()).encounterUrl, isNull);
     encounterHref = 'https://alt.hentaiverse.org/';

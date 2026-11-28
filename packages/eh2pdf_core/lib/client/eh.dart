@@ -1,8 +1,7 @@
 /// E-Hentai 客户端:gdata/gtoken API + 画廊页 HTML 解析兜底。
 ///
 /// 网络栈对齐 JHenTai(eh_request.dart):connectTimeout/receiveTimeout、
-/// 代理(findProxy,支持 http/socks5/direct)、域名前置(直连 IP + Host 头、
-/// 失败 IP 5 分钟拉黑)、TLS 证书仅对前置 IP 池放宽、站点错误/错误页分类。
+/// 代理、使用原域名验证证书的固定地址直连、站点错误/错误页分类。
 library;
 
 import 'dart:convert';
@@ -25,6 +24,7 @@ import 'request_cancellation.dart';
 import 'session.dart';
 import 'adaptive_source.dart';
 import 'source_dio.dart';
+import 'source_dns.dart' show directTls;
 import 'source_redirects.dart';
 import 'source_transport.dart';
 import 'url_policy.dart';
@@ -36,23 +36,32 @@ class EhApiException implements Exception {
   String toString() => 'EhApiException: $message';
 }
 
-/// Only the configured legacy IP pool needs Dart's certificate callback.
-/// CDN downloads and other hosts on the same session keep their ordinary
-/// transport. Check each redirect against the destination it actually uses.
+/// The address pool selects the TCP peer. The URL, TLS identity and HTTP Host
+/// remain bound to the requested origin, including when following a redirect.
 class _FrontingTransport extends IOHttpClientAdapter {
-  _FrontingTransport(String? proxy, this.ips, Duration timeout)
-    : other = sourceHttpTransport(proxy ?? 'direct'),
-      super(
-        createHttpClient: () {
-          final client = HttpClient()..connectionTimeout = timeout;
-          configureSourceTransport(client, proxy ?? 'direct');
-          client.badCertificateCallback = (_, host, _) => ips.contains(host);
-          return client;
-        },
+  _FrontingTransport(this.provider, Duration timeout)
+    : super(
+        createHttpClient: () => HttpClient()
+          ..findProxy = ((_) => 'DIRECT')
+          ..connectionFactory = (uri, _, _) async {
+            final ip = provider.nextIp(uri.host);
+            final task = await directTls(
+              uri,
+              [InternetAddress(ip)],
+              timeout: timeout,
+            );
+            return ConnectionTask.fromSocket(
+              task.socket.onError((Object error, StackTrace stack) {
+                provider.addUnavailableIp(uri.host, ip);
+                Error.throwWithStackTrace(error, stack);
+              }),
+              task.cancel,
+            );
+          },
       );
 
-  final Set<String> ips;
-  final HttpClientAdapter other;
+  final HostIpProvider provider;
+  final HttpClientAdapter other = sourceHttpTransport('direct');
 
   @override
   Future<ResponseBody> fetch(
@@ -60,7 +69,9 @@ class _FrontingTransport extends IOHttpClientAdapter {
     Stream<Uint8List>? body,
     Future<void>? cancel,
   ) => followSourceRedirects(options, body, cancel, (hop, stream, stop) {
-    if (ips.contains(hop.uri.host)) return super.fetch(hop, stream, stop);
+    if (hop.uri.isScheme('https') && provider.supports(hop.uri.host)) {
+      return super.fetch(hop, stream, stop);
+    }
     return other.fetch(hop, stream, stop);
   });
 
@@ -133,33 +144,39 @@ class EhClient {
             receiveTimeout: receiveTimeout,
           ),
         );
-    final fronting =
-        domainFronting &&
-        !ehViewerDirect &&
-        directDns == null &&
-        session.proxy != automaticProxySetting;
     if (dio == null) {
-      _dio.httpClientAdapter = fronting
-          ? _FrontingTransport(
-              session.proxy,
-              this.ipProvider.allIps,
-              connectTimeout,
-            )
-          : sourceRouteAdapter(
-              session.proxy ?? 'direct',
-              directDns,
-              ehViewerDirect: ehViewerDirect,
-            );
-    }
-    if (fronting) {
-      _dio.interceptors.add(InterceptorsWrapper(
-        onRequest: _frontingOnRequest,
-        onError: _frontingOnError,
-      ));
+      _dio.httpClientAdapter = _adapter(
+        proxy: session.proxy,
+        directDns: directDns,
+        ehViewerDirect: ehViewerDirect,
+        domainFronting: domainFronting,
+        provider: this.ipProvider,
+        timeout: connectTimeout,
+      );
     }
   }
 
-  static const _frontingExtraKey = 'eh2pdf_fronting';
+  static HttpClientAdapter _adapter({
+    required String? proxy,
+    required DirectDnsProvider? directDns,
+    required bool ehViewerDirect,
+    required bool domainFronting,
+    required Duration timeout,
+    HostIpProvider? provider,
+  }) {
+    final setting = proxy?.trim() ?? '';
+    if (domainFronting &&
+        (setting.isEmpty || setting == 'direct') &&
+        !ehViewerDirect &&
+        directDns == null) {
+      return _FrontingTransport(provider ?? HostIpProvider(ehHostIps), timeout);
+    }
+    return sourceRouteAdapter(
+      proxy ?? 'direct',
+      directDns,
+      ehViewerDirect: ehViewerDirect,
+    );
+  }
 
   final EhSession session;
   final RateLimiter limiter;
@@ -190,7 +207,7 @@ class EhClient {
     return baseProxyDirective(raw);
   }
 
-  /// 构造与 [EhClient] 相同网络栈的独立 dio(代理/域名前置/TLS 豁免/
+  /// 构造与 [EhClient] 相同网络栈的独立 dio(代理/直连/
   /// UA),供封面缩略图等轻量抓取复用(CoverFetcher 等)。
   ///
   /// Cookie 不再放入 BaseOptions 全局头部。调用方必须在确认 URL 通过
@@ -211,75 +228,14 @@ class EhClient {
         headers: {'User-Agent': userAgent ?? EhSession.defaultUserAgent},
       ),
     );
-    if (!domainFronting ||
-        ehViewerDirect ||
-        directDns != null ||
-        proxy == automaticProxySetting) {
-      dio.httpClientAdapter = sourceRouteAdapter(
-        proxy ?? 'direct',
-        directDns,
-        ehViewerDirect: ehViewerDirect,
-      );
-      return dio;
-    }
-    final provider = HostIpProvider(ehHostIps);
-    dio.httpClientAdapter = _FrontingTransport(
-      proxy,
-      provider.allIps,
-      connectTimeout,
-    );
-    dio.interceptors.add(
-      InterceptorsWrapper(
-        onRequest: (options, handler) {
-          final host = options.uri.host;
-          if (!provider.supports(host)) return handler.next(options);
-          final ip = provider.nextIp(host);
-          handler.next(options.copyWith(
-            path: options.path.replaceFirst(host, ip),
-            headers: {...options.headers, 'host': host},
-          ));
-        },
-        onError: (e, handler) {
-          final host = e.requestOptions.headers['host'] as String?;
-          final ip = e.requestOptions.uri.host;
-          if (host != null &&
-              (e.type == DioExceptionType.connectionTimeout ||
-                  e.type == DioExceptionType.connectionError ||
-                  e.type == DioExceptionType.badResponse)) {
-            provider.addUnavailableIp(host, ip);
-          }
-          handler.next(e);
-        },
-      ),
+    dio.httpClientAdapter = _adapter(
+      proxy: proxy,
+      directDns: directDns,
+      ehViewerDirect: ehViewerDirect,
+      domainFronting: domainFronting,
+      timeout: connectTimeout,
     );
     return dio;
-  }
-
-  void _frontingOnRequest(
-      RequestOptions options, RequestInterceptorHandler handler) {
-    final host = options.uri.host;
-    if (!ipProvider.supports(host)) return handler.next(options);
-    final ip = ipProvider.nextIp(host);
-    handler.next(options.copyWith(
-      path: options.path.replaceFirst(host, ip),
-      headers: {...options.headers, 'host': host},
-      extra: {
-        ...options.extra,
-        _frontingExtraKey: {'host': host, 'ip': ip}
-      },
-    ));
-  }
-
-  void _frontingOnError(DioException e, ErrorInterceptorHandler handler) {
-    final extra = e.requestOptions.extra[_frontingExtraKey];
-    if (extra is Map &&
-        (e.type == DioExceptionType.connectionTimeout ||
-            e.type == DioExceptionType.connectionError ||
-            e.type == DioExceptionType.badResponse)) {
-      ipProvider.addUnavailableIp(
-          extra['host'] as String, extra['ip'] as String);
-    }
-    handler.next(e);
   }
 
   // ------------------------------------------------------------ 请求头/工具
@@ -353,9 +309,9 @@ class EhClient {
       e is HandshakeException ||
       (e is DioException && e.error is HandshakeException);
 
-  /// 是否命中 EH 域名或其前置 IP(用于 403/404 的站点错误分类)。
+  /// 是否命中 EH 域名(用于 403/404 的站点错误分类)。
   bool _isEhEndpoint(String host) =>
-      ehHostIps.containsKey(host) || ipProvider.allIps.contains(host);
+      ehHostIps.containsKey(host) || ipProvider.supports(host);
 
   /// 站点错误分类(移植自 JHenTai _emitEHExceptionIfFailed)。
   static EHSiteException? classifySiteError(String data) {

@@ -802,6 +802,101 @@ class Fixture extends ComicSource {
   // The optional TLS fixture uses a CA trusted only by the isolated test
   // process. The source worker uses its regular certificate verification.
   final tlsDir = Platform.environment['EH2PDF_VENERA_TEST_TLS_DIR'];
+  test('remote HTTP web login is rejected before opening or importing a session', () async {
+    await seedSdk();
+    final source = seedSource('cleartext', '''
+      account={loginWithWebview:{url:'http://login.example.test/login',checkStatus:()=>true},
+        loginWithCookies:{fields:['Cookie'],validate:()=>true}};
+    ''');
+    await expectLater(library.webLoginUrl(source), throwsFormatException);
+    await expectLater(library.webLoginFields(source), throwsFormatException);
+    await expectLater(library.beginBrowserLogin(source), throwsFormatException);
+    await expectLater(
+      library.loginWebSession(source, {'Cookie': 'session=fixture'}),
+      throwsStateError,
+    );
+    final moved = seedSource('moved', '''
+      account={loginWithWebview:{url:'https://new.example.test/login',checkStatus:()=>true},
+        loginWithCookies:{fields:['Cookie'],validate:()=>true}};
+    ''');
+    await expectLater(
+      library.loginWebSession(moved, {'Cookie': 'fixture'}, expectedUrl: 'https://old.example.test/login'),
+      throwsStateError,
+    );
+    expect(library.isSignedIn(moved), isFalse);
+    expect(library.isSignedIn(source), isFalse);
+  }, skip: sdk == null);
+
+  test('public HTTP sources work while credentials and automatic re-login stay protected', () async {
+    await seedSdk();
+    final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => proxy.close(force: true));
+    final paths = <String>[];
+    proxy.listen((request) async {
+      paths.add(request.uri.path);
+      await request.drain<void>();
+      await request.response.close();
+    });
+    const target = 'http://source.example.test';
+    final source = seedSource('legacy', '''
+      account={login:async(user,pass)=>{
+        if(this.loadData('account')) await Network.post('$target/re-login',{},pass);
+        return true;
+      }};
+      search={load:async(q)=>{
+        await Network.get('$target/'+q,q==='private'?{Authorization:'fixture'}:{});
+        return {comics:[],maxPage:1};
+      }};
+      favorites={loadComics:()=>{throw Error('Login expired')}};
+    ''');
+    library.setAccountProxy(source, 'http://127.0.0.1:${proxy.port}');
+    expect(await library.search(source, 'public', 1), isEmpty);
+    await expectLater(library.search(source, 'private', 1), throwsStateError);
+    await library.login(source, ['local', 'fixture']);
+    await expectLater(library.favorites(source), throwsStateError);
+    expect(paths, ['/public']);
+  }, skip: sdk == null);
+
+  test('Venera rejects HTTPS downgrades and cross-origin login body redirects before the next hop', () async {
+    await seedSdk();
+    final context = SecurityContext()
+      ..useCertificateChain(p.join(tlsDir!, 'ca.pem'))
+      ..usePrivateKey(p.join(tlsDir, 'private.pem'));
+    final secure = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, context);
+    final plain = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final other = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, context);
+    addTearDown(() => secure.close(force: true));
+    addTearDown(() => plain.close(force: true));
+    addTearDown(() => other.close(force: true));
+    var next = 'http://127.0.0.1:${plain.port}/receive';
+    var redirects = 0, received = 0;
+    for (final server in [plain, other]) {
+      server.listen((req) async {
+        received++;
+        await req.drain<void>();
+        await req.response.close();
+      });
+    }
+    secure.listen((req) async {
+      redirects++;
+      await req.drain<void>();
+      await req.response.redirect(Uri.parse(next), status: 307);
+    });
+    final target = 'https://127.0.0.1:${secure.port}/start';
+    final source = seedSource('redirects', '''
+      account={login:async(user,pass)=>{await Network.post('$target',{},pass);}};
+      search={load:async()=>{await Network.get('$target');return {comics:[],maxPage:1};}};
+    ''');
+    library.setAccountProxy(source, 'direct');
+    await expectLater(library.login(source, ['local', 'fixture']), throwsStateError);
+    await expectLater(library.search(source, 'public', 1), throwsStateError);
+    next = 'https://127.0.0.1:${other.port}/receive';
+    await expectLater(library.login(source, ['local', 'fixture']), throwsStateError);
+    expect(redirects, 3);
+    expect(received, 0);
+    expect(library.isSignedIn(source), isFalse);
+  }, skip: sdk == null || tlsDir == null);
+
   test('the catalog Picacg login signs one UTF-8 POST and keeps passwords on the selected API', () async {
     await seedSdk();
     final source = seedSource('picacg', '', official: true);

@@ -1,6 +1,6 @@
 /// 域名前置(domain fronting,移植自 JHenTai 的 eh_ip_provider.dart +
-/// NetworkSetting.host2IPs):请求直连站点 IP,Host 头保持原域名,
-/// 用于绕过 DNS 污染 / SNI 封锁。轮询取 IP,连接失败 IP 进入 5 分钟黑名单。
+/// NetworkSetting.host2IPs):TCP 连接指定 IP，TLS 及 Host 使用原域名。
+/// 轮询取 IP，连接失败的 IP 进入 5 分钟黑名单。
 library;
 
 /// 各 EH 域名的前置 IP 池(与 JHenTai NetworkSetting.host2IPs 同源)。
@@ -50,7 +50,7 @@ class HostIpProvider {
 
   bool get isEmpty => _host2Ips.isEmpty;
 
-  /// 全部可用 IP(供 TLS 证书豁免判定:仅对这些 IP 放宽证书校验)。
+  /// 各站点配置的全部 IP。
   Set<String> get allIps => _host2Ips.values.expand((e) => e).toSet();
 
   String nextIp(String host) {

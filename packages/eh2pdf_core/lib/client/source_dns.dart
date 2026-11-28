@@ -131,10 +131,12 @@ Future<ConnectionTask<Socket>> directTls(
     unawaited(connect());
   }
 
-  deadline = Timer(
-    timeout,
-    () => fail(TimeoutException('TLS connection to ${uri.host} timed out')),
-  );
+  if (timeout > Duration.zero) {
+    deadline = Timer(
+      timeout,
+      () => fail(TimeoutException('TLS connection to ${uri.host} timed out')),
+    );
+  }
   start();
   return ConnectionTask.fromSocket(
     result.future,

@@ -895,11 +895,14 @@ async function signedInAction(s, action) {
     if (!String(error).includes('Login expired')) throw error;
     const saved = s.loadData('account');
     if (s.account?.login && Array.isArray(saved)) {
+      await sdkSendMessage({method:'renewing_login',active:true});
       try {
         if (await s.account.login(...saved) === false) throw Error();
       } catch (_) {
         sendMessage({method:'signed_out'});
         throw Error('图源登录已失效，请重新登录');
+      } finally {
+        await sdkSendMessage({method:'renewing_login',active:false});
       }
       return action();
     }
@@ -1120,6 +1123,10 @@ async function runSource(operation, args) {
         sendMessage({method:'signed_in'});
         return true;
       }
+      const loginUrl = web?.url;
+      if (loginUrl != null || args[1] != null) {
+        await sdkSendMessage({method:'web_login_origin',url:loginUrl,expectedOrigin:args[1] ?? null});
+      }
       const form = account?.loginWithCookies;
       if (form?.validate && form.fields?.length) {
         if (!await form.validate(form.fields.map(name => args[0][name] ?? '')))
@@ -1128,7 +1135,7 @@ async function runSource(operation, args) {
         return true;
       }
       // The host only installs the session explicitly entered for this origin.
-      const target = await sendMessage({method:'import_web_session',url:web.url,values:args[0]});
+      const target = await sendMessage({method:'import_web_session',url:loginUrl,values:args[0]});
       if (target.probe) {
         if (!await web.checkStatus(target.url,target.title)) throw Error('站点未确认登录状态');
       }

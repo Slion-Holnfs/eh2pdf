@@ -4,6 +4,20 @@ library;
 import 'dart:io';
 import 'dart:typed_data';
 
+/// Login accepts HTTPS, or HTTP on an explicitly selected local development
+/// origin. A login that starts over HTTPS must stay on HTTPS at each hop.
+bool isAllowedLoginUri(Uri? uri, {Uri? initial}) {
+  if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return false;
+  if (uri.isScheme('https')) return true;
+  if (!uri.isScheme('http')) return false;
+  if (uri.host != 'localhost' &&
+      !(InternetAddress.tryParse(uri.host)?.isLoopback ?? false)) {
+    return false;
+  }
+  return initial == null ||
+      (initial.isScheme('http') && initial.origin == uri.origin);
+}
+
 /// 仅允许 HTTPS、无用户信息、默认/443 端口的 URL。
 bool isSecureHttpsUri(Uri uri) {
   final scheme = uri.scheme.toLowerCase();

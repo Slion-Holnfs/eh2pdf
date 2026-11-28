@@ -339,9 +339,7 @@ class VeneraBrowserLogin {
   Future<bool> accept(BrowserLoginSnapshot snapshot) async {
     if (_closed ||
         _checking ||
-        !snapshot.url.isScheme(url.scheme) ||
-        !snapshot.url.hasAuthority ||
-        snapshot.url.userInfo.isNotEmpty ||
+        !isAllowedLoginUri(snapshot.url, initial: url) ||
         snapshot.url.origin != url.origin) {
       return false;
     }
@@ -373,6 +371,14 @@ Uri _networkUri(String raw) {
     throw const FormatException('需要 HTTP 或 HTTPS 地址');
   }
   return uri;
+}
+
+Uri _loginUri(String raw, {Uri? initial}) {
+  final uri = Uri.tryParse(raw.trim());
+  if (!isAllowedLoginUri(uri, initial: initial)) {
+    throw const FormatException('登录地址无效');
+  }
+  return uri!;
 }
 
 Uri repositoryIndex(String value) {
@@ -874,13 +880,15 @@ class VeneraLibrary {
   Future<void> login(VeneraSource s, List<String> values) =>
       _signIn(s, 'login', values);
   Future<String> webLoginUrl(VeneraSource s) async =>
-      _networkUri(await _call(s, 'webUrl') as String).toString();
+      _loginUri(await _call(s, 'webUrl') as String).toString();
   Future<List<String>> webLoginFields(VeneraSource s) async {
     final spec = await _call(s, 'webFields') as Map;
     final fields = (spec['fields'] as List?)?.cast<String>();
-    return fields != null && fields.isNotEmpty
-        ? fields
-        : _webFields(_networkUri(spec['url'] as String));
+    final rawUrl = spec['url'] as String?;
+    final url = rawUrl == null ? null : _loginUri(rawUrl);
+    if (fields != null && fields.isNotEmpty) return fields;
+    if (url == null) throw const FormatException('登录地址无效');
+    return _webFields(url);
   }
 
   Future<void> loginWebSession(
@@ -889,7 +897,7 @@ class VeneraLibrary {
     String? expectedUrl,
   }) => _signIn(s, 'webLogin', [
     values,
-    if (expectedUrl != null) _networkUri(expectedUrl).origin,
+    if (expectedUrl != null) _loginUri(expectedUrl).origin,
   ]);
 
   Future<VeneraBrowserLogin> beginBrowserLogin(VeneraSource s) async {

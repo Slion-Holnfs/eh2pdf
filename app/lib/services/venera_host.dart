@@ -1,5 +1,14 @@
 part of 'venera_library.dart';
 
+final _credentialHeader = RegExp(
+  r'authorization|token|api[-_]?key|session|^cookie$',
+  caseSensitive: false,
+);
+final _credentialQuery = RegExp(
+  r'^(?:access[-_]?token|api[-_]?key|token)$',
+  caseSensitive: false,
+);
+
 Future<Uint8List> _readBody(
   Stream<List<int>> response,
   int limit, {
@@ -94,6 +103,7 @@ class _Host {
   // Non-null only while a user-initiated availability probe runs.
   List<int>? probeResponses;
   bool probingAccount = false;
+  bool renewingLogin = false;
   bool probeSentCredentials = false;
   final pending = <Future<dynamic>>{};
   final timers = <Timer, Completer<void>>{};
@@ -245,9 +255,20 @@ class _Host {
         return null;
       case 'isLogged':
         return _read(slot('state', 'login')) == true;
+      case 'renewing_login':
+        checkSession();
+        renewingLogin = m['active'] == true;
+        return null;
       case 'signed_out':
         checkSession();
         _write(slot('state', 'login'), false);
+        return null;
+      case 'web_login_origin':
+        final url = _loginUri(m['url']);
+        final expected = m['expectedOrigin'];
+        if (expected != null && url.origin != expected) {
+          throw StateError('登录站点已变更，请重新打开登录页');
+        }
         return null;
       case 'import_web_session':
         return importWebSession(m);
@@ -259,8 +280,9 @@ class _Host {
       case 'browser_page':
         checkSession();
         final page = m['page'] as Map;
-        final url = _networkUri(page['url']);
-        if (url.origin != _networkUri(m['loginUrl']).origin) {
+        final login = _loginUri(m['loginUrl']);
+        final url = _loginUri(page['url'], initial: login);
+        if (url.origin != login.origin) {
           throw const FormatException('登录页面来源已改变');
         }
         for (final raw in page['cookies'] as List) {
@@ -397,7 +419,7 @@ class _Host {
   }
 
   Future<Map> importWebSession(Map m) async {
-    final url = _networkUri(m['url']);
+    final url = _loginUri(m['url']);
     final fields = _webFields(url);
     final values = Map<String, String>.from(m['values']);
     if (values.length != fields.length ||
@@ -420,7 +442,7 @@ class _Host {
       return {'probe': false};
     }
     final result = await network({'url': url.toString(), 'http_method': 'GET'});
-    final landing = _networkUri(result['url']);
+    final landing = _loginUri(result['url'], initial: url);
     if (result['status'] != 200 || landing.origin != url.origin) {
       throw StateError('登录站点未确认此会话');
     }
@@ -452,14 +474,14 @@ class _Host {
 
   Future<bool> _wnacgSession(Map request) async {
     checkSession();
-    final site = _networkUri(request['url']);
+    final site = _loginUri(request['url']);
     if (request['expectedOrigin'] != null &&
         site.origin != request['expectedOrigin']) {
       throw StateError('登录站点已变更，请重新打开登录页');
     }
     final browserPage = request['page'] as Map?;
     if (browserPage != null) {
-      final pageUrl = _networkUri(browserPage['url']);
+      final pageUrl = _loginUri(browserPage['url'], initial: site);
       if (pageUrl.origin != site.origin) {
         return false;
       }
@@ -532,7 +554,7 @@ class _Host {
         throw HttpException('HTTP $status', uri: uri);
       }
       final page = html.parse(result['body'] as String);
-      final landing = _networkUri(result['url']);
+      final landing = _loginUri(result['url'], initial: site);
       if (landing.path.startsWith('/users-login') ||
           RegExp(r'[沒没]有[權权]限.{0,12}登[錄录陸陆]').hasMatch(page.body?.text ?? '')) {
         sawGuest = true;
@@ -708,6 +730,16 @@ class _Host {
   }) async {
     var uri = _networkUri(m['url']),
         method = (m['http_method'] as String).toUpperCase();
+    final signingIn = renewingLogin || const {
+      'login',
+      'webLogin',
+      'browserLogin',
+      'probeAccount',
+      'logout',
+    }.contains(operation);
+    if (signingIn && !isAllowedLoginUri(uri)) {
+      throw const FormatException('登录地址无效');
+    }
     var data = m['data'];
     Uri? galleryGet = method == 'GET' && source?.isEhGallery == true
         ? uri
@@ -792,24 +824,14 @@ class _Host {
       if (outgoing.isNotEmpty) {
         outgoingHeaders.set('cookie', outgoing.join('; '));
       }
-      if (probingAccount && !probeSentCredentials) {
-        outgoingHeaders.forEach((name, values) {
-          if (RegExp(
-                r'authorization|token|api[-_]?key|session|^cookie$',
-                caseSensitive: false,
-              ).hasMatch(name) &&
-              values.any((v) => v.isNotEmpty)) {
-            probeSentCredentials = true;
-          }
-        });
-        if (uri.queryParameters.keys.any(
-          (name) => RegExp(
-            r'^(?:access[-_]?token|api[-_]?key|token)$',
-            caseSensitive: false,
-          ).hasMatch(name),
-        )) {
-          probeSentCredentials = true;
-        }
+      late final hasCredentials =
+          outgoingHeaders.map.entries.any(
+            (h) => _credentialHeader.hasMatch(h.key) && h.value.any((v) => v.isNotEmpty),
+          ) ||
+          uri.queryParameters.keys.any(_credentialQuery.hasMatch);
+      if (probingAccount && hasCredentials) probeSentCredentials = true;
+      if (!uri.isScheme('https') && !isAllowedLoginUri(uri) && hasCredentials) {
+        throw const FormatException('登录地址无效');
       }
       List<int>? bodyBytes;
       if (data != null && method != 'GET' && method != 'HEAD') {
@@ -867,22 +889,29 @@ class _Host {
       final location = responseFields.value('location');
       if ([301, 302, 303, 307, 308].contains(res.statusCode) &&
           location != null) {
-        final next = _networkUri(uri.resolve(location).toString());
-        if (sameOrigin && next.origin != uri.origin) {
-          await _readBody(res.stream, 1 << 20);
-          throw StateError('登录站点重定向到了其他来源');
+        final nextIsGet = res.statusCode == 303 ||
+            ((res.statusCode == 301 || res.statusCode == 302) && method == 'POST');
+        late final Uri next;
+        try {
+          next = _networkUri(uri.resolve(location).toString());
+          if ((uri.isScheme('https') && !next.isScheme('https')) ||
+              (signingIn && !isAllowedLoginUri(next, initial: uri))) {
+            throw const HttpException('Invalid redirect');
+          }
+          final retainsCredentials = !nextIsGet &&
+              bodyBytes != null &&
+              (signingIn || hasCredentials);
+          if (next.origin != uri.origin && (sameOrigin || retainsCredentials)) {
+            throw StateError('登录站点重定向到了其他来源');
+          }
+        } catch (_) {
+          await res.stream.listen(null).cancel();
+          rethrow;
         }
         if (next.origin != uri.origin) {
-          headers.removeWhere(
-            (k, _) => {
-              'authorization',
-              'cookie',
-              'proxy-authorization',
-            }.contains(k.toLowerCase()),
-          );
+          headers.removeWhere((name, _) => _credentialHeader.hasMatch(name));
         }
-        if (res.statusCode == 303 ||
-            ([301, 302].contains(res.statusCode) && method == 'POST')) {
+        if (nextIsGet) {
           method = 'GET';
           data = null;
         }

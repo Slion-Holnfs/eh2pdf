@@ -85,6 +85,7 @@ class LoginBrowser {
   }
 
   Set<String> _origins = const {};
+  Uri? _loginOrigin;
   void Function()? _desktopListener;
   Future<void>? _opening, _closing;
   bool _closed = false;
@@ -108,16 +109,22 @@ class LoginBrowser {
     if (!_webUrl(url) || !origins.contains(url.origin)) {
       throw const FormatException('登录地址无效');
     }
+    _loginOrigin = url;
     _origins = Set.unmodifiable(origins);
     _wnacg = wnacg;
     return _opening = _open(url, title, onPageChanged, onWindowClosed);
   }
 
-  static bool _webUrl(Uri? url) =>
-      url != null &&
-      url.host.isNotEmpty &&
-      url.userInfo.isEmpty &&
-      (url.scheme == 'https' || url.scheme == 'http');
+  bool _webUrl(Uri? url) => isAllowedLoginUri(url, initial: _loginOrigin);
+
+  bool _allowNavigation(String raw, {bool mainFrame = true}) {
+    final uri = Uri.tryParse(raw);
+    if (!_webUrl(uri)) return false;
+    // A local development login can upgrade to HTTPS. Once it does, even a
+    // redirect back to its original HTTP address is a downgrade.
+    if (mainFrame && uri!.isScheme('https')) _loginOrigin = uri;
+    return true;
+  }
 
   Future<void> _open(
     Uri url,
@@ -144,14 +151,17 @@ class LoginBrowser {
         await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
         await controller.setNavigationDelegate(
           NavigationDelegate(
-            onPageFinished: (_) {
-              if (!_closed) changed();
+            onPageFinished: (location) {
+              if (!_closed && _allowNavigation(location)) changed();
             },
             onUrlChange: (_) {
               if (!_closed) changed();
             },
             onNavigationRequest: (navigation) =>
-                _webUrl(Uri.tryParse(navigation.url))
+                _allowNavigation(
+                  navigation.url,
+                  mainFrame: navigation.isMainFrame,
+                )
                 ? NavigationDecision.navigate
                 : NavigationDecision.prevent,
           ),
@@ -191,7 +201,7 @@ class LoginBrowser {
           }),
         );
         await window.setOnUrlRequestCallback(
-          (location) => _webUrl(Uri.tryParse(location)),
+          (location) => _allowNavigation(location),
         );
         if (!_closed) await window.launch(url.toString());
       } else {

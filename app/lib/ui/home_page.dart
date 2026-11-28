@@ -1190,13 +1190,12 @@ class _HomePageState extends State<HomePage> {
                   selected: options.reviewPages,
                   onSelected: (v) => update(options.copyWith(reviewPages: v)),
                 ),
-                if (_selectedSource != null && !_selectedSource!.isEhGallery)
-                  FilterChip(
-                    label: const Text('下载前确认'),
-                    tooltip: '开始下载前预览任务信息并确认',
-                    selected: options.confirm,
-                    onSelected: (v) => update(options.copyWith(confirm: v)),
-                  ),
+                FilterChip(
+                  label: const Text('转换前确认'),
+                  tooltip: '在线作品下载前核对信息',
+                  selected: options.confirm,
+                  onSelected: (v) => update(options.copyWith(confirm: v)),
+                ),
               ],
             ),
           ],

@@ -15,6 +15,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   final suiteDirectory = Config.dirOverride;
+  const reader = VeneraSource(
+    'reader',
+    'Reader',
+    '1',
+    'https://reader.test/reader.js',
+  );
   late Directory temp;
   setUp(() async {
     temp = Directory.systemTemp.createTempSync('eh2pdf_widget_');
@@ -34,6 +40,10 @@ void main() {
       cached(veneraStorageUrl(officialGalleryScript), '1').writeAsStringSync(
         "class Source extends ComicSource { key='ehentai'; }",
       );
+      cached(
+        reader.identityUrl,
+        reader.version,
+      ).writeAsStringSync("class Source extends ComicSource { key='reader'; }");
     }
   });
   tearDown(() {
@@ -61,6 +71,56 @@ void main() {
     officialGalleryScript,
   );
   final recentEh = ValueKey('recentSource:ehentai:${official.identityUrl}');
+
+  testWidgets(
+    'conversion confirmation stays in shared export settings and applies to new tasks',
+    (tester) async {
+      await VeneraLibrary.instance.rememberSource(reader);
+      await VeneraLibrary.instance.rememberSource(official);
+      await tester.pumpWidget(const Eh2pdfApp());
+      await tester.pumpAndSettle();
+      final chip = find.widgetWithText(FilterChip, '转换前确认');
+      void expectConfirmation(bool enabled) {
+        expect(chip, findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.widgetWithText(Card, '导出设置'),
+            matching: chip,
+          ),
+          findsOneWidget,
+        );
+        expect(tester.widget<FilterChip>(chip).selected, enabled);
+        expect(HomeSettings.load().toOptions().requireConfirm, enabled);
+      }
+
+      expectConfirmation(true);
+      await tapVisible(tester, chip);
+      expectConfirmation(false);
+      for (final source in [reader, official]) {
+        await tapVisible(
+          tester,
+          find.byKey(
+            ValueKey('recentSource:${source.key}:${source.identityUrl}'),
+          ),
+        );
+        expect(
+          tester
+              .widget<SourcePanel>(find.byType(SourcePanel))
+              .source
+              .identityUrl,
+          source.identityUrl,
+        );
+        expectConfirmation(false);
+        await tapVisible(
+          tester,
+          find.byKey(const ValueKey('clearWorkspaceSourceButton')),
+        );
+      }
+      await tapVisible(tester, chip);
+      expectConfirmation(true);
+      expect(AppState.instance.homeSettings.toOptions().reviewPages, isTrue);
+    },
+  );
 
   testWidgets(
     'the picker lists only enabled catalog entries, including one official gallery source',
@@ -330,8 +390,8 @@ void main() {
       expect(AppState.instance.homeSettings.toOptions().dltype, 'res');
       await tapVisible(tester, find.text('官方'));
       expect(AppState.instance.homeSettings.toOptions().source, 'official');
-      await tapVisible(tester, find.text('下载前确认'));
-      expect(AppState.instance.homeSettings.confirm, isFalse);
+      expect(find.text('转换前确认'), findsNothing);
+      expect(find.byKey(const ValueKey('ehKeysButton')), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

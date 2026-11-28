@@ -5,7 +5,7 @@ AppDir:
     id: org.slion.eh2pdf
     name: EH To PDF
     icon: eh2pdf
-    version: 1.11.10
+    version: 1.11.11
     exec: eh2pdf_app
     exec_args: $@
   files:

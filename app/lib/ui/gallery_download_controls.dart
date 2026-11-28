@@ -411,24 +411,14 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
             ),
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              FilterChip(
-                label: const Text('下载前确认'),
-                tooltip: '开始下载前核对画廊信息与归档消耗',
-                selected: options.confirm,
-                onSelected: (v) => update(options.copyWith(confirm: v)),
-              ),
-              OutlinedButton.icon(
-                key: const ValueKey('ehKeysButton'),
-                onPressed: _openKeysPage,
-                icon: const Icon(Icons.key_outlined, size: 17),
-                label: const Text('密钥管理'),
-              ),
-            ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('ehKeysButton'),
+              onPressed: _openKeysPage,
+              icon: const Icon(Icons.key_outlined, size: 17),
+              label: const Text('密钥管理'),
+            ),
           ),
           const SizedBox(height: 14),
           ValueListenableBuilder<TextEditingValue>(

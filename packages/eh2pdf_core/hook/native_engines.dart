@@ -101,7 +101,8 @@ Future<List<String>> buildNativeEngines(
     goEnv['CC'] = '${_goWord(cc)} $targetFlag';
     if (arch == Architecture.arm) goEnv['GOARM'] = '7';
     goLdFlags.add(
-      '-extldflags=-Wl,-z,max-page-size=16384,-soname,libgo_http.so',
+      '-extldflags=-Wl,-z,max-page-size=16384,-soname,libgo_http.so'
+      '${code.android.targetNdkApi >= 23 ? ',--pack-dyn-relocs=android' : ''}',
     );
     rustEnv.addAll({
       'CC_$triple': cc,
@@ -149,6 +150,25 @@ Future<List<String>> buildNativeEngines(
     }
   }
 
+  final goDir = p.join(source.path, 'go_http');
+  if (os == OS.linux || os == OS.android) {
+    // A small embedded Go heap sparsely touches its arenas. On THP=always,
+    // each such touch can otherwise charge the Flutter process a 2 MiB page.
+    // Use cmd/go's own linker default and keep every module compatibility
+    // setting. An explicit GODEBUG in the host still takes precedence.
+    final result = await Process.run(
+      'go',
+      ['list', '-f', '{{.DefaultGODEBUG}}', '.'],
+      workingDirectory: goDir,
+      environment: goEnv,
+    );
+    if (result.exitCode != 0) throw StateError('go list: ${result.stderr}');
+    final defaults = result.stdout.toString().trim();
+    goLdFlags.add(
+      '-X=runtime.godebugDefault=${[if (defaults.isNotEmpty) defaults, 'disablethp=1'].join(',')}',
+    );
+  }
+
   final goArchive = os == OS.iOS;
   final goFile = p.join(
     out,
@@ -169,7 +189,7 @@ Future<List<String>> buildNativeEngines(
       goFile,
       '.',
     ],
-    p.join(source.path, 'go_http'),
+    goDir,
     goEnv,
   );
   await _run(

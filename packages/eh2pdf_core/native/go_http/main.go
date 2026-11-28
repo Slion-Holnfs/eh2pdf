@@ -26,11 +26,11 @@ func init() {
 }
 
 type client struct {
-	transport      *http.Transport
-	post           C.uintptr_t
-	defaultHeaders map[string][]string
-	closed         atomic.Bool
-	init           sync.Once
+	transport *http.Transport
+	post      C.uintptr_t
+	userAgent []string
+	closed    atomic.Bool
+	init      sync.Once
 }
 
 func (c *client) ready() *http.Transport {
@@ -51,6 +51,37 @@ var handles = struct {
 	requests map[uintptr]*exchange
 }{clients: make(map[uintptr]*client), requests: make(map[uintptr]*exchange)}
 
+// A local cancellation closes Dart's receive port immediately. Wait only for
+// a synchronous post in progress, never for network I/O. Later callbacks can
+// then finish on Go threads without entering a VM that may be shutting down.
+type eventPort struct {
+	sync.Mutex
+	post func(int, []byte) bool
+}
+
+func (p *eventPort) send(kind int, data []byte) bool {
+	p.Lock()
+	defer p.Unlock()
+	if p.post == nil {
+		return false
+	}
+	sent := p.post(kind, data)
+	switch kind {
+	case headersEvent, prefetchHeadersEvent, dataEvent, uploadEvent:
+		if sent {
+			return true
+		}
+	}
+	p.post = nil
+	return sent
+}
+
+func (p *eventPort) detach() {
+	p.Lock()
+	p.post = nil
+	p.Unlock()
+}
+
 func findRequest(id C.uintptr_t) *exchange {
 	handles.Lock()
 	defer handles.Unlock()
@@ -69,9 +100,7 @@ func eh_http_open_v2(setting *C.char, post C.uintptr_t, agent *C.uint8_t, length
 	handles.clients[handles.next] = &client{
 		transport: transport,
 		post:      post,
-		defaultHeaders: map[string][]string{
-			"User-Agent": {string(unsafe.Slice((*byte)(unsafe.Pointer(agent)), int(length)))},
-		},
+		userAgent: []string{string(unsafe.Slice((*byte)(unsafe.Pointer(agent)), int(length)))},
 	}
 	return C.uintptr_t(handles.next)
 }
@@ -96,10 +125,12 @@ func eh_http_start_v2(id C.uintptr_t, port C.int64_t, data *C.uint8_t, length C.
 		handles.Unlock()
 		return 0
 	}
-	r := newExchange(func(kind int, data []byte) bool {
+	r := newExchange(nil)
+	r.port.post = func(kind int, data []byte) bool {
 		return bool(C.eh_http_post(c.post, port, C.int(kind),
 			(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(data))), C.intptr_t(len(data))))
-	})
+	}
+	r.emit = r.port.send
 	handles.next++
 	key := handles.next
 	handles.requests[key] = r
@@ -118,7 +149,7 @@ func eh_http_start_v2(id C.uintptr_t, port C.int64_t, data *C.uint8_t, length C.
 				c.ready().CloseIdleConnections()
 			}
 		}()
-		spec, ok := decodeRequestFields(metadata, c.defaultHeaders)
+		spec, ok := decodeRequestFields(metadata, c.userAgent)
 		if !ok {
 			r.emit(requestError, nil)
 			return
@@ -130,51 +161,16 @@ func eh_http_start_v2(id C.uintptr_t, port C.int64_t, data *C.uint8_t, length C.
 	return C.uintptr_t(key)
 }
 
-func decodeRequestFields(data string, defaults map[string][]string) (requestSpec, bool) {
+func decodeRequestFields(data string, agent []string) (requestSpec, bool) {
 	var spec requestSpec
 	var ok bool
 	spec.Method, data, ok = strings.Cut(data, "\x00")
 	if !ok {
 		return spec, false
 	}
-	spec.URL, data, ok = strings.Cut(data, "\x00")
-	if !ok {
-		return spec, false
-	}
-	if len(data) == 0 {
-		spec.Headers = defaults
-		return spec, true
-	}
-	spec.Headers = make(map[string][]string)
-	haveAgent := false
-	for len(data) > 0 {
-		var record, name string
-		record, data, ok = strings.Cut(data, "\x01")
-		if !ok {
-			return spec, false
-		}
-		name, record, ok = strings.Cut(record, "\x00")
-		if !ok || len(name) == 0 {
-			return spec, false
-		}
-		var values []string
-		for len(record) > 0 {
-			var value string
-			value, record, ok = strings.Cut(record, "\x00")
-			if !ok {
-				return spec, false
-			}
-			values = append(values, value)
-		}
-		spec.Headers[name] = values
-		if strings.EqualFold(name, "User-Agent") {
-			haveAgent = true
-		}
-	}
-	if !haveAgent {
-		spec.Headers["User-Agent"] = defaults["User-Agent"]
-	}
-	return spec, true
+	spec.URL, spec.fields, ok = strings.Cut(data, "\x00")
+	spec.userAgent = agent
+	return spec, ok
 }
 
 //export eh_http_read
@@ -204,6 +200,7 @@ func eh_http_upload(id C.uintptr_t, data *C.uint8_t, n C.int) {
 //export eh_http_cancel
 func eh_http_cancel(id C.uintptr_t) {
 	if r := findRequest(id); r != nil {
+		r.port.detach()
 		// Some net/http cancellation paths close sockets. They run on Go's
 		// scheduler, never on the thread that made the FFI call.
 		go r.cancel(context.Canceled)

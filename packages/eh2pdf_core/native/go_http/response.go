@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -10,7 +11,7 @@ import (
 // The port packet starts with a little-endian u16 status and two version
 // bytes. Strings and value counts use little-endian u32 lengths. Each header
 // appears with all its values, including empty values and repeated cookies.
-func responseMetadata(resp *http.Response) []byte {
+func appendResponseMetadata(packet []byte, resp *http.Response, tail int) []byte {
 	_, reason, _ := strings.Cut(resp.Status, " ")
 	size := 8 + len(reason)
 	for name, values := range resp.Header {
@@ -19,7 +20,7 @@ func responseMetadata(resp *http.Response) []byte {
 	if len(resp.TransferEncoding) != 0 {
 		size += responseHeaderSize("transfer-encoding", resp.TransferEncoding)
 	}
-	packet := make([]byte, 0, size)
+	packet = slices.Grow(packet, size+tail)
 	packet = binary.LittleEndian.AppendUint16(packet, uint16(resp.StatusCode))
 	packet = append(packet, byte(resp.ProtoMajor), byte(resp.ProtoMinor))
 	packet = appendResponseString(packet, reason)

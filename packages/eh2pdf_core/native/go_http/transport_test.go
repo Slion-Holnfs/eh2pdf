@@ -20,11 +20,11 @@ import (
 )
 
 func TestResponseMetadataWire(t *testing.T) {
-	packet := responseMetadata(&http.Response{
+	packet := appendResponseMetadata(nil, &http.Response{
 		Status: "201 Created", StatusCode: 201, ProtoMajor: 1, ProtoMinor: 1,
 		Header:           http.Header{"Set-Cookie": {"", "a=雪", "b=\xe2\x82;"}},
 		TransferEncoding: []string{"chunked"},
-	})
+	}, 0)
 	reader := bytes.NewReader(packet)
 	var prefix [4]byte
 	if _, err := io.ReadFull(reader, prefix[:]); err != nil || prefix != [4]byte{201, 0, 1, 1} {

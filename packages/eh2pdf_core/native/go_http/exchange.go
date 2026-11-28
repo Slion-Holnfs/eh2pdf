@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -44,14 +45,19 @@ const (
 	resetError
 )
 
-const chunkSize = 64 * 1024
+const (
+	chunkSize       = 64 * 1024
+	smallPacketSize = 4096
+)
 
 var buffers = sync.Pool{New: func() any { return new([chunkSize]byte) }}
+
 var errInvalidBody = errors.New("content length mismatch")
 
 type requestSpec struct {
 	Method, URL               string
-	Headers                   map[string][]string
+	fields                    string
+	userAgent                 []string
 	HasBody, Persistent       bool
 	PreserveCase              bool
 	ConnectUS, SendUS, ReadUS int64
@@ -61,15 +67,17 @@ type exchange struct {
 	ctx                    context.Context
 	cancel                 context.CancelCauseFunc
 	emit                   func(int, []byte) bool
+	port                   eventPort
 	demand                 chan struct{}
 	upload                 chan []byte
 	gotConn                chan struct{}
 	initDemand, initUpload sync.Once
+	timer                  phaseTimer
 }
 
 func newExchange(emit func(int, []byte) bool) *exchange {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	return &exchange{ctx: ctx, cancel: cancel, emit: emit}
+	return &exchange{ctx: ctx, cancel: cancel, emit: emit, timer: phaseTimer{cancel: cancel}}
 }
 
 func (r *exchange) demandQueue() chan struct{} {
@@ -103,14 +111,25 @@ func (t *phaseTimer) advance(phase int, micros int64) {
 		return
 	}
 	t.phase = phase
-	if micros <= 0 {
+	t.set(time.Duration(micros) * time.Microsecond)
+}
+
+// Response-body demand can pause between reads for an arbitrary duration.
+// Reuse the request timer and arm it only while a body read is outstanding.
+func (t *phaseTimer) reading(timeout time.Duration) {
+	t.Lock()
+	defer t.Unlock()
+	t.set(timeout)
+}
+
+func (t *phaseTimer) set(timeout time.Duration) {
+	if timeout <= 0 {
 		t.deadline = time.Time{}
 		if t.timer != nil {
 			t.timer.Stop()
 		}
 		return
 	}
-	timeout := time.Duration(micros) * time.Microsecond
 	t.deadline = time.Now().Add(timeout)
 	if t.timer == nil {
 		t.timer = time.AfterFunc(timeout, t.expire)
@@ -125,7 +144,8 @@ func (t *phaseTimer) expire() {
 	// A callback from the preceding phase may already be waiting for this
 	// lock when Reset schedules the new deadline.
 	if !t.deadline.IsZero() && !time.Now().Before(t.deadline) {
-		t.cancel(timeoutCause(t.phase))
+		// Body reads follow the header phases and use the same receive error.
+		t.cancel(timeoutCause(min(t.phase, receiveTimeout)))
 	}
 }
 
@@ -175,6 +195,54 @@ func (b *uploadBody) Read(dst []byte) (int, error) {
 	return n, nil
 }
 
+var gzipEncoding = []string{"gzip"}
+
+// Populate the request's own map directly from the immutable wire record.
+// Repeated fields retain wire order, including values with no text.
+func (s *requestSpec) readHeaders(headers http.Header) bool {
+	data := s.fields
+	for len(data) > 0 {
+		record, rest, ok := strings.Cut(data, "\x01")
+		if !ok {
+			return false
+		}
+		data = rest
+		name, record, ok := strings.Cut(record, "\x00")
+		if !ok || name == "" {
+			return false
+		}
+		key := http.CanonicalHeaderKey(name)
+		if s.PreserveCase {
+			// net/http accesses these fields using their canonical keys.
+			// Other names may keep the caller's HTTP/1 wire spelling.
+			switch key {
+			case "Host", "Content-Length", "User-Agent", "Transfer-Encoding",
+				"Trailer", "Expect", "Connection", "Upgrade", "Accept-Encoding",
+				"Range", "Proxy-Authorization", "Authorization", "Idempotency-Key", "X-Idempotency-Key":
+			default:
+				key = name
+			}
+		}
+		values := headers[key]
+		for len(record) > 0 {
+			var value string
+			value, record, ok = strings.Cut(record, "\x00")
+			if !ok {
+				return false
+			}
+			values = append(values, value)
+		}
+		headers[key] = values
+	}
+	if _, supplied := headers["User-Agent"]; !supplied && s.userAgent != nil {
+		headers["User-Agent"] = s.userAgent
+	}
+	if _, supplied := headers["Accept-Encoding"]; !supplied {
+		headers["Accept-Encoding"] = gzipEncoding
+	}
+	return true
+}
+
 func (r *exchange) request(spec requestSpec) (*http.Request, error) {
 	var body io.Reader
 	if spec.HasBody {
@@ -190,24 +258,8 @@ func (r *exchange) request(spec requestSpec) (*http.Request, error) {
 		return nil, errors.New("invalid HTTP URL")
 	}
 	req.Close = !spec.Persistent
-	for name, values := range spec.Headers {
-		key := http.CanonicalHeaderKey(name)
-		if spec.PreserveCase {
-			// net/http reads or writes these keys itself. Other header names
-			// can retain their caller-supplied spelling on the HTTP/1 wire.
-			switch key {
-			case "Host", "Content-Length", "User-Agent", "Transfer-Encoding",
-				"Trailer", "Expect", "Connection", "Upgrade", "Accept-Encoding",
-				"Range", "Proxy-Authorization", "Authorization", "Idempotency-Key", "X-Idempotency-Key":
-			default:
-				key = name
-			}
-		}
-		if previous, duplicate := req.Header[key]; duplicate {
-			req.Header[key] = slices.Concat(previous, values)
-		} else {
-			req.Header[key] = values
-		}
+	if !spec.readHeaders(req.Header) {
+		return nil, errors.New("invalid HTTP fields")
 	}
 	if host := req.Header.Get("Host"); host != "" {
 		req.Host = host
@@ -229,9 +281,6 @@ func (r *exchange) request(spec requestSpec) (*http.Request, error) {
 	if user := req.URL.User; user != nil && req.Header.Get("Authorization") == "" {
 		password, _ := user.Password()
 		req.SetBasicAuth(user.Username(), password)
-	}
-	if _, supplied := req.Header["Accept-Encoding"]; !supplied {
-		req.Header.Set("Accept-Encoding", "gzip")
 	}
 	return req, nil
 }
@@ -257,15 +306,16 @@ func (r *exchange) runSpec(tr *http.Transport, spec requestSpec) {
 		}
 	}
 	type traceState struct {
-		timer                 phaseTimer
 		got                   sync.Once
 		connecting, connected atomic.Bool
 		handshake             atomic.Int32
 		conn                  atomic.Pointer[pendingConn]
 	}
-	state := &traceState{timer: phaseTimer{cancel: r.cancel}}
-	timer := &state.timer
+	state := &traceState{}
+	timer := &r.timer
 	timer.advance(connectTimeout, spec.ConnectUS)
+	hasBody, zeroBody := spec.HasBody, req.Body == http.NoBody
+	sendUS, readUS := spec.SendUS, spec.ReadUS
 	trace := &httptrace.ClientTrace{
 		GetConn: func(string) { state.connecting.Store(true) },
 		// Body.Read may still be returning its final EOF while net/http
@@ -280,17 +330,17 @@ func (r *exchange) runSpec(tr *http.Transport, spec requestSpec) {
 		GotConn: func(info httptrace.GotConnInfo) {
 			state.conn.Store(releaseDial(info.Conn))
 			state.connected.Store(true)
-			if !spec.HasBody {
-				timer.advance(receiveTimeout, spec.ReadUS)
+			if !hasBody {
+				timer.advance(receiveTimeout, readUS)
 				return
 			}
-			timer.advance(sendTimeout, spec.SendUS)
+			timer.advance(sendTimeout, sendUS)
 			state.got.Do(func() {
 				close(r.gotConn)
 				// A non-nil net/http Body with length zero means unknown
 				// length. Check the stream here so an explicit zero stays
 				// zero on the wire and a failed dial still consumes nothing.
-				if req.Body == http.NoBody {
+				if zeroBody {
 					body := &uploadBody{r: r, closed: make(chan struct{})}
 					if n, err := body.Read(make([]byte, 1)); n != 0 || err != io.EOF {
 						r.cancel(errInvalidBody)
@@ -308,11 +358,13 @@ func (r *exchange) runSpec(tr *http.Transport, spec requestSpec) {
 			}
 			state.handshake.Store(int32(kind))
 		},
-		WroteRequest: func(info httptrace.WroteRequestInfo) {
+	}
+	if hasBody {
+		trace.WroteRequest = func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
-				timer.advance(receiveTimeout, spec.ReadUS)
+				timer.advance(receiveTimeout, readUS)
 			}
-		},
+		}
 	}
 	// The request is owned by this exchange until RoundTrip begins.
 	*req = *req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
@@ -335,14 +387,13 @@ func (r *exchange) runSpec(tr *http.Transport, spec requestSpec) {
 		return
 	}
 	defer resp.Body.Close()
-	encoded := responseMetadata(resp)
 	timeout := time.Duration(spec.ReadUS) * time.Microsecond
 	if resp.ContentLength > 0 && resp.ContentLength <= 8192 && resp.Body != http.NoBody &&
 		req.Method != "HEAD" && resp.StatusCode != 304 && resp.Header.Get("Content-Encoding") == "" {
-		r.readSmall(resp, encoded, timeout, state.conn.Load())
+		r.readSmall(resp, timeout, state.conn.Load())
 		return
 	}
-	if !r.emit(headersEvent, encoded) {
+	if !r.emit(headersEvent, appendResponseMetadata(nil, resp, 0)) {
 		return
 	}
 	if resp.Body == http.NoBody || req.Method == "HEAD" || resp.StatusCode == 204 || resp.StatusCode == 304 {
@@ -392,29 +443,27 @@ func (h *smallHeaders) publish() {
 // Most small HTTP responses fit with their metadata in one 4 KiB packet.
 // The native port sender copies it synchronously. Larger headers get a
 // request-local allocation and never enlarge the shared pool.
-var smallPackets = sync.Pool{New: func() any { return new([4096]byte) }}
+var smallPackets = sync.Pool{New: func() any { return new([smallPacketSize]byte) }}
 
 // HTTP/1 owns its connection until the body ends. If the body already sits
 // in net/http's input buffer, the entire response needs one port message.
 // Otherwise publish headers just before net/http reads the socket. HTTP/2
 // multiplexes the socket and must deliver headers independently of its read.
-func (r *exchange) readSmall(resp *http.Response, head []byte, timeout time.Duration, conn *pendingConn) {
+func (r *exchange) readSmall(resp *http.Response, timeout time.Duration, conn *pendingConn) {
+	buffer := smallPackets.Get().(*[smallPacketSize]byte)
+	defer smallPackets.Put(buffer)
+	bodySize := int(resp.ContentLength)
+	message := appendResponseMetadata(buffer[:4], resp, bodySize)
+	head := message[4:]
+	prefix := len(message)
+	// Replacing a malformed UTF-8 byte can enlarge the encoded metadata.
+	message = slices.Grow(message, bodySize)[:prefix+bodySize]
 	h := &smallHeaders{r: r, head: head, timeout: timeout}
 	if conn != nil && resp.ProtoMajor == 1 {
 		conn.beforeRead.Store(h)
 		defer conn.beforeRead.CompareAndSwap(h, nil)
 	} else {
 		go h.publish()
-	}
-	prefix := 4 + len(head)
-	size := prefix + int(resp.ContentLength)
-	var message []byte
-	if size <= 4096 {
-		buffer := smallPackets.Get().(*[4096]byte)
-		defer smallPackets.Put(buffer)
-		message = buffer[:size]
-	} else {
-		message = make([]byte, size)
 	}
 	data := message[prefix:]
 	var n int
@@ -425,7 +474,6 @@ func (r *exchange) readSmall(resp *http.Response, head []byte, timeout time.Dura
 	if n != 0 && err == io.EOF && r.ctx.Err() == nil {
 		h.once.Do(func() {
 			binary.LittleEndian.PutUint32(message, uint32(len(head)))
-			copy(message[4:], head)
 			r.emit(completeSmallEvent, message[:prefix+n])
 		})
 		if h.timer != nil {
@@ -443,15 +491,7 @@ func (r *exchange) readSmall(resp *http.Response, head []byte, timeout time.Dura
 	if !h.sent {
 		return
 	}
-	if n != 0 && !r.emit(dataEvent, data[:n]) {
-		return
-	}
-	if err != nil {
-		if err == io.EOF && r.ctx.Err() == nil {
-			r.emit(doneEvent, nil)
-		} else {
-			r.failed(responseError)
-		}
+	if !r.deliver(data[:n], err) {
 		return
 	}
 	// A short HTTP/2 body often needs one more read to observe END_STREAM.
@@ -475,14 +515,57 @@ func (r *exchange) failed(fallback int) {
 	r.emit(kind, nil)
 }
 
-func (r *exchange) readBody(resp *http.Response, timeout time.Duration, data []byte) {
-	if data == nil {
-		buf := buffers.Get().(*[chunkSize]byte)
-		defer buffers.Put(buf)
-		data = buf[:]
+// The inflater retains its input until Reset. Own the intermediate byte
+// reader so a pooled decoder never keeps a response, connection or exchange.
+type gzipBody struct {
+	input  *bufio.Reader
+	reader gzip.Reader
+}
+
+var gzipBodies = sync.Pool{New: func() any {
+	return &gzipBody{input: bufio.NewReader(nil)}
+}}
+
+func openGzip(body io.Reader) (*gzipBody, error) {
+	decoder := gzipBodies.Get().(*gzipBody)
+	decoder.input.Reset(body)
+	if err := decoder.reader.Reset(decoder.input); err != nil {
+		return nil, err
 	}
+	return decoder, nil
+}
+
+func (d *gzipBody) release(verified bool) {
+	d.reader.Close()
+	if verified {
+		d.input.Reset(nil)
+		d.reader.Header = gzip.Header{}
+		gzipBodies.Put(d)
+	}
+}
+
+func getReadBuffer(small bool) []byte {
+	if small {
+		return smallPackets.Get().(*[smallPacketSize]byte)[:]
+	}
+	return buffers.Get().(*[chunkSize]byte)[:]
+}
+
+func putReadBuffer(data []byte) {
+	if len(data) == smallPacketSize {
+		smallPackets.Put((*[smallPacketSize]byte)(data))
+	} else {
+		buffers.Put((*[chunkSize]byte)(data))
+	}
+}
+
+func (r *exchange) readBody(resp *http.Response, timeout time.Duration, partial []byte) {
 	var reader io.Reader = resp.Body
 	compressed := strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip")
+	// Unknown decoded lengths start with a small buffer. A full read earns a
+	// larger buffer on the next demand. Release each slab after its port post.
+	small := compressed || resp.ContentLength <= smallPacketSize
+	var err error
 	for {
 		select {
 		case <-r.ctx.Done():
@@ -490,43 +573,58 @@ func (r *exchange) readBody(resp *http.Response, timeout time.Duration, data []b
 			return
 		case <-r.demandQueue():
 		}
-		var timer *time.Timer
 		if timeout > 0 {
-			timer = time.AfterFunc(timeout, func() { r.cancel(timeoutCause(receiveTimeout)) })
+			r.timer.reading(timeout)
 		}
-		var n int
-		var err error
 		if compressed {
 			compressed = false
-			var decoder *gzip.Reader
-			decoder, err = gzip.NewReader(resp.Body)
+			var decoder *gzipBody
+			decoder, err = openGzip(resp.Body)
 			if err == nil {
-				reader = decoder
-				defer decoder.Close()
+				reader = &decoder.reader
+				defer func() { decoder.release(err == io.EOF) }()
 			}
 		}
+		data := partial
+		if partial == nil {
+			data = getReadBuffer(small)
+		}
+		var n int
 		for n == 0 && err == nil {
 			n, err = reader.Read(data)
 		}
-		if timer != nil {
-			timer.Stop()
+		if timeout > 0 {
+			r.timer.reading(0)
 		}
-		if n != 0 {
-			if err == io.EOF && r.ctx.Err() == nil {
-				r.emit(lastDataEvent, data[:n])
-				return
-			}
-			if !r.emit(dataEvent, data[:n]) {
-				return
-			}
+		more := r.deliver(data[:n], err)
+		if partial == nil {
+			small = small && n < len(data)
+			putReadBuffer(data)
 		}
-		if err != nil {
-			if err == io.EOF && r.ctx.Err() == nil {
-				r.emit(doneEvent, nil)
-			} else {
-				r.failed(responseError)
-			}
+		if !more {
 			return
 		}
 	}
+}
+
+func (r *exchange) deliver(data []byte, err error) bool {
+	end := err == io.EOF && r.ctx.Err() == nil
+	if len(data) > 0 {
+		if end {
+			r.emit(lastDataEvent, data)
+			return false
+		}
+		if !r.emit(dataEvent, data) {
+			return false
+		}
+	}
+	if err == nil {
+		return true
+	}
+	if end {
+		r.emit(doneEvent, nil)
+	} else {
+		r.failed(responseError)
+	}
+	return false
 }

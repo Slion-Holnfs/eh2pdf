@@ -21,16 +21,15 @@ func (bufferedReply) Close() error                 { return nil }
 
 func BenchmarkBufferedSmallReply(b *testing.B) {
 	body := bufferedReply(make([]byte, 2048))
-	head := responseMetadata(&http.Response{StatusCode: 200, Status: "200 OK", ProtoMajor: 1, ProtoMinor: 1,
-		Header: http.Header{"Content-Length": {"2048"}}})
-	res := &http.Response{ContentLength: int64(len(body)), Body: body, ProtoMajor: 1}
+	res := &http.Response{StatusCode: 200, Status: "200 OK", ProtoMajor: 1, ProtoMinor: 1,
+		Header: http.Header{"Content-Length": {"2048"}}, ContentLength: int64(len(body)), Body: body}
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
 		r := newExchange(func(int, []byte) bool { return true })
 		conn := &pendingConn{}
 		defer r.cancel(context.Canceled)
 		for pb.Next() {
-			r.readSmall(res, head, 20*time.Second, conn)
+			r.readSmall(res, 20*time.Second, conn)
 		}
 	})
 }
@@ -62,7 +61,7 @@ func benchmarkSmallExchange(b *testing.B, http2 bool) {
 	defer s.Close()
 	defer tr.CloseIdleConnections()
 	metadata := "GET\x00" + s.URL + "\x00Accept\x00*/*\x00\x01"
-	defaults := map[string][]string{"User-Agent": {"eh2pdf-benchmark"}}
+	defaults := []string{"eh2pdf-benchmark"}
 	var messages atomic.Int64
 	b.ReportAllocs()
 	b.ResetTimer()

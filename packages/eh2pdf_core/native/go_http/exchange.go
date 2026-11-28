@@ -438,18 +438,21 @@ func connectionFailure(err error) int {
 }
 
 type smallHeaders struct {
-	once    sync.Once
-	r       *exchange
-	head    []byte
-	timeout time.Duration
-	timer   *time.Timer
-	sent    bool
+	once       sync.Once
+	r          *exchange
+	head       []byte
+	timeout    time.Duration
+	timerArmed bool
+	sent       bool
 }
 
 func (h *smallHeaders) publish() {
 	h.once.Do(func() {
 		if h.timeout > 0 {
-			h.timer = time.AfterFunc(h.timeout, func() { h.r.cancel(timeoutCause(receiveTimeout)) })
+			// RoundTrip has stopped the header deadline. Reuse this request's
+			// timer for the first blocking read as for later body reads.
+			h.r.timer.reading(h.timeout)
+			h.timerArmed = true
 		}
 		h.sent = h.r.emit(prefetchHeadersEvent, h.head)
 		if !h.sent {
@@ -494,8 +497,8 @@ func (r *exchange) readSmall(resp *http.Response, timeout time.Duration, conn *p
 			binary.LittleEndian.PutUint32(message, uint32(len(head)))
 			r.emit(completeSmallEvent, message[:prefix+n])
 		})
-		if h.timer != nil {
-			h.timer.Stop()
+		if h.timerArmed {
+			r.timer.reading(0)
 		}
 		if h.sent {
 			r.emit(lastDataEvent, data[:n])
@@ -503,8 +506,8 @@ func (r *exchange) readSmall(resp *http.Response, timeout time.Duration, conn *p
 		return
 	}
 	h.publish()
-	if h.timer != nil {
-		h.timer.Stop()
+	if h.timerArmed {
+		r.timer.reading(0)
 	}
 	if !h.sent {
 		return

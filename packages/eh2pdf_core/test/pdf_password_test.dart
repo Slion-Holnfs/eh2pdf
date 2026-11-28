@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:eh2pdf_core/pdf/native_cipher.dart';
+import 'package:eh2pdf_core/pdf/passwords.dart' show pdfPasswordBytes;
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -13,6 +14,29 @@ import 'vault_fixture.dart';
 
 void main() {
   useTestVault();
+  test('PDF revision 6 derives interoperable user and owner hashes', () {
+    // pypdf AlgV5.calculate_hash(6, password, salt, user_entry).
+    final emptyUser = Uint8List(0);
+    final user = derivePdfPasswordHash(
+      pdfPasswordBytes('PDF-☆'),
+      Uint8List.fromList(List.generate(8, (i) => i)),
+      emptyUser,
+    );
+    final owner = derivePdfPasswordHash(
+      Uint8List.fromList(List.generate(127, (i) => i + 1)),
+      Uint8List.fromList(ascii.encode('12345678')),
+      Uint8List.fromList(List.generate(48, (i) => i)),
+    );
+    expect(base64Encode(user),
+        '8DF2p2uomQlbATkfOXGbrffyu1zPdWgQ39v1U7hNrSQ=');
+    expect(base64Encode(owner),
+        'ckMCSjet2oT+o6i7fUdmyafNWkhKHbta+kzzCM1WMI4=');
+    for (final (p, s, u) in [(0, 8, 0), (128, 8, 0), (1, 7, 0), (1, 8, 47)]) {
+      expect(
+          () => derivePdfPasswordHash(Uint8List(p), Uint8List(s), Uint8List(u)),
+          throwsArgumentError);
+    }
+  });
   test('PDF AES preserves CBC chaining across pinned buffer boundaries', () {
     // OpenSSL enc -aes-{128,256}-cbc -nopad on the same input.
     const digests = {

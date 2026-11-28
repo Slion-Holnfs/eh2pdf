@@ -17,6 +17,8 @@ flate2 = "1"
 getrandom = { version = "0.2", features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
 jpeg-encoder = { version = "0.7", features = ["simd"] }
+sha2 = { version = "0.10.9", default-features = false }
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 
 [features]
 headers = ["safer-ffi/headers"]

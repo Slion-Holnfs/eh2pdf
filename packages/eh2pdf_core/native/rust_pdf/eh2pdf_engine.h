@@ -150,6 +150,14 @@ engine_encrypt_pdf_cbc (
     slice_mut_uint8_t data);
 
 /** <No documentation available> */
+int32_t
+engine_password_hash_r6 (
+    slice_mut_uint8_t password,
+    slice_ref_uint8_t salt,
+    slice_ref_uint8_t user_value,
+    slice_mut_uint8_t result);
+
+/** <No documentation available> */
 typedef struct Target {
     /** <No documentation available> */
     uint32_t width;

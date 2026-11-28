@@ -1,6 +1,7 @@
 use crate::{cipher, page, raster, Result};
 use safer_ffi::prelude::*;
 use std::panic::{catch_unwind, UnwindSafe};
+use zeroize::Zeroize;
 
 #[derive_ReprC]
 #[repr(u8)]
@@ -198,6 +199,28 @@ fn engine_append_fragment(
             path_bytes(output.as_slice())?,
         )
     })
+}
+
+#[ffi_export]
+fn engine_password_hash_r6(
+    password: c_slice::Mut<'_, u8>,
+    salt: c_slice::Ref<'_, u8>,
+    user_value: c_slice::Ref<'_, u8>,
+    result: c_slice::Mut<'_, u8>,
+) -> i32 {
+    let password = password.as_slice();
+    let status = cipher::password_hash_r6(
+        password,
+        salt.as_slice(),
+        user_value.as_slice(),
+        result.as_slice(),
+    );
+    // This is the native by-value copy of the caller's password.
+    password.zeroize();
+    match status {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
 }
 
 #[ffi_export]

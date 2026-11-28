@@ -10,6 +10,28 @@
 #define EH_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
+// Both records cross Dart's non-leaf FFI by value. Their fixed-size arrays
+// remain valid throughout the call, including during GC or worker shutdown.
+struct PdfR6Input {
+  uint8_t password_length, user_length;
+  uint8_t password[127], salt[8], user[48];
+};
+struct PdfR6Digest {
+  uint8_t valid, bytes[32];
+};
+static_assert(sizeof(PdfR6Input) == 185 && sizeof(PdfR6Digest) == 33);
+
+EH_EXPORT PdfR6Digest eh2pdf_password_hash_r6_v1(PdfR6Input input) noexcept {
+  PdfR6Digest result{};
+  if (input.password_length == 0 || input.password_length > sizeof(input.password) ||
+      (input.user_length != 0 && input.user_length != sizeof(input.user))) return result;
+  result.valid = engine_password_hash_r6({input.password, input.password_length},
+                                         {input.salt, sizeof(input.salt)},
+                                         {input.user, input.user_length},
+                                         {result.bytes, sizeof(result.bytes)}) == 0;
+  return result;
+}
+
 // Dart pins its ranges for this synchronous call. Copy the small, read-only
 // inputs so the Rust mutable slice is unconditionally unique.
 EH_EXPORT int eh2pdf_encrypt_cbc_v2(const uint8_t* key, size_t key_len,

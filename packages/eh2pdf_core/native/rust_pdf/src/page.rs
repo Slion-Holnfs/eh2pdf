@@ -20,7 +20,9 @@ pub(crate) struct LosslessImage<'a> {
     pub components: u8,
     pub bits: u8,
     pub has_alpha: bool,
-    // Packed native-endian color samples, followed by straight alpha if present.
+    pub horizontal_prediction: bool,
+    // Packed native-endian color samples (or 8-bit horizontal differences),
+    // followed by straight alpha if present.
     pub samples: &'a [u8],
     pub icc: Option<&'a [u8]>,
 }
@@ -218,6 +220,14 @@ impl<'a> PixelPlane<'a> {
             swap_u16,
         }
     }
+
+    fn copy_channels<const PIXEL: usize, const PLANE: usize>(&mut self, group: &[u8]) {
+        let (pixels, _) = group.as_chunks::<PIXEL>();
+        self.buffer.resize(pixels.len() * PLANE, 0);
+        for (pixel, out) in pixels.iter().zip(self.buffer.as_chunks_mut::<PLANE>().0) {
+            out.copy_from_slice(&pixel[self.channels.clone()]);
+        }
+    }
 }
 
 impl BufRead for PixelPlane<'_> {
@@ -226,13 +236,26 @@ impl BufRead for PixelPlane<'_> {
             let Some(group) = self.groups.next() else {
                 return Ok(&[]);
             };
-            self.buffer.clear();
             self.consumed = 0;
             if self.channels.len() == self.stride {
+                self.buffer.clear();
                 self.buffer.extend_from_slice(group);
             } else {
-                for pixel in group.chunks_exact(self.stride) {
-                    self.buffer.extend_from_slice(&pixel[self.channels.clone()]);
+                // Fixed-width source and destination groups let the compiler
+                // deinterleave whole vectors without a bounds check per pixel.
+                match (self.stride, self.channels.len()) {
+                    (2, 1) => self.copy_channels::<2, 1>(group),
+                    (4, 1) => self.copy_channels::<4, 1>(group),
+                    (4, 2) => self.copy_channels::<4, 2>(group),
+                    (4, 3) => self.copy_channels::<4, 3>(group),
+                    (8, 2) => self.copy_channels::<8, 2>(group),
+                    (8, 6) => self.copy_channels::<8, 6>(group),
+                    _ => {
+                        self.buffer.clear();
+                        for pixel in group.chunks_exact(self.stride) {
+                            self.buffer.extend_from_slice(&pixel[self.channels.clone()]);
+                        }
+                    }
                 }
             }
             if self.swap_u16 {
@@ -257,12 +280,62 @@ impl Read for PixelPlane<'_> {
     }
 }
 
+// fdeflate writes short chunks. Buffer them in memory until the existing PDF
+// stream writer asks for more, including when AES needs a whole CBC block.
+struct FlateOutput<'a>(&'a RefCell<Vec<u8>>);
+
+impl Write for FlateOutput<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct PredictedFlate<'a> {
+    groups: std::slice::Chunks<'a, u8>,
+    encoder: Option<fdeflate::Compressor<BufWriter<FlateOutput<'a>>>>,
+    buffer: &'a RefCell<Vec<u8>>,
+    consumed: usize,
+}
+
+impl Read for PredictedFlate<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        while self.consumed == self.buffer.borrow().len() {
+            self.buffer.borrow_mut().clear();
+            self.consumed = 0;
+            let Some(mut encoder) = self.encoder.take() else {
+                return Ok(0);
+            };
+            if let Some(group) = self.groups.next() {
+                encoder.write_data(group)?;
+                self.encoder = Some(encoder);
+            } else {
+                encoder.finish()?.flush()?;
+            }
+        }
+        let n = (&self.buffer.borrow()[self.consumed..]).read(output)?;
+        self.consumed += n;
+        Ok(n)
+    }
+}
+
+fn standard_flate(source: impl BufRead) -> impl Read {
+    bufread::ZlibEncoder::new(source, Compression::fast())
+}
+
 fn write_flate_stream(
     out: &mut BufWriter<File>,
     offset: u64,
     object: u32,
     dictionary: &str,
-    source: impl BufRead,
+    stream: impl Read,
     key: &[u8],
 ) -> Result<u64> {
     let header = format!("{object} 0 obj\n<<{dictionary}/Filter/FlateDecode/Length ");
@@ -271,7 +344,6 @@ fn write_flate_stream(
     // lets Flate and AES write directly to disk without buffering a whole page.
     const STREAM_START: &[u8] = b"                    >>\nstream\n";
     out.write_all(STREAM_START)?;
-    let stream = bufread::ZlibEncoder::new(source, Compression::fast());
     let length = write_stream(stream, None, out, key)?;
     out.write_all(END_STREAM)?;
     let slot = offset + header.len() as u64;
@@ -296,6 +368,7 @@ pub(crate) fn write_lossless_fragment(
     let stride = color_bytes + usize::from(image.has_alpha) * sample_bytes;
     if pixels == 0
         || !matches!(image.bits, 8 | 16)
+        || (image.horizontal_prediction && (image.bits != 8 || image.has_alpha))
         || pixels.checked_mul(stride as u64) != Some(image.samples.len() as u64)
     {
         return Err("invalid lossless PDF sample buffer".into());
@@ -323,6 +396,12 @@ pub(crate) fn write_lossless_fragment(
         image.width, image.height, image.bits
     );
     let mut color = format!("{geometry}/ColorSpace{space}");
+    if image.horizontal_prediction {
+        color.push_str(&format!(
+            "/DecodeParms<</Predictor 2/Colors {}/BitsPerComponent 8/Columns {}>>",
+            image.components, image.width
+        ));
+    }
     if has_transparency {
         color.push_str(&format!("/SMask {} 0 R", page.mask));
     }
@@ -330,10 +409,34 @@ pub(crate) fn write_lossless_fragment(
     let mut offsets = Offsets::default();
     let swap_u16 = cfg!(target_endian = "little") && image.bits == 16;
     let plane = |channels| PixelPlane::new(image.samples, stride, channels, swap_u16);
-    let mut next = if image.has_alpha || swap_u16 {
-        write_flate_stream(&mut out, 0, page.image, &color, plane(0..color_bytes), key)?
+    let mut next = if image.horizontal_prediction {
+        let buffer = RefCell::new(Vec::with_capacity(64 * 1024));
+        let encoder = fdeflate::Compressor::new(BufWriter::new(FlateOutput(&buffer)))?;
+        let stream = PredictedFlate {
+            groups: image.samples.chunks(32 * 1024),
+            encoder: Some(encoder),
+            buffer: &buffer,
+            consumed: 0,
+        };
+        write_flate_stream(&mut out, 0, page.image, &color, stream, key)?
+    } else if image.has_alpha || swap_u16 {
+        write_flate_stream(
+            &mut out,
+            0,
+            page.image,
+            &color,
+            standard_flate(plane(0..color_bytes)),
+            key,
+        )?
     } else {
-        write_flate_stream(&mut out, 0, page.image, &color, image.samples, key)?
+        write_flate_stream(
+            &mut out,
+            0,
+            page.image,
+            &color,
+            standard_flate(image.samples),
+            key,
+        )?
     };
     if has_transparency {
         offsets.mask = next;
@@ -342,14 +445,21 @@ pub(crate) fn write_lossless_fragment(
             next,
             page.mask,
             &format!("{geometry}/ColorSpace/DeviceGray"),
-            plane(color_bytes..stride),
+            standard_flate(plane(color_bytes..stride)),
             key,
         )?;
     }
     if let Some(icc) = profile {
         offsets.profile = next;
         let dictionary = format!("/N {}/Alternate/{device}", image.components);
-        next = write_flate_stream(&mut out, next, page.profile, &dictionary, icc, key)?;
+        next = write_flate_stream(
+            &mut out,
+            next,
+            page.profile,
+            &dictionary,
+            standard_flate(icc),
+            key,
+        )?;
     }
     offsets.contents = next;
     finish_page(out, page, key, 1, offsets)

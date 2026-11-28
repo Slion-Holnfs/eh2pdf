@@ -153,6 +153,7 @@ dependencies = [
  "cbc",
  "crc32fast",
  "fast_image_resize",
+ "fdeflate",
  "flate2",
  "getrandom",
  "gif",

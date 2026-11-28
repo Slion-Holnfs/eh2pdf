@@ -13,6 +13,7 @@ cbc = "0.1.2"
 crc32fast = "1.5"
 safer-ffi = "0.1.13"
 fast_image_resize = "6"
+fdeflate = "0.3"
 flate2 = "1"
 getrandom = { version = "0.2", features = ["std"] }
 gif = "0.14"

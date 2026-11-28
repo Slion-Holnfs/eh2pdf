@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek};
+use std::io::{BufRead, BufReader, Seek, Write};
 
 use fast_image_resize::{images::Image, MulDiv, PixelType};
 use image::{
@@ -27,6 +27,56 @@ pub(crate) struct Samples<'a> {
     width: u32,
     height: u32,
     color: ExtendedColorType,
+}
+
+// Continuous-tone pages often have a different, nearby value in each adjacent
+// pixel. Encoding their horizontal differences (PDF TIFF predictor 2) makes
+// those values cheaper to deflate. Sample a bounded number of neighbors so
+// flat ink, small pages and uncorrelated noise keep the ordinary Flate stream.
+fn predict_horizontal<const CHANNELS: usize>(bytes: &mut [u8], width: u32) -> Result<bool> {
+    if bytes.len() < 128 * 1024 || width < 32 {
+        return Ok(false);
+    }
+    let step = bytes.len() / 1024;
+    let neighbors = bytes[CHANNELS..].iter().zip(bytes.iter()).step_by(step);
+    let mut nearby = 0;
+    let mut count = 0;
+    for (&sample, &left) in neighbors {
+        nearby += usize::from((1..=31).contains(&sample.abs_diff(left)));
+        count += 1;
+    }
+    if nearby * 2 <= count {
+        return Ok(false);
+    }
+    let row_bytes = width as usize * CHANNELS;
+    // A regularly repeating color ramp can have small deltas and already
+    // deflate very well. Compare the actual encoders on three 4 KiB strips.
+    let mut ordinary = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut predicted = fdeflate::Compressor::new(Vec::new())?;
+    let mut strip = [0; 4096];
+    for quarter in 1..=3 {
+        let start = bytes.len() / 4 * quarter;
+        ordinary.write_all(&bytes[start..][..strip.len()])?;
+        for (j, output) in strip.iter_mut().enumerate() {
+            let i = start + j;
+            *output = if i % row_bytes < CHANNELS {
+                bytes[i]
+            } else {
+                bytes[i].wrapping_sub(bytes[i - CHANNELS])
+            };
+        }
+        predicted.write_data(&strip)?;
+    }
+    if predicted.finish()?.len() * 10 >= ordinary.finish()?.len() * 9 {
+        return Ok(false);
+    }
+    for row in bytes.chunks_exact_mut(row_bytes) {
+        // Work backwards so the left sample still holds its original value.
+        for i in (CHANNELS..row.len()).rev() {
+            row[i] = row[i].wrapping_sub(row[i - CHANNELS]);
+        }
+    }
+    Ok(true)
 }
 
 impl<'a> Samples<'a> {
@@ -144,9 +194,21 @@ impl<'a> Samples<'a> {
         target: &Target,
         icc: Option<&[u8]>,
     ) -> Result<Offsets> {
-        let samples = self.into_pdf_samples(target)?;
+        let mut samples = self.into_pdf_samples(target)?;
         let has_alpha = samples.has_alpha();
         let components = samples.color.channel_count() - u8::from(has_alpha);
+        let horizontal_prediction = match (&mut samples.bytes, samples.color) {
+            (Cow::Owned(data), ExtendedColorType::L8) => {
+                predict_horizontal::<1>(data, samples.width)?
+            }
+            (Cow::Owned(data), ExtendedColorType::Rgb8) => {
+                predict_horizontal::<3>(data, samples.width)?
+            }
+            (Cow::Owned(data), ExtendedColorType::Cmyk8) => {
+                predict_horizontal::<4>(data, samples.width)?
+            }
+            _ => false,
+        };
         write_lossless_fragment(
             fragment,
             page,
@@ -157,6 +219,7 @@ impl<'a> Samples<'a> {
                 components,
                 bits: samples.bits(),
                 has_alpha,
+                horizontal_prediction,
                 samples: &samples.bytes,
                 icc,
             },
@@ -376,6 +439,42 @@ mod tests {
             height,
             quality: 1,
         }
+    }
+
+    #[test]
+    fn horizontal_prediction_preserves_each_scanline_and_channel() {
+        fn check<const CHANNELS: usize>() {
+            let width = 257;
+            let row_len = width * CHANNELS;
+            let mut random = 75486132u32;
+            let source: Vec<_> = (0..row_len * 530)
+                .map(|i| {
+                    random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+                    ((i / CHANNELS) * (1 + i % CHANNELS)
+                        + i / row_len * 67
+                        + i % CHANNELS * 43
+                        + (random >> 28) as usize) as u8
+                })
+                .collect();
+            let mut data = source.clone();
+            assert!(predict_horizontal::<CHANNELS>(&mut data, width as u32).unwrap());
+            for row in data.chunks_exact_mut(row_len) {
+                for i in CHANNELS..row.len() {
+                    row[i] = row[i].wrapping_add(row[i - CHANNELS]);
+                }
+            }
+            assert_eq!(data, source);
+            let mut solid = vec![243; source.len()];
+            assert!(!predict_horizontal::<CHANNELS>(&mut solid, width as u32).unwrap());
+            assert!(solid.iter().all(|&v| v == 243));
+            let ramp: Vec<_> = (0..source.len()).map(|i| (i / CHANNELS) as u8).collect();
+            let mut repeated = ramp.clone();
+            assert!(!predict_horizontal::<CHANNELS>(&mut repeated, width as u32).unwrap());
+            assert_eq!(repeated, ramp);
+        }
+        check::<1>();
+        check::<3>();
+        check::<4>();
     }
 
     const ROTATE_90: &[u8] = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";

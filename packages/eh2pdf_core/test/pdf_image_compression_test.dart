@@ -35,6 +35,50 @@ List<Uint8List> _pdfImages(File file) {
 
 void main() {
   test(
+    'continuous-tone gray and RGB PDF streams retain every sample',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('pdf-predicted-');
+      addTearDown(() => dir.delete(recursive: true));
+      final sources = <img.Image>[];
+      final paths = <String>[];
+      for (final channels in [1, 3]) {
+        final source = img.Image(
+          width: 443,
+          height: 301,
+          numChannels: channels,
+        );
+        var state = 75486132;
+        int jitter() {
+          state = (state * 1664525 + 1013904223) & 0xffffffff;
+          return state >> 28;
+        }
+
+        for (final p in source) {
+          p.setRgb(
+            (p.x + p.y * 7 + jitter()) & 255,
+            (2 * p.x - p.y * 3 + jitter()) & 255,
+            (3 * p.x + p.y + jitter()) & 255,
+          );
+        }
+        final path = '${dir.path}/$channels.png';
+        File(path).writeAsBytesSync(img.encodePng(source));
+        paths.add(path);
+        sources.add(source);
+      }
+      final output = await PdfBuilder.build(
+        imagePaths: paths,
+        outPath: '${dir.path}/pages.pdf',
+      );
+      final images = pdfPageImages(output);
+      expect(images, hasLength(sources.length));
+      for (var i = 0; i < images.length; i++) {
+        expect(images[i].dictionary, contains('/Predictor 2'));
+        expectPdfPixels(images[i], sources[i]);
+      }
+    },
+  );
+
+  test(
     'opt-in compresses JPEGs at the chosen quality and encodes PNGs once',
     () async {
       final dir = await Directory.systemTemp.createTemp('pdf-jpeg-quality-');

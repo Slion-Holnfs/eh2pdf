@@ -86,6 +86,19 @@ class PdfImageStream {
   List<int> get samples {
     expect(filter, 'FlateDecode');
     final raw = zlib.decode(bytes);
+    if (dictionary.contains('/DecodeParms')) {
+      expect(_integer('Predictor'), 2);
+      expect(bits, 8);
+      expect(_integer('Columns'), width);
+      final colors = _integer('Colors');
+      final row = colors * width;
+      expect(raw.length, row * height);
+      for (var start = 0; start < raw.length; start += row) {
+        for (var i = start + colors; i < start + row; i++) {
+          raw[i] = (raw[i] + raw[i - colors]) & 255;
+        }
+      }
+    }
     if (bits == 8) return raw;
     expect(bits, 16);
     return [for (var i = 0; i < raw.length; i += 2) (raw[i] << 8) | raw[i + 1]];

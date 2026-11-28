@@ -134,6 +134,45 @@ void main() {
     },
   );
 
+  test('authenticated clients reuse only their own connections', () async {
+    final received = <int, List<(String?, String?)>>{};
+    final server = await _serve((request) async {
+      final port = request.connectionInfo!.remotePort;
+      received.putIfAbsent(port, () => []).add((
+        request.headers.value('authorization'),
+        request.headers.value('cookie'),
+      ));
+      request.response.write(port);
+      await request.response.close();
+    });
+    final url = 'http://127.0.0.1:${server.port}/account';
+    final clients = List.generate(3, (i) {
+      final client = EhClient.buildDio(proxy: 'direct');
+      addTearDown(() => client.close(force: true));
+      client.options.headers.addAll({
+        'Authorization': 'Bearer fixture-$i',
+        'Cookie': 'session=$i',
+      });
+      return client;
+    });
+    Future<int> getPort(Dio client) async {
+      final reply = await client.get<String>(
+        url,
+        options: Options(responseType: ResponseType.plain),
+      );
+      return int.parse(reply.data!);
+    }
+
+    final first = [for (final client in clients) await getPort(client)];
+    final second = await Future.wait(clients.reversed.map(getPort));
+    expect(first.toSet(), hasLength(clients.length));
+    expect(second, first.reversed.toList());
+    for (var i = 0; i < clients.length; i++) {
+      final identity = ('Bearer fixture-$i', 'session=$i');
+      expect(received[first[i]], [identity, identity]);
+    }
+  });
+
   test(
     'a declared response length that exceeds the body is reported as an error',
     () async {

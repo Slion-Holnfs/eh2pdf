@@ -70,5 +70,10 @@ EH_EXPORT void eh_http_finalize_request_v3(void *context) {
   }
 }
 
-// A completed or explicitly cancelled request has already stopped posting.
-EH_EXPORT void eh_http_finish_v3(void *context) { free(context); }
+EH_EXPORT void eh_http_finish_v3(void *context) {
+  EhHttpHandle *token = context;
+  if (token) {
+    eh_http_finish_post(token->id);
+    free(token);
+  }
+}

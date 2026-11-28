@@ -163,6 +163,44 @@ func TestPortDetachAndTerminalEventsStopLatePosts(t *testing.T) {
 	}
 }
 
+func TestFinishedHandleWaitsForTerminalPostToReturn(t *testing.T) {
+	const id = 1 << 62
+	delivered, resume := make(chan struct{}), make(chan struct{})
+	r := newExchange(nil)
+	r.port.post = func(int, []byte) bool {
+		close(delivered)
+		<-resume // The receiver has the message while the VM call is still active.
+		return true
+	}
+	handles.Lock()
+	handles.requests[id] = r
+	handles.Unlock()
+	defer func() {
+		handles.Lock()
+		delete(handles.requests, id)
+		handles.Unlock()
+		r.cancel(context.Canceled)
+	}()
+	go r.port.send(completeSmallEvent, nil)
+	<-delivered
+	finished := make(chan struct{})
+	go func() {
+		eh_http_finish_post(id)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+		close(resume)
+		t.Fatal("released a handle while the terminal post was still active")
+	case <-time.After(10 * time.Millisecond):
+	}
+	close(resume)
+	<-finished
+	if r.ctx.Err() != nil || r.port.send(uploadEvent, nil) {
+		t.Fatal("finishing the handle changed the request or allowed another post")
+	}
+}
+
 func BenchmarkGzipResponseBody(b *testing.B) {
 	wire := gzipMember(b, bytes.Repeat([]byte("response"), 256))
 	b.ReportAllocs()

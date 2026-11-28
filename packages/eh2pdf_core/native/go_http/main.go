@@ -175,6 +175,8 @@ func eh_http_register_request(id C.uint64_t, port C.int64_t, data *C.char, lengt
 	metadata := C.GoStringN(data, C.int(length))
 	go func() {
 		defer func() {
+			// A missing registry entry must also mean every post has returned.
+			r.port.detach()
 			r.cancel(context.Canceled)
 			handles.Lock()
 			delete(handles.requests, key)
@@ -240,6 +242,15 @@ func eh_http_upload_v3(handle *C.EhHttpHandle, data *C.char, n C.int) {
 		case r.uploadQueue() <- chunk:
 		default:
 		}
+	}
+}
+
+//export eh_http_finish_post
+func eh_http_finish_post(id C.uint64_t) {
+	if r := findRequest(id); r != nil {
+		// Dart can consume the terminal event before Dart_PostCObject has
+		// finished releasing its temporary VM state on the sending thread.
+		r.port.detach()
 	}
 }
 

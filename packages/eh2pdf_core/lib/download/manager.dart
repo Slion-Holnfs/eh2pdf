@@ -1,12 +1,7 @@
-/// 下载编排:按 模式(mode)/来源(source)执行归档或直下,并实现回退链。
-///
-/// auto 回退链(首页「自动」):直下图廊 → AAH 密钥池(免费) → 官方归档
-/// (最后手段,消耗账号 GP);全部失败时抛出最后一个错误。
-/// 归档模式(首页「归档」):按 source 配置,auto=AAH → 官方 → 直下,
-/// aah=仅密钥池,official=官方归档(需显式选择)。
+/// 下载编排:按显式指定的模式(mode)和归档来源(source)执行直下、AAH 归档
+/// 或官方归档，不再自动跨通道静默回退，避免意外消耗账号 GP 或 AAH 额度。
 library;
 
-import '../diagnostics.dart';
 import '../storage/credential_vault.dart';
 import 'dart:io';
 
@@ -26,7 +21,7 @@ import 'keypool.dart';
 import 'official_archive.dart';
 import 'unpack.dart';
 
-enum DownloadMode { auto, archive, direct }
+enum DownloadMode { archive, direct }
 
 class DownloadResult {
   const DownloadResult({required this.imagePaths, required this.provenance});
@@ -93,37 +88,27 @@ class DownloadManager {
       );
       return DownloadResult(imagePaths: paths, provenance: 'direct');
     }
-    if (mode == DownloadMode.auto) {
-      return _downloadAuto(u, meta, cacheRoot,
-          imageSize: imageSize,
-          onProgress: onProgress,
-          onArchiveProgress: onArchiveProgress,
-          onSpeed: onSpeed,
-          cancelToken: cancelToken,
-          resumeId: resumeId);
-    }
 
-    // archive:按设置页「归档来源」分派
-    switch (source) {
-      case 'aah':
-        return _downloadAahOnly(u, meta, cacheRoot,
-            dltype: dltype,
-            onArchiveProgress: onArchiveProgress,
-            cancelToken: cancelToken,
-            resumeId: resumeId);
-      case 'official':
-        return _downloadOfficial(u, meta, cacheRoot, dltype,
-            onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
-      default: // 'auto':AAH → 所选官方归档 → 直下(设置页归档-自动的专用逻辑,
-        // 与首页「自动」(直下→AAH→官方)不同)
-        return _downloadArchiveAuto(u, meta, cacheRoot, dltype,
-            imageSize: imageSize,
-            onProgress: onProgress,
-            onArchiveProgress: onArchiveProgress,
-            onSpeed: onSpeed,
-            cancelToken: cancelToken,
-            resumeId: resumeId);
+    // archive:仅执行显式选定的归档来源(official / aah)，失败直接重抛不跨源回退。
+    if (source == 'official') {
+      return _downloadOfficial(
+        u,
+        meta,
+        cacheRoot,
+        dltype,
+        onArchiveProgress: onArchiveProgress,
+        cancelToken: cancelToken,
+      );
     }
+    return _downloadAahOnly(
+      u,
+      meta,
+      cacheRoot,
+      dltype: dltype,
+      onArchiveProgress: onArchiveProgress,
+      cancelToken: cancelToken,
+      resumeId: resumeId,
+    );
   }
 
   /// 字节进度 → 归档进度回调(1MiB 节流,避免每 chunk 刷屏事件)。
@@ -229,78 +214,8 @@ class DownloadManager {
     return DownloadResult(imagePaths: paths, provenance: 'official($dltype)');
   }
 
-  /// 设置页「归档-自动」回退链:AAH → 用户所选官方归档 → 直下。
-  /// 全部失败抛回退链错误(含最后原因)。
-  Future<DownloadResult> _downloadArchiveAuto(
-    ParsedUrl u,
-    GalleryMeta meta,
-    String cacheRoot,
-    String dltype, {
-    String? imageSize,
-    void Function(int done, int total)? onProgress,
-    void Function(double frac, String text)? onArchiveProgress,
-    void Function(String text)? onSpeed,
-    CancelToken? cancelToken,
-    String? resumeId,
-  }) async {
-    final errors = <Object>[];
-    // 1. AAH(免费额度)
-    final aahKeys = pool?.keys ?? const <AahKey>[];
-    if (aahKeys.any((k) => k.enabled)) {
-      try {
-        return await _downloadAah(u, meta, cacheRoot,
-            dltype: dltype,
-            onArchiveProgress: onArchiveProgress,
-            cancelToken: cancelToken,
-            resumeId: resumeId);
-      } on PoolExhaustedException catch (e, st) {
-        Diagnostics.log('warning', 'download', 'AAH失败，尝试下一种下载方式',
-            error: e, stackTrace: st);
-        errors.add(e);
-      } on DownloadInterrupt {
-        rethrow; // 取消/暂停:立即中止,不做回退降级
-      } catch (e, st) {
-        if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
-        Diagnostics.log('warning', 'download', 'AAH失败，尝试下一种下载方式',
-            error: e, stackTrace: st);
-        errors.add(e);
-      }
-    }
-    // 2. 官方归档(按首页所选原图/重采样,可能消耗 GP)
-    try {
-      return await _downloadOfficial(u, meta, cacheRoot, dltype,
-          onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
-    } on DownloadInterrupt {
-      rethrow;
-    } catch (e, st) {
-      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
-      Diagnostics.log('warning', 'download', '官方归档失败，尝试下一种下载方式',
-          error: e, stackTrace: st);
-      errors.add(e);
-    }
-    // 3. 直下(最终兜底)
-    try {
-      final paths = await direct.downloadAll(
-        u,
-        meta,
-        cacheRoot,
-        imageSize: imageSize,
-        onProgress: onProgress,
-        onBytes: _speedReporter(onSpeed),
-        cancelToken: cancelToken,
-      );
-      return DownloadResult(imagePaths: paths, provenance: 'direct');
-    } on DownloadInterrupt {
-      rethrow;
-    } catch (e) {
-      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
-      errors.add(e);
-    }
-    throw StateError('归档自动回退链全部失败(AAH → 官方归档 → 直下): ${errors.last}');
-  }
-
   /// 完整 AAH 生命周期：暂停时保留链接与分片；恢复时先用旧链接 Range
-  /// 续传。旧链接下载失败后只重新解析一次，再交由上层执行回退链。
+  /// 续传。旧链接下载失败后只重新解析一次。
   Future<DownloadResult> _downloadAah(
     ParsedUrl u,
     GalleryMeta meta,
@@ -443,74 +358,6 @@ class DownloadManager {
       final file = File(path);
       if (file.existsSync()) file.deleteSync();
     } catch (_) {}
-  }
-
-  /// 自动回退链:直下 → AAH 归档 → 官方归档(耗 GP,最后手段)。
-  ///
-  /// 前一级失败(配额/峰值/站点错误/网络抖动)才尝试下一级;
-  /// 全部失败时抛出最后一个错误(信息最接近真实失败原因)。
-  Future<DownloadResult> _downloadAuto(
-    ParsedUrl u,
-    GalleryMeta meta,
-    String cacheRoot, {
-    String? imageSize,
-    void Function(int done, int total)? onProgress,
-    void Function(double frac, String text)? onArchiveProgress,
-    void Function(String text)? onSpeed,
-    CancelToken? cancelToken,
-    String? resumeId,
-  }) async {
-    final errors = <Object>[];
-
-    // 1. 直下图廊(最省资源:不消耗密钥/GP,仅用账号限速配额)
-    try {
-      final paths = await direct.downloadAll(
-        u,
-        meta,
-        cacheRoot,
-        imageSize: imageSize,
-        onProgress: onProgress,
-        onBytes: _speedReporter(onSpeed),
-        cancelToken: cancelToken,
-      );
-      return DownloadResult(imagePaths: paths, provenance: 'direct');
-    } on DownloadInterrupt {
-      rethrow; // 取消/暂停:立即中止,不做回退降级
-    } catch (e) {
-      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
-      errors.add(e);
-    }
-
-    // 2. AAH 归档(密钥池免费额度)
-    final aahKeys = pool?.keys ?? const <AahKey>[];
-    if (aahKeys.any((k) => k.enabled)) {
-      try {
-        return await _downloadAah(u, meta, cacheRoot,
-            onArchiveProgress: onArchiveProgress,
-            cancelToken: cancelToken,
-            resumeId: resumeId);
-      } on PoolExhaustedException catch (e) {
-        errors.add(e);
-      } on DownloadInterrupt {
-        rethrow; // 取消/暂停:立即中止,不做回退降级
-      } catch (e) {
-        if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
-        errors.add(e);
-      }
-    }
-
-    // 3. 官方归档(最后手段;会消耗账号 GP)
-    try {
-      return await _downloadOfficial(u, meta, cacheRoot, 'org',
-          onArchiveProgress: onArchiveProgress, cancelToken: cancelToken);
-    } on DownloadInterrupt {
-      rethrow;
-    } catch (e) {
-      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
-      errors.add(e);
-    }
-
-    throw StateError('自动回退链全部失败(直下 → AAH → 官方归档): ${errors.last}');
   }
 }
 

@@ -56,7 +56,6 @@ void main() {
   final (jpgBytes, jpgSha1) = _jpg();
   final zip = _zipOf('01_cover.jpg', jpgBytes);
 
-  // 画廊页/图页 fixture(参考 eh_page_test/eh_client_test 的实抓结构)
   final galleryHtml = '''
 <html><body>
 <div class="gdtm"><div><a href="https://e-hentai.org/s/aaaaaaaaaa/1-1"><img alt="01"></a></div></div>
@@ -103,7 +102,7 @@ void main() {
     if (path.contains('ehgt.org/g/1000/abcdef.jpg')) {
       return (status: 200, body: '', bytes: jpgBytes);
     }
-    return (status: -1, body: '', bytes: null); // 未覆盖路径 → 失败
+    return (status: -1, body: '', bytes: null);
   }
 
   ({int status, String body, Uint8List? bytes}) aahOk(RequestOptions o) {
@@ -135,17 +134,19 @@ void main() {
     return (status: -1, body: '', bytes: null);
   }
 
-  DownloadManager manager(
-      {required _RouterAdapter direct,
-      required _RouterAdapter aah,
-      required _RouterAdapter official,
-      bool withPool = true}) {
+  DownloadManager manager({
+    required _RouterAdapter direct,
+    required _RouterAdapter aah,
+    required _RouterAdapter official,
+    bool withPool = true,
+  }) {
     final session = EhSession(account: null);
     final limiter = RateLimiter(minInterval: Duration.zero);
     final client = EhClient(
-        session: session,
-        limiter: limiter,
-        dio: Dio()..httpClientAdapter = direct);
+      session: session,
+      limiter: limiter,
+      dio: Dio()..httpClientAdapter = direct,
+    );
     return DownloadManager(
       client: client,
       direct: DirectDownloader(client: client, retries: 1),
@@ -172,100 +173,120 @@ void main() {
     filecount: 1,
   );
 
-  test('自动:直下成功 → 不触碰 AAH/官方', () async {
+  test('直下模式成功时不触碰 AAH 或官方归档', () async {
     final d = _RouterAdapter(galleryOk);
     final a = _RouterAdapter(aahOk);
     final o = _RouterAdapter(officialOk, headersFor: {
       'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
     });
-    final dir = await Directory.systemTemp.createTemp('auto_d');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
+    final dir = await Directory.systemTemp.createTemp('direct_ok_');
+    addTearDown(() => dir.delete(recursive: true));
     final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed,
-        meta: meta,
-        cacheRoot: dir.path,
-        mode: DownloadMode.auto,
-        source: 'auto',
-        dltype: 'org');
+      u: parsed,
+      meta: meta,
+      cacheRoot: dir.path,
+      mode: DownloadMode.direct,
+      source: 'aah',
+      dltype: 'org',
+    );
     expect(r.provenance, 'direct');
-    expect(a.calls.where((c) => c.path.contains('archive-at-home')), isEmpty);
-    expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
+    expect(a.calls, isEmpty);
+    expect(o.calls, isEmpty);
   });
 
-  test('自动:直下失败 → AAH 成功', () async {
+  test('直下模式失败直接抛出，不静默回退到 AAH 或官方归档', () async {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final a = _RouterAdapter(aahOk);
     final o = _RouterAdapter(officialOk, headersFor: {
       'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
     });
-    final dir = await Directory.systemTemp.createTemp('auto_b');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
-    final r = await manager(direct: d, aah: a, official: o).download(
+    final dir = await Directory.systemTemp.createTemp('direct_fail_');
+    addTearDown(() => dir.delete(recursive: true));
+    await expectLater(
+      manager(direct: d, aah: a, official: o).download(
         u: parsed,
         meta: meta,
         cacheRoot: dir.path,
-        mode: DownloadMode.auto,
-        source: 'auto',
-        dltype: 'org');
-    expect(r.provenance, startsWith('aah'));
-    expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
+        mode: DownloadMode.direct,
+        source: 'aah',
+        dltype: 'org',
+      ),
+      throwsA(isA<DioException>()),
+    );
+    expect(a.calls, isEmpty);
+    expect(o.calls, isEmpty);
   });
 
-  for (final source in ['aah', 'auto']) {
-    test(
-        'AAH resampled archive, source $source, keeps original resume data separate',
-        () async {
-      final dir = await Directory.systemTemp.createTemp('aah_res_');
-      addTearDown(() => dir.delete(recursive: true));
-      final gallery = Directory('${dir.path}/1')..createSync();
-      final old = File('${gallery.path}/.aah-task.part')
-        ..writeAsStringSync('original');
-      final saved = File('${gallery.path}/.aah-task.json')
-        ..writeAsStringSync(jsonEncode({
-          'gid': 1,
-          'token': 'aaaaaaaaaa',
-          'url': 'https://a.hath.network/old/2'
-        }));
-      final a = _RouterAdapter((r) {
-        if (r.path.endsWith('/api/v1/parse'))
-          return (
-            status: 200,
-            body: jsonEncode({
-              'archive_url':
-                  'https://a.hath.network/key%2Fpart/2?ticket=x&autostart=1'
-            }),
-            bytes: null
-          );
-        expect(r.uri.pathSegments, ['key/part', '3']);
-        expect(r.uri.queryParameters, {'ticket': 'x', 'start': '1'});
-        return (status: 200, body: '', bytes: zip);
-      });
-      final unused =
-          _RouterAdapter((_) => throw StateError('unexpected fallback'));
-      final result = await manager(direct: unused, official: unused, aah: a)
-          .download(
-              u: parsed,
-              meta: meta,
-              cacheRoot: dir.path,
-              mode: DownloadMode.archive,
-              source: source,
-              dltype: 'res',
-              resumeId: 'task');
-      expect(result.provenance, startsWith('aah(res,'));
-      expect(result.imagePaths, hasLength(1));
-      expect(old.readAsStringSync(), 'original');
-      expect(saved.existsSync(), true);
-      expect(unused.calls, isEmpty);
+  test('AAH 归档无可用密钥时直接失败，不回退到官方或直下', () async {
+    final d = _RouterAdapter(galleryOk);
+    final a = _RouterAdapter(aahOk);
+    final o = _RouterAdapter(officialOk, headersFor: {
+      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
     });
-  }
+    final dir = await Directory.systemTemp.createTemp('aah_nokey_');
+    addTearDown(() => dir.delete(recursive: true));
+    await expectLater(
+      manager(direct: d, aah: a, official: o, withPool: false).download(
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.archive,
+        source: 'aah',
+        dltype: 'org',
+      ),
+      throwsA(isA<StateError>()
+          .having((e) => e.message, 'message', contains('AAH'))),
+    );
+    expect(d.calls, isEmpty);
+    expect(o.calls, isEmpty);
+  });
+
+  test('AAH 重采样归档与原图断点独立保存', () async {
+    final dir = await Directory.systemTemp.createTemp('aah_res_');
+    addTearDown(() => dir.delete(recursive: true));
+    final gallery = Directory('${dir.path}/1')..createSync();
+    final old = File('${gallery.path}/.aah-task.part')
+      ..writeAsStringSync('original');
+    final saved = File('${gallery.path}/.aah-task.json')
+      ..writeAsStringSync(jsonEncode({
+        'gid': 1,
+        'token': 'aaaaaaaaaa',
+        'url': 'https://a.hath.network/old/2'
+      }));
+    final a = _RouterAdapter((r) {
+      if (r.path.endsWith('/api/v1/parse')) {
+        return (
+          status: 200,
+          body: jsonEncode({
+            'archive_url':
+                'https://a.hath.network/key%2Fpart/2?ticket=x&autostart=1'
+          }),
+          bytes: null
+        );
+      }
+      expect(r.uri.pathSegments, ['key/part', '3']);
+      expect(r.uri.queryParameters, {'ticket': 'x', 'start': '1'});
+      return (status: 200, body: '', bytes: zip);
+    });
+    final unused =
+        _RouterAdapter((_) => throw StateError('unexpected fallback'));
+    final result = await manager(direct: unused, official: unused, aah: a)
+        .download(
+      u: parsed,
+      meta: meta,
+      cacheRoot: dir.path,
+      mode: DownloadMode.archive,
+      source: 'aah',
+      dltype: 'res',
+      resumeId: 'task',
+    );
+    expect(result.provenance, startsWith('aah(res,'));
+    expect(result.imagePaths, hasLength(1));
+    expect(old.readAsStringSync(), 'original');
+    expect(saved.existsSync(), true);
+    expect(unused.calls, isEmpty);
+  });
+
   test('AAH cannot silently substitute original for unrecognized resample link',
       () {
     const result = AahParseResult(
@@ -274,76 +295,7 @@ void main() {
     expect(result.downloadUrl('org'), result.archiveUrl);
   });
 
-  test('自动:直下+AAH 失败 → 官方归档', () async {
-    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final o = _RouterAdapter(officialOk, headersFor: {
-      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
-    });
-    final dir = await Directory.systemTemp.createTemp('auto_c');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
-    final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed,
-        meta: meta,
-        cacheRoot: dir.path,
-        mode: DownloadMode.auto,
-        source: 'auto',
-        dltype: 'org');
-    expect(r.provenance, 'official(org)');
-  });
-
-  test('自动:全部失败 → 抛出回退链错误(含最后一个原因)', () async {
-    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final o = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final dir = await Directory.systemTemp.createTemp('auto_d2');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
-    await expectLater(
-      manager(direct: d, aah: a, official: o).download(
-          u: parsed,
-          meta: meta,
-          cacheRoot: dir.path,
-          mode: DownloadMode.auto,
-          source: 'auto',
-          dltype: 'org'),
-      throwsA(isA<StateError>()
-          .having((e) => e.message, 'message', contains('自动回退链全部失败'))),
-    );
-  });
-
-  test('自动:无 AAH 密钥 → 直下失败后直接官方', () async {
-    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final o = _RouterAdapter(officialOk, headersFor: {
-      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
-    });
-    final dir = await Directory.systemTemp.createTemp('auto_e');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
-    final r = await manager(
-            direct: d, aah: _RouterAdapter(aahOk), official: o, withPool: false)
-        .download(
-            u: parsed,
-            meta: meta,
-            cacheRoot: dir.path,
-            mode: DownloadMode.auto,
-            source: 'auto',
-            dltype: 'org');
-    expect(r.provenance, 'official(org)');
-  });
-
-  test('AAH 链接过期(404) → 自动 force 重解析换新链接(链接处理回归)', () async {
-    // 状态机:parse#1(cached, url A) → 下载 A 404 → parse#2(force=true, url B) → 成功
+  test('AAH 链接过期(404) → 自动 force 重解析换新链接', () async {
     var parseCount = 0;
     ({int status, String body, Uint8List? bytes}) aahLifecycle(
         RequestOptions o) {
@@ -381,36 +333,31 @@ void main() {
       return (status: -1, body: '', bytes: null);
     }
 
-    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final d = _RouterAdapter((_) => throw StateError('unexpected direct'));
     final a = _RouterAdapter(aahLifecycle);
-    final o = _RouterAdapter(officialOk, headersFor: {
-      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
-    });
-    final dir = await Directory.systemTemp.createTemp('auto_f');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
+    final o = _RouterAdapter((_) => throw StateError('unexpected official'));
+    final dir = await Directory.systemTemp.createTemp('aah_404_');
+    addTearDown(() => dir.delete(recursive: true));
     final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed,
-        meta: meta,
-        cacheRoot: dir.path,
-        mode: DownloadMode.auto,
-        source: 'auto',
-        dltype: 'org');
+      u: parsed,
+      meta: meta,
+      cacheRoot: dir.path,
+      mode: DownloadMode.archive,
+      source: 'aah',
+      dltype: 'org',
+    );
     expect(r.provenance, startsWith('aah'));
     expect(parseCount, 2, reason: '404 后必须 force=false 一次 + force=true 一次');
     expect(a.calls.where((c) => c.path.endsWith('/api/v1/parse')).length, 2);
   });
 
-  test('归档-自动(设置):AAH 失败 → 官方原图成功(与首页自动是不同链)', () async {
-    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+  test('官方归档仅请求所选规格且不触碰 AAH/直下', () async {
+    final d = _RouterAdapter((_) => throw StateError('unexpected direct'));
+    final a = _RouterAdapter((_) => throw StateError('unexpected aah'));
     var officialCalls = 0;
     final o = _RouterAdapter((req) {
-      if (req.path.contains('/archiver.php')) officialCalls++;
       if (req.path.contains('/archiver.php')) {
+        officialCalls++;
         return (status: 302, body: '', bytes: null);
       }
       if (req.path.contains('/dl.zip')) {
@@ -420,49 +367,42 @@ void main() {
     }, headersFor: {
       'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
     });
-    final dir = await Directory.systemTemp.createTemp('arch_auto');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
+    final dir = await Directory.systemTemp.createTemp('official_only_');
+    addTearDown(() => dir.delete(recursive: true));
     final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed,
-        meta: meta,
-        cacheRoot: dir.path,
-        mode: DownloadMode.archive,
-        source: 'auto',
-        dltype: 'org');
+      u: parsed,
+      meta: meta,
+      cacheRoot: dir.path,
+      mode: DownloadMode.archive,
+      source: 'official',
+      dltype: 'org',
+    );
     expect(r.provenance, 'official(org)');
-    expect(officialCalls, 1, reason: 'org 成功则不再尝试 res');
+    expect(officialCalls, 1);
   });
 
-  test('归档-自动(设置):官方失败 → 直下成功(链式降级)', () async {
+  test('官方归档失败直接抛出，不静默回退到直下或 AAH', () async {
     final d = _RouterAdapter(galleryOk);
-    final a = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    var officialCalls = 0;
-    final o2 = _RouterAdapter((req) {
-      if (req.path.contains('/archiver.php')) officialCalls++;
-      return (status: -1, body: '', bytes: null);
-    });
-    final dir = await Directory.systemTemp.createTemp('arch_auto2');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
-    final r = await manager(direct: d, aah: a, official: o2).download(
+    final a = _RouterAdapter(aahOk);
+    final o = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
+    final dir = await Directory.systemTemp.createTemp('official_fail_');
+    addTearDown(() => dir.delete(recursive: true));
+    await expectLater(
+      manager(direct: d, aah: a, official: o).download(
         u: parsed,
         meta: meta,
         cacheRoot: dir.path,
         mode: DownloadMode.archive,
-        source: 'auto',
-        dltype: 'res');
-    expect(r.provenance, 'direct');
-    expect(officialCalls, 1, reason: '只请求用户选择的官方归档规格');
+        source: 'official',
+        dltype: 'res',
+      ),
+      throwsA(isA<DioException>()),
+    );
+    expect(d.calls, isEmpty);
+    expect(a.calls, isEmpty);
   });
 
-  test('归档自动续传被拒绝：保留分片和链接，不重新 parse 或切源重下', () async {
+  test('AAH 续传被拒绝：保留分片和链接，不重新 parse 或切源重下', () async {
     final dir = await Directory.systemTemp.createTemp('resume_refused_');
     addTearDown(() => dir.delete(recursive: true));
     final gallery = Directory('${dir.path}/1')..createSync();
@@ -481,15 +421,17 @@ void main() {
     final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     final o = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
     await expectLater(
-        manager(direct: d, aah: a, official: o).download(
-            u: parsed,
-            meta: meta,
-            cacheRoot: dir.path,
-            mode: DownloadMode.archive,
-            source: 'auto',
-            dltype: 'org',
-            resumeId: 'hold'),
-        throwsA(isA<ArchiveResumeException>()));
+      manager(direct: d, aah: a, official: o).download(
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.archive,
+        source: 'aah',
+        dltype: 'org',
+        resumeId: 'hold',
+      ),
+      throwsA(isA<ArchiveResumeException>()),
+    );
     expect(await part.readAsBytes(), zip.sublist(0, 20));
     expect(await state.exists(), isTrue);
     expect(a.calls.map((c) => c.headers['Range']),
@@ -498,15 +440,11 @@ void main() {
     expect(o.calls, isEmpty);
   });
 
-  test('归档-自动:恢复任务复用旧 AAH 链接并发送 Range，不重复 parse', () async {
+  test('恢复任务复用旧 AAH 链接并发送 Range，不重复 parse', () async {
     const resumeId = 'task-42';
     final split = zip.length ~/ 2;
-    final dir = await Directory.systemTemp.createTemp('arch_resume');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
+    final dir = await Directory.systemTemp.createTemp('arch_resume_');
+    addTearDown(() => dir.delete(recursive: true));
     final galleryDir = Directory('${dir.path}/1')..createSync(recursive: true);
     File('${galleryDir.path}/.aah-$resumeId.part')
         .writeAsBytesSync(zip.sublist(0, split));
@@ -533,7 +471,7 @@ void main() {
       meta: meta,
       cacheRoot: dir.path,
       mode: DownloadMode.archive,
-      source: 'auto',
+      source: 'aah',
       dltype: 'org',
       resumeId: resumeId,
     );
@@ -547,32 +485,7 @@ void main() {
         File('${galleryDir.path}/.aah-$resumeId.json').existsSync(), isFalse);
   });
 
-  test('归档-自动(设置):AAH 成功则不碰官方', () async {
-    final d = _RouterAdapter((_) => (status: -1, body: '', bytes: null));
-    final a = _RouterAdapter(aahOk);
-    final o = _RouterAdapter(officialOk, headersFor: {
-      'location': ['https://osobeyt.oweynbpvqcek.hath.network:54538/dl.zip']
-    });
-    final dir = await Directory.systemTemp.createTemp('arch_auto3');
-    addTearDown(() {
-      try {
-        dir.deleteSync(recursive: true);
-      } catch (_) {}
-    });
-    final r = await manager(direct: d, aah: a, official: o).download(
-        u: parsed,
-        meta: meta,
-        cacheRoot: dir.path,
-        mode: DownloadMode.archive,
-        source: 'auto',
-        dltype: 'org');
-    expect(r.provenance, startsWith('aah'));
-    expect(o.calls.where((c) => c.path.contains('archiver')), isEmpty);
-  });
-
-  test('取消/暂停(DownloadInterrupt)不回退降级:立即上抛', () async {
-    // 直下失败 → AAH 归档下载中被取消令牌中断 → 必须立即上抛,不能继续走官方
-    final d = _RouterAdapter((o) => (status: -1, body: '', bytes: null));
+  test('AAH 下载中取消/暂停释放密钥租约并在恢复后断点续传', () async {
     final token = CancelToken();
     var cancelNextDownload = true;
     final a = _RouterAdapter((o) {
@@ -583,16 +496,9 @@ void main() {
       }
       return aahOk(o);
     });
-    var officialTouched = 0;
-    (_RouterAdapter, int) officialProbe() => (
-          _RouterAdapter((o) {
-            if (o.path.contains('/archiver.php')) officialTouched++;
-            return officialOk(o);
-          }),
-          officialTouched,
-        );
-    final (official, _) = officialProbe();
-    final mgr = manager(direct: d, aah: a, official: official);
+    final d = _RouterAdapter((_) => throw StateError('unexpected direct'));
+    final o = _RouterAdapter((_) => throw StateError('unexpected official'));
+    final mgr = manager(direct: d, aah: a, official: o);
     final dir = Directory.systemTemp.createTempSync('eh2pdf_mgr_');
     addTearDown(() => dir.deleteSync(recursive: true));
     await expectLater(
@@ -600,15 +506,14 @@ void main() {
         u: parsed,
         meta: meta,
         cacheRoot: dir.path,
-        mode: DownloadMode.auto,
-        source: 'auto',
+        mode: DownloadMode.archive,
+        source: 'aah',
         dltype: 'org',
         cancelToken: token,
         resumeId: 'lease-test',
       ),
       throwsA(isA<DownloadInterrupt>()),
     );
-    expect(officialTouched, 0, reason: '中断不能降级到官方归档');
     final resumed = await mgr.download(
       u: parsed,
       meta: meta,
@@ -622,7 +527,7 @@ void main() {
         reason: '暂停必须释放密钥租约，继续后仍能取得密钥并复用链接');
   });
 
-  test('自动模式:直下阶段取消绝不回退到 AAH parse 或官方归档', () async {
+  test('直下阶段取消抛出 DownloadInterrupt 且不触碰归档通道', () async {
     final token = CancelToken();
     final d = _RouterAdapter((o) {
       token.cancel('cancelled in direct');
@@ -638,15 +543,15 @@ void main() {
         u: parsed,
         meta: meta,
         cacheRoot: dir.path,
-        mode: DownloadMode.auto,
-        source: 'auto',
+        mode: DownloadMode.direct,
+        source: 'aah',
         dltype: 'org',
         cancelToken: token,
       ),
       throwsA(isA<DownloadInterrupt>()),
     );
-    expect(a.calls, isEmpty, reason: '直下取消不得触发 AAH parse 消耗额度');
-    expect(o.calls, isEmpty, reason: '直下取消不得触发官方归档');
+    expect(a.calls, isEmpty);
+    expect(o.calls, isEmpty);
   });
 
   test('AAH 取消令牌已取消时 parse 直接抛 DownloadInterrupt 不发请求', () async {

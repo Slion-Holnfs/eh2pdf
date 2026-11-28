@@ -82,8 +82,8 @@ class ConvertOptions {
   static const defaultQuality = 95;
 
   const ConvertOptions({
-    this.mode = 'direct',
-    this.source = 'auto',
+    String mode = 'direct',
+    String source = 'aah',
     this.dltype = 'org',
     int? quality,
     this.compressImages = false,
@@ -96,14 +96,20 @@ class ConvertOptions {
     this.accountName,
     this.galleryProfileId,
     this.galleryBook,
-    this.imageSize = 'resample',
-  }) : quality = quality ??
-            (compressImages ? AppSettings.defaultImageCompressionQuality : defaultQuality);
+    String imageSize = 'resample',
+  })  : mode = mode == 'archive' ? 'archive' : 'direct',
+        source = source == 'official' ? 'official' : 'aah',
+        imageSize =
+            mode != 'auto' && imageSize == 'original' ? 'original' : 'resample',
+        quality = quality ??
+            (compressImages
+                ? AppSettings.defaultImageCompressionQuality
+                : defaultQuality);
 
-  /// auto | archive | direct
+  /// archive | direct
   final String mode;
 
-  /// auto | official | aah
+  /// official | aah
   final String source;
 
   /// org | res(官方归档类型)
@@ -157,7 +163,7 @@ class ConvertOptions {
 
   factory ConvertOptions.fromJson(Map<String, dynamic> json) => ConvertOptions(
         mode: json['mode'] as String? ?? 'direct',
-        source: json['source'] as String? ?? 'auto',
+        source: json['source'] as String? ?? 'aah',
         dltype: json['dltype'] as String? ?? 'org',
         quality: AppSettings.readImageQuality(json['quality']),
         compressImages: json['compress_images'] == true,
@@ -1384,8 +1390,9 @@ class Coordinator {
         u: t.parsed!,
         meta: meta,
         cacheRoot: _galleryCacheRoot(t),
-        mode: DownloadMode.values.firstWhere((m) => m.name == t.options.mode,
-            orElse: () => DownloadMode.auto),
+        mode: t.options.mode == 'archive'
+            ? DownloadMode.archive
+            : DownloadMode.direct,
         source: t.options.source,
         dltype: t.options.dltype,
         imageSize: t.options.imageSize,

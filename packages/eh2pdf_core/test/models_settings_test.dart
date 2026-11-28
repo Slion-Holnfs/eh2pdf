@@ -133,8 +133,10 @@ void main() {
     test('升级时忽略已移除的域名前置历史配置', () {
       final r = AppSettings.fromJson(const {
         'http': {'domain_fronting': true},
+        'archive': {'source': 'auto'},
       });
       expect(r.domainFronting, isFalse);
+      expect(r.archiveSource, 'aah');
       expect(
           (r.toJson()['http'] as Map).containsKey('domain_fronting'), isFalse);
     });

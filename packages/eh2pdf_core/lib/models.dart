@@ -434,7 +434,7 @@ class AppSettings {
     this.packConcurrency = 4,
     this.retry = 3,
     this.timeoutSeconds = 30,
-    this.archiveSource = 'auto',
+    this.archiveSource = 'aah',
     this.archiveDltype = 'org',
     this.archiveConcurrency = 4,
     this.directConcurrency = 4,
@@ -681,7 +681,7 @@ class AppSettings {
       retry: ((json['retry'] as num?)?.toInt() ?? 3).clamp(1, 10),
       timeoutSeconds:
           ((json['timeout_seconds'] as num?)?.toInt() ?? 30).clamp(1, 600),
-      archiveSource: archive['source'] as String? ?? 'auto',
+      archiveSource: archive['source'] == 'official' ? 'official' : 'aah',
       archiveDltype: archive['dltype'] as String? ?? 'org',
       archiveConcurrency:
           ((archive['concurrency'] as num?)?.toInt() ?? 4).clamp(1, 16),

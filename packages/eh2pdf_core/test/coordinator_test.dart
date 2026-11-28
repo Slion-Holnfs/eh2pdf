@@ -166,11 +166,29 @@ void main() {
       expect(legacy.confirmed, isFalse);
     });
 
-    test('ConvertOptions 默认直下图廊', () {
+    test('ConvertOptions 默认直下图廊且历史 auto 配置安全归一化', () {
       const o = ConvertOptions();
       expect(o.mode, 'direct');
+      expect(o.source, 'aah');
       expect(o.requireConfirm, isTrue);
       expect(ConvertOptions.fromJson(const {}).mode, 'direct');
+      expect(ConvertOptions.fromJson(const {}).source, 'aah');
+      final legacy = ConvertOptions.fromJson(const {
+        'mode': 'auto',
+        'source': 'auto',
+        'image_size': 'original',
+      });
+      expect(legacy.mode, 'direct');
+      expect(legacy.source, 'aah');
+      expect(legacy.imageSize, 'resample');
+      final explicit = ConvertOptions.fromJson(const {
+        'mode': 'archive',
+        'source': 'official',
+        'image_size': 'original',
+      });
+      expect(explicit.mode, 'archive');
+      expect(explicit.source, 'official');
+      expect(explicit.imageSize, 'original');
     });
 
     test('事件 JSON 可跨 isolate 序列化', () {

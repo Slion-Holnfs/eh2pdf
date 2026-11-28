@@ -86,6 +86,8 @@ class _SettingsDraft extends ChangeNotifier {
     packConcurrency = s.packConcurrency;
     clearCacheOnExit = s.clearCacheOnExit;
     normalizeImageSize = s.normalizeImageSize;
+    compressImages = s.compressImages;
+    imageCompressionQuality = s.imageCompressionQuality.clamp(1, 100).toInt();
     pdfEncryption = s.pdfEncryption;
     logLevel = s.logLevel;
     _savedDraft = _draftSnapshot();
@@ -163,6 +165,8 @@ class _SettingsDraft extends ChangeNotifier {
   late int packConcurrency;
   late bool clearCacheOnExit;
   late bool normalizeImageSize;
+  late bool compressImages;
+  late int imageCompressionQuality;
   late bool pdfEncryption;
   late String logLevel;
   late String _savedDraft;
@@ -262,6 +266,19 @@ class _SettingsDraft extends ChangeNotifier {
 
   void setNormalizeImageSize(bool value) {
     normalizeImageSize = value;
+    _notify();
+  }
+
+  void setCompressImages(bool value) {
+    if (compressImages == value) return;
+    compressImages = value;
+    _notify();
+  }
+
+  void setImageCompressionQuality(int value) {
+    final clamped = value.clamp(1, 100).toInt();
+    if (imageCompressionQuality == clamped) return;
+    imageCompressionQuality = clamped;
     _notify();
   }
 
@@ -701,6 +718,7 @@ class _SettingsDraft extends ChangeNotifier {
     final parts = <String>[
       '下载 $maxConcurrency · 封装 $packVal',
       normalizeImageSize ? '统一尺寸' : '原图尺寸',
+      if (compressImages) '导出压缩 $imageCompressionQuality%',
       if (pdfEncryption) 'PDF 加密',
     ];
     return parts.join(' · ');
@@ -814,6 +832,8 @@ class _SettingsDraft extends ChangeNotifier {
       'packConcurrency': packConcurrency,
       'clearCacheOnExit': clearCacheOnExit,
       'normalizeImageSize': normalizeImageSize,
+      'compressImages': compressImages,
+      'imageCompressionQuality': imageCompressionQuality,
       'pdfEncryption': pdfEncryption,
       'logLevel': logLevel,
     });
@@ -945,9 +965,11 @@ class _SettingsDraft extends ChangeNotifier {
         ]),
         // 旧字段仅为配置兼容；生成封面页已统一由首页任务配置控制。
         pdfCover: s.pdfCover,
-        // JPEG 质量、本地字体路径与 User-Agent 已从常规设置移除，保存时原样保留。
+        // 历史 JPEG 质量、本地字体路径与 User-Agent 已从常规设置移除，保存时原样保留。
         jpegQuality: s.jpegQuality,
         normalizeImageSize: normalizeImageSize,
+        compressImages: compressImages,
+        imageCompressionQuality: imageCompressionQuality,
         pdfEncryption: pdfEncryption,
         cjkFont: s.cjkFont,
         userAgent: s.userAgent,
@@ -1581,6 +1603,43 @@ class _DownloadOutputSettingsPage extends StatelessWidget {
                     value: draft.pdfEncryption,
                     onChanged: draft.setPdfEncryption,
                   ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SwitchListTile(
+                        key: const ValueKey('compressImagesSwitch'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('导出图片压缩'),
+                        subtitle: const Text('作用于 PDF 正文与同时导出的 CBZ，不改原图'),
+                        value: draft.compressImages,
+                        onChanged: draft.setCompressImages,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4, bottom: 12),
+                        child: _buildSliderControl(
+                          context,
+                          sliderKey: const ValueKey(
+                            'imageCompressionQualitySlider',
+                          ),
+                          label: '导出压缩质量 ${draft.imageCompressionQuality}%',
+                          min: 1,
+                          max: 100,
+                          divisions: 99,
+                          value: draft.imageCompressionQuality.toDouble(),
+                          valueLabel: '${draft.imageCompressionQuality}%',
+                          hideTickMarks: true,
+                          semanticFormatterCallback: (v) => '${v.round()}%',
+                          onChanged: draft.compressImages
+                              ? (v) =>
+                                    draft.setImageCompressionQuality(v.round())
+                              : null,
+                          note: draft.compressImages
+                              ? '数值越高画质越好，体积越大'
+                              : '开启后可调节',
+                        ),
+                      ),
+                    ],
+                  ),
                 ]),
               ),
             ],
@@ -2063,6 +2122,7 @@ Widget _buildDirectoryField({
 
 Widget _buildSliderControl(
   BuildContext context, {
+  Key? sliderKey,
   required String label,
   required double value,
   required double min,
@@ -2070,18 +2130,31 @@ Widget _buildSliderControl(
   required int? divisions,
   required String valueLabel,
   required ValueChanged<double>? onChanged,
+  bool hideTickMarks = false,
+  SemanticFormatterCallback? semanticFormatterCallback,
   String? note,
 }) {
   final theme = Theme.of(context);
   final colorScheme = theme.colorScheme;
+  final enabled = onChanged != null;
+  final disabledForeground = colorScheme.onSurface.withAlpha(97);
+  final disabledInactiveTrack = colorScheme.onSurface.withAlpha(31);
+  final disabledThumb = Color.alphaBlend(
+    disabledForeground,
+    colorScheme.surface,
+  );
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Text(
-        label,
-        style: theme.textTheme.bodyLarge?.copyWith(
-          fontWeight: FontWeight.w500,
-          fontFeatures: const [FontFeature.tabularFigures()],
+      Semantics(
+        enabled: enabled ? null : false,
+        child: Text(
+          label,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: enabled ? null : disabledForeground,
+            fontWeight: FontWeight.w500,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ),
       const SizedBox(height: 2),
@@ -2089,22 +2162,33 @@ Widget _buildSliderControl(
         data: SliderTheme.of(context).copyWith(
           trackHeight: 4,
           overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+          tickMarkShape: hideTickMarks ? SliderTickMarkShape.noTickMark : null,
+          disabledActiveTrackColor: disabledForeground,
+          disabledInactiveTrackColor: disabledInactiveTrack,
+          disabledThumbColor: disabledThumb,
         ),
         child: Slider(
+          key: sliderKey,
           min: min,
           max: max,
           divisions: divisions,
           value: value,
           label: valueLabel,
+          semanticFormatterCallback: semanticFormatterCallback,
           onChanged: onChanged,
         ),
       ),
       if (note != null) ...[
         const SizedBox(height: 2),
-        Text(
-          note,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: colorScheme.onSurfaceVariant,
+        Semantics(
+          enabled: enabled ? null : false,
+          child: Text(
+            note,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: enabled
+                  ? colorScheme.onSurfaceVariant
+                  : colorScheme.onSurfaceVariant.withAlpha(153),
+            ),
           ),
         ),
       ],

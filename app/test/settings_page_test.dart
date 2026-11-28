@@ -120,6 +120,130 @@ void main() {
     expect(tester.widget<Switch>(ehSwitch).value, isFalse);
   });
 
+  testWidgets('导出图片压缩默认关闭、开启保存重进与关闭保留质量', (tester) async {
+    final switchFinder = find.byKey(const ValueKey('compressImagesSwitch'));
+    final sliderFinder = find.byKey(
+      const ValueKey('imageCompressionQualitySlider'),
+    );
+
+    Future<void> openOutput(String key) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey(key),
+          home: SettingsPage(
+            directSourceCatalogStream: () =>
+                const Stream<List<DirectSourceOption>>.empty(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openSection(tester, const ValueKey('settingsOutputTile'));
+      await tester.scrollUntilVisible(
+        sliderFinder,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(sliderFinder);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> toggleCompress() async {
+      await tester.ensureVisible(switchFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: switchFinder, matching: find.byType(Switch)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> save(bool Function(AppSettings s) isSaved) async {
+      await tester.tap(
+        find.descendant(of: find.byType(AppBar), matching: find.text('保存')),
+      );
+      await tester.pump();
+      for (var i = 0; i < 50; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 40));
+        if (isSaved(Config.load().settings)) break;
+      }
+      await tester.pumpAndSettle();
+    }
+
+    void expectState(bool enabled, int quality) {
+      expect(tester.widget<SwitchListTile>(switchFinder).value, enabled);
+      final slider = tester.widget<Slider>(sliderFinder);
+      expect(slider.value, quality);
+      expect(slider.onChanged, enabled ? isNotNull : isNull);
+      expect(find.text('导出压缩质量 $quality%'), findsOneWidget);
+    }
+
+    await openOutput('initial');
+    expectState(false, 80);
+
+    await toggleCompress();
+    expectState(true, 80);
+    tester.widget<Slider>(sliderFinder).onChanged!(65);
+    await tester.pumpAndSettle();
+    expectState(true, 65);
+    await save((s) => s.compressImages && s.imageCompressionQuality == 65);
+    expect(Config.load().settings.compressImages, isTrue);
+    expect(Config.load().settings.imageCompressionQuality, 65);
+
+    await openOutput('reopened_enabled');
+    expectState(true, 65);
+
+    await toggleCompress();
+    expectState(false, 65);
+    await save((s) => !s.compressImages && s.imageCompressionQuality == 65);
+    expect(Config.load().settings.compressImages, isFalse);
+    expect(Config.load().settings.imageCompressionQuality, 65);
+
+    await openOutput('reopened_disabled');
+    expectState(false, 65);
+  });
+
+  testWidgets('导出图片压缩在窄屏下布局无溢出', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsPage(
+          directSourceCatalogStream: () =>
+              const Stream<List<DirectSourceOption>>.empty(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openSection(tester, const ValueKey('settingsOutputTile'));
+
+    final switchFinder = find.byKey(const ValueKey('compressImagesSwitch'));
+    final sliderFinder = find.byKey(
+      const ValueKey('imageCompressionQualitySlider'),
+    );
+    await tester.scrollUntilVisible(
+      sliderFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(sliderFinder);
+    await tester.pumpAndSettle();
+
+    expect(find.text('导出压缩质量 80%'), findsOneWidget);
+    expect(tester.widget<Slider>(sliderFinder).onChanged, isNull);
+
+    await tester.ensureVisible(switchFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(switchFinder);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<Slider>(sliderFinder).onChanged, isNotNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('设置首屏精简分组、移除技术项且子页保留移动端间距', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();

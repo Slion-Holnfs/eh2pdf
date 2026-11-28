@@ -115,14 +115,14 @@ void main() {
     );
     final fixed = sourceRouteAdapter('direct', null, ehViewerDirect: true);
     expect(fixed, isA<EhViewerAdapter>());
-    fixed?.close();
+    fixed.close();
     final auto = sourceRouteAdapter(
       automaticProxySetting,
       null,
       ehViewerDirect: true,
     );
     expect(auto, isA<AdaptiveSourceAdapter>());
-    auto?.close();
+    auto.close();
     for (final address in [
       'http://e-hentai.org',
       'https://exhentai.org:8443',

@@ -273,6 +273,7 @@ class _SourcePanelState extends State<SourcePanel> {
   bool _detailsLoading = false;
   String? _detailsError;
   Set<int> _selectedChapters = {};
+  bool _mergeChapters = false;
   bool _submitting = false;
 
   String get _profileId => _activeSource.profileId;
@@ -384,6 +385,7 @@ class _SourcePanelState extends State<SourcePanel> {
     _detailsLoading = false;
     _detailsError = null;
     _selectedChapters = {};
+    _mergeChapters = false;
     _submitting = false;
   }
 
@@ -840,6 +842,7 @@ class _SourcePanelState extends State<SourcePanel> {
       _detailsError = null;
       _detailsLoading = true;
       _selectedChapters = {};
+      _mergeChapters = false;
       _submitting = false;
     });
     try {
@@ -948,6 +951,23 @@ class _SourcePanelState extends State<SourcePanel> {
     setState(() => _submitting = true);
     var count = 0;
     try {
+      if (_mergeChapters && indices.length > 1) {
+        final chapterIds = [for (final idx in indices) d.chapters[idx].id];
+        await AppState.instance.submitSource(
+          source,
+          d.id,
+          null,
+          bookTitle,
+          options,
+          quality: quality,
+          metadata: d,
+          chapterIds: chapterIds,
+        );
+        if (mounted && sGen == _sessionGen) {
+          _showSnack('已提交合并导出任务（共 ${chapterIds.length} 章）');
+        }
+        return;
+      }
       for (final idx in indices) {
         if (!mounted || sGen != _sessionGen) break;
         final ch = d.chapters[idx];
@@ -2108,6 +2128,15 @@ class _SourcePanelState extends State<SourcePanel> {
                   ),
                 ),
               ),
+              if (_selectedChapters.length > 1) ...[
+                const SizedBox(height: 10),
+                _ChapterExportPicker(
+                  merged: _mergeChapters,
+                  onChanged: _submitting
+                      ? null
+                      : (value) => setState(() => _mergeChapters = value),
+                ),
+              ],
               const SizedBox(height: 10),
             ],
             Wrap(
@@ -2119,7 +2148,7 @@ class _SourcePanelState extends State<SourcePanel> {
                 ValueListenableBuilder<HomeSettings>(
                   valueListenable: AppState.instance.homeSettingsListenable,
                   builder: (_, settings, _) => Text(
-                    '按首页设置入队：${settings.label}',
+                    '按首页设置入队：${_sourceSettingsSummary(_activeSource, settings)}',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: cs.onSurfaceVariant,
                     ),
@@ -2141,6 +2170,8 @@ class _SourcePanelState extends State<SourcePanel> {
                   label: Text(
                     d.chapters.isEmpty
                         ? '整本加入任务'
+                        : _mergeChapters && _selectedChapters.length > 1
+                        ? '加入合并任务'
                         : '加入任务 (${_selectedChapters.length})',
                   ),
                 ),

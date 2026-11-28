@@ -18,6 +18,7 @@ import 'services/app_log.dart';
 import 'services/app_appearance.dart';
 import 'state.dart';
 import 'ui/home_page.dart';
+import 'ui/confirm_dialog.dart';
 import 'ui/app_theme.dart';
 import 'ui/vault_gate.dart';
 
@@ -135,15 +136,32 @@ class Eh2pdfApp extends StatefulWidget {
 }
 
 class _Eh2pdfAppState extends State<Eh2pdfApp> with WidgetsBindingObserver {
+  final _navigator = GlobalKey<NavigatorState>();
+
+  Future<bool> _confirmExit() async {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context == null) return false;
+    return showEhConfirm(
+      context,
+      title: '退出应用',
+      content: '确定要退出应用吗？',
+      okText: '退出',
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    PlatformServices.confirmExit = _confirmExit;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (PlatformServices.confirmExit == _confirmExit) {
+      PlatformServices.confirmExit = null;
+    }
     super.dispose();
   }
 
@@ -164,6 +182,7 @@ class _Eh2pdfAppState extends State<Eh2pdfApp> with WidgetsBindingObserver {
         builder: (context, _) {
           final appearance = AppAppearance.instance;
           return MaterialApp(
+            navigatorKey: _navigator,
             title: 'EH To PDF',
             locale: const Locale('zh', 'CN'),
             supportedLocales: const <Locale>[Locale('zh', 'CN')],
@@ -177,7 +196,15 @@ class _Eh2pdfAppState extends State<Eh2pdfApp> with WidgetsBindingObserver {
               seedColor: appearance.themeSeedColor,
             ),
             themeMode: appearance.themeMode,
-            home: const HomePage(),
+            home: Platform.isAndroid
+                ? PopScope<Object?>(
+                    canPop: false,
+                    onPopInvokedWithResult: (didPop, _) {
+                      if (!didPop) unawaited(PlatformServices.requestExit());
+                    },
+                    child: const HomePage(),
+                  )
+                : const HomePage(),
             debugShowCheckedModeBanner: false,
           );
         },

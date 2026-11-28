@@ -475,7 +475,17 @@ class AppState extends ChangeNotifier {
     VeneraQuality? quality,
     String? archiveId,
     BookMetadata? metadata,
+    List<String> chapterIds = const [],
   }) async {
+    if (chapterIds.isNotEmpty &&
+        (chapterId != null ||
+            archiveId != null ||
+            source.isEhGallery ||
+            chapterIds.length < 2 ||
+            chapterIds.any((id) => id.trim().isEmpty) ||
+            chapterIds.toSet().length != chapterIds.length)) {
+      throw ArgumentError.value(chapterIds, 'chapterIds');
+    }
     if (source.isEhGallery && archiveId == null && chapterId == null) {
       final inputs = VeneraLibrary.instance.parseGalleryInputs(source, comicId);
       if (inputs.urls.isEmpty || inputs.errors.isNotEmpty) {
@@ -500,6 +510,7 @@ class AppState extends ChangeNotifier {
         version: source.version,
         comicId: comicId,
         chapterId: chapterId,
+        chapterIds: List.unmodifiable(chapterIds),
         title: title,
       ),
       options,
@@ -569,16 +580,31 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void batchRemove(Iterable<String> ids, {bool deleteFiles = false}) {
+  void batchRemove(
+    Iterable<String> ids, {
+    bool deleteFiles = false,
+    bool deleteCache = false,
+  }) {
     for (final id in ids) {
-      CoordinatorHost.instance.remove(id, deleteFiles: deleteFiles);
+      removeTask(id, deleteFiles: deleteFiles, deleteCache: deleteCache);
     }
   }
 
-  void removeTask(String id, {bool deleteFiles = false}) =>
-      CoordinatorHost.instance.remove(id, deleteFiles: deleteFiles);
+  void removeTask(
+    String id, {
+    bool deleteFiles = false,
+    bool deleteCache = false,
+  }) => CoordinatorHost.instance.remove(
+    id,
+    deleteFiles: deleteFiles,
+    deleteCache: deleteCache,
+  );
 
-  void clearFinished() => CoordinatorHost.instance.clearFinished();
+  void clearFinished({bool deleteFiles = false, bool deleteCache = false}) =>
+      CoordinatorHost.instance.clearFinished(
+        deleteFiles: deleteFiles,
+        deleteCache: deleteCache,
+      );
 
   void clearAll() => CoordinatorHost.instance.clearAll();
 

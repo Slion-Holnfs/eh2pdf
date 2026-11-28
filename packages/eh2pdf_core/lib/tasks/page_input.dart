@@ -19,6 +19,7 @@ class SourceRequest {
       required this.version,
       required this.comicId,
       this.chapterId,
+      this.chapterIds = const [],
       this.profileId = 'default',
       this.archiveId,
       this.sourceName,
@@ -28,12 +29,15 @@ class SourceRequest {
       required this.title});
   final String scriptUrl, key, version, comicId, title, profileId;
   final String? chapterId, qualityKey, archiveId, sourceName;
+  final List<String> chapterIds;
+  bool get hasChapterSelection => chapterId != null || chapterIds.isNotEmpty;
   final BookMetadata? metadata;
   Uri get taskUri {
     final params = {
       if (profileId != 'default') 'profile': profileId,
       if (qualityKey != null) 'quality': jsonEncode([qualityKey, qualityValue]),
       if (archiveId != null) 'archive': archiveId!,
+      if (chapterIds.isNotEmpty) 'chapters': jsonEncode(chapterIds),
     };
     return Uri(
         scheme: 'venera',
@@ -59,6 +63,7 @@ class SourceRequest {
         if (qualityKey != null) 'quality_key': qualityKey,
         if (qualityKey != null) 'quality_value': qualityValue,
         'chapter': chapterId,
+        if (chapterIds.isNotEmpty) 'chapters': chapterIds,
         'title': title
       };
   factory SourceRequest.fromJson(Map json) => SourceRequest(
@@ -75,6 +80,8 @@ class SourceRequest {
       qualityKey: json['quality_key'] as String?,
       qualityValue: json['quality_value'],
       chapterId: json['chapter'] as String?,
+      chapterIds: List<String>.unmodifiable(
+          json['chapters'] as List? ?? const []),
       title: json['title'] as String);
 }
 
@@ -208,7 +215,8 @@ Future<({List<String> pages, GalleryMeta meta})> readLocalGallery(
 
 const sourceCacheMarker = '.eh2pdf-venera-pages';
 final _sourcePageFile = RegExp(
-    r'^\d{6,}-[0-9a-f]{16}\.(?:jpg|png|gif|bmp|webp|avif|tiff|json)(?:\.[a-f0-9-]{36}\.tmp)?$');
+  r'^\d{6,}-[0-9a-f]{16}\.(?:(?:jpg|png|gif|bmp|webp|avif|tiff|json)(?:\.[a-f0-9-]{36}\.tmp)?|[a-f0-9-]{36}\.tmp)$',
+);
 
 final _archiveFile = RegExp(
     r'^(?:archive-\d{6,}\.(?:jpg|png|gif|bmp|webp|avif|tiff)|\.venera-archive\.(?:json|zip|part))$');

@@ -189,10 +189,10 @@ class ConvertTask {
   String? _pdfPassword;
   List<String> get reviewPages => UnmodifiableListView(_pages);
   int? get chapterPageCount {
-    if (sourceRequest?.chapterId == null) return null;
+    if (sourceRequest?.hasChapterSelection != true) return null;
     if (_pages.isNotEmpty) return _pages.length;
     // For a source task the coordinator sets filecount from this download.
-    final count = meta?.filecount;
+    final count = meta?.filecount ?? (pageTotal > 0 ? pageTotal : null);
     return count != null && count > 0 ? count : null;
   }
 
@@ -449,7 +449,7 @@ class Coordinator {
   AahKeyPool? _aahKeyPool;
 
   /// taskId → 是否同时删除已下载文件(缓存图片与 PDF/CBZ 产物)。
-  final _removeRequested = <String, bool>{};
+  final _removeRequested = <String, ({bool cache, bool output})>{};
   final _pauseRequested = <String>{};
   int _active = 0;
 
@@ -825,15 +825,19 @@ class Coordinator {
   /// [deleteFiles] 为 true 时同时删除该任务的已下载文件
   /// (缓存图片目录 cache/{gid} 与 PDF/CBZ 产物),镜像 JHenTai 的
   /// deleteTaskAndImages 菜单项。
-  bool removeTask(String taskId, {bool deleteFiles = false}) {
+  bool removeTask(String taskId,
+      {bool deleteFiles = false, bool deleteCache = false}) {
     final t = taskById(taskId);
     if (t == null) return false;
+    final cleanup = (cache: deleteCache || deleteFiles, output: deleteFiles);
     if (t.state == TaskState.running) {
-      _removeRequested[taskId] = deleteFiles;
+      _removeRequested[taskId] = cleanup;
       cancel(taskId);
       return true;
     }
-    if (deleteFiles) unawaited(_deleteTaskFiles(t));
+    if (cleanup.cache) {
+      unawaited(_deleteTaskFiles(t, deleteOutput: cleanup.output));
+    }
     _pauseRequested.remove(taskId);
     _pending.remove(taskId)?.complete(false);
     _tasksById.remove(t.id);
@@ -845,23 +849,26 @@ class Coordinator {
   }
 
   /// 清空所有终态任务(done/failed/cancelled),返回移除数量。
-  int clearFinished() {
-    final ids = <String>[];
+  int clearFinished({bool deleteFiles = false, bool deleteCache = false}) {
+    final removed = <ConvertTask>[];
     _tasksById.removeWhere((id, t) {
       final terminal = t.state == TaskState.done ||
           t.state == TaskState.failed ||
           t.state == TaskState.cancelled;
       if (terminal) {
-        ids.add(t.id);
-        unawaited(_releaseImport(t));
+        removed.add(t);
       }
       return terminal;
     });
-    for (final id in ids) {
-      _emitRemoved(id);
+    for (final task in removed) {
+      if (deleteCache || deleteFiles) {
+        unawaited(_deleteTaskFiles(task, deleteOutput: deleteFiles));
+      }
+      unawaited(_releaseImport(task));
+      _emitRemoved(task.id);
     }
-    if (ids.isNotEmpty) _persist(force: true);
-    return ids.length;
+    if (removed.isNotEmpty) _persist(force: true);
+    return removed.length;
   }
 
   /// 清空全部任务:非运行态立即移除,运行态取消后在阶段边界移除。
@@ -875,7 +882,7 @@ class Coordinator {
         cancel(t.id);
       }
       if (t.state == TaskState.running) {
-        _removeRequested[t.id] = false;
+        _removeRequested[t.id] = (cache: false, output: false);
         draining++;
       } else {
         _tasksById.remove(t.id);
@@ -1065,9 +1072,11 @@ class Coordinator {
   /// 运行中任务被删除(removeTask 删除文件选项)后的收尾:
   /// 清理已下载文件并把任务移出队列、广播 removed。
   Future<void> _removeTaskAfterFinish(ConvertTask task) async {
-    if (!_removeRequested.containsKey(task.id)) return;
-    final deleteFiles = _removeRequested.remove(task.id) ?? false;
-    if (deleteFiles) await _deleteTaskFiles(task);
+    final cleanup = _removeRequested.remove(task.id);
+    if (cleanup == null) return;
+    if (cleanup.cache) {
+      await _deleteTaskFiles(task, deleteOutput: cleanup.output);
+    }
     if (_tasksById.remove(task.id) != null) {
       await _releaseImport(task);
       _emitRemoved(task.id);
@@ -1096,7 +1105,7 @@ class Coordinator {
       if (request.archiveId == null) {
         task.pageDone = done;
         task.pageTotal = total;
-        position = '$done / $total 页';
+        position = total > 0 ? '$done / $total 页' : '$done 页';
       } else {
         task.frac = total > 0 ? (done / total).clamp(0, 1) : null;
         position = total > 0
@@ -1852,7 +1861,7 @@ class Coordinator {
     }
   }
 
-  Future<void> _deleteTaskFiles(ConvertTask t) async {
+  Future<void> _deleteTaskFiles(ConvertTask t, {required bool deleteOutput}) async {
     final gid = t.parsed?.gid;
     try {
       final hasActivePeer = t.options.galleryProfileId == null &&
@@ -1866,15 +1875,20 @@ class Coordinator {
       }
       if (t.sourceRequest != null && await _sourceCache(t).exists())
         await clearSourcePages(_sourceCache(t));
-      for (final f in [t.outputPath, t.cbzPath]) {
-        if (f == null) continue;
-        if (_outputUsedByActivePeer(t, f)) continue;
+    } catch (e, st) {
+      Diagnostics.log('warning', 'storage', '清理任务缓存失败',
+          error: e, stackTrace: st, task: t.id);
+    }
+    if (!deleteOutput) return;
+    for (final f in [t.outputPath, t.cbzPath]) {
+      if (f == null || _outputUsedByActivePeer(t, f)) continue;
+      try {
         final file = File(f);
         if (await file.exists()) await file.delete();
+      } catch (e, st) {
+        Diagnostics.log('warning', 'storage', '删除转换文件失败',
+            error: e, stackTrace: st, task: t.id);
       }
-    } catch (e, st) {
-      Diagnostics.log('warning', 'storage', '清理任务文件失败',
-          error: e, stackTrace: st, task: t.id);
     }
   }
 
@@ -2121,9 +2135,12 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
           coord.resumeAll();
         case 'remove':
           coord.removeTask(msg['task_id'] as String,
-              deleteFiles: msg['delete_files'] as bool? ?? false);
+              deleteFiles: msg['delete_files'] as bool? ?? false,
+              deleteCache: msg['delete_cache'] as bool? ?? false);
         case 'clear_finished':
-          coord.clearFinished();
+          coord.clearFinished(
+              deleteFiles: msg['delete_files'] as bool? ?? false,
+              deleteCache: msg['delete_cache'] as bool? ?? false);
         case 'clear_all':
           coord.clearAll();
         case 'reload_config':

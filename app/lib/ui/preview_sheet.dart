@@ -160,7 +160,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
       source,
     );
     final cacheKey = _sourceCacheKey(widget.task, request, thumbnailProfileId);
-    if (_activeCacheKey != cacheKey || _nonEmpty(request.chapterId) != null) {
+    if (_activeCacheKey != cacheKey || request.hasChapterSelection) {
       _resolvedSourcePageCount = null;
     }
 
@@ -250,7 +250,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
     if (!mounted ||
         cacheKey == null ||
         cacheKey != _activeCacheKey ||
-        _nonEmpty(widget.task.sourceRequest?.chapterId) != null) {
+        widget.task.sourceRequest?.hasChapterSelection == true) {
       return;
     }
     if (_resolvedSourcePageCount == count) return;
@@ -525,7 +525,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
         _thumbnailProfileId ??
         VeneraLibrary.instance.thumbnailSessionKey(source);
     final cacheKey = _activeCacheKey;
-    final isChapterTask = _nonEmpty(request.chapterId) != null;
+    final isChapterTask = request.hasChapterSelection;
 
     Widget buildLabel(VeneraBook book) => SourceBookLabel(
       source: source,
@@ -620,7 +620,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
     final showStandaloneHeading = bookLabel == null || bookTitle == null;
     final displayedTitle = bookTitle ?? heading;
 
-    final isChapterTask = chapterId != null;
+    final isChapterTask = request.hasChapterSelection;
     final chapterKnownPageCount = isChapterTask
         ? _positiveInt(widget.task.chapterPageCount)
         : null;
@@ -648,6 +648,8 @@ class _PreviewSheetState extends State<PreviewSheet> {
         ('任务标题', title),
       if (comicId != null) ('作品 ID', comicId),
       if (chapterId != null) ('章节 ID', chapterId),
+      if (request.chapterIds.isNotEmpty)
+        ('已选章节', '${request.chapterIds.length} 章'),
       if (!isChapterTask &&
           taskPageCount != null &&
           (sourcePageCount == null || taskPageCount != sourcePageCount))

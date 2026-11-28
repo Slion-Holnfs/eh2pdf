@@ -192,10 +192,23 @@ class CoordinatorHost {
 
   void resumeAll() => _send({'cmd': 'resume_all'});
 
-  void remove(String taskId, {bool deleteFiles = false}) =>
-      _send({'cmd': 'remove', 'task_id': taskId, 'delete_files': deleteFiles});
+  void remove(
+    String taskId, {
+    bool deleteFiles = false,
+    bool deleteCache = false,
+  }) => _send({
+    'cmd': 'remove',
+    'task_id': taskId,
+    'delete_files': deleteFiles,
+    'delete_cache': deleteCache,
+  });
 
-  void clearFinished() => _send({'cmd': 'clear_finished'});
+  void clearFinished({bool deleteFiles = false, bool deleteCache = false}) =>
+      _send({
+        'cmd': 'clear_finished',
+        'delete_files': deleteFiles,
+        'delete_cache': deleteCache,
+      });
 
   void clearAll() => _send({'cmd': 'clear_all'});
 

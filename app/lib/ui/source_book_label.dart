@@ -817,9 +817,7 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
 
   static SourceRequest? _normalizeChapter(SourceRequest? chapter) {
     if (chapter == null) return null;
-    return SourceBookLabel._str(chapter.chapterId).trim().isEmpty
-        ? null
-        : chapter;
+    return !chapter.hasChapterSelection ? null : chapter;
   }
 
   static String _chapterIdentityKey(SourceRequest? chapter) {
@@ -840,7 +838,11 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
 
   bool get _isChapter => _chapter != null;
 
-  String get _targetPageCountName => _isChapter ? '本章页数' : '作品总页数';
+  String get _targetPageCountName => switch (_chapter) {
+    final chapter? when chapter.chapterIds.isNotEmpty => '合计页数',
+    _ when _isChapter => '本章页数',
+    _ => '作品总页数',
+  };
 
   String get _identityKey =>
       '${SourceBookLabel._identityKeyForId(widget.source, _comicId, profileId: widget.profileId)}\u0000'

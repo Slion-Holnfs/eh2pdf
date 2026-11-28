@@ -722,6 +722,63 @@ class _Host {
     }
   }
 
+  Future<String> downloadImage(
+    String url,
+    int number,
+    String base,
+    void Function(int)? onChunk,
+  ) async {
+    final temporary = File('$base.${const Uuid().v4()}.tmp');
+    final header = Uint8List(12);
+    var received = 0;
+    try {
+      await network(
+        {'http_method': 'GET', 'url': url, 'bytes': true},
+        streamTo: (response) async {
+          final status = response.statusCode;
+          const limit = 64 << 20; // Same response limit as the SDK byte API.
+          if (status < 200 || status >= 300 || response.contentLength > limit) {
+            await response.stream.listen(null).cancel();
+            if (status < 200 || status >= 300) throw HttpException('HTTP $status');
+            throw StateError('图源响应超过大小限制');
+          }
+          final sink = temporary.openWrite();
+          try {
+            await sink.addStream(
+              response.stream.timeout(const Duration(seconds: 45)).map((chunk) {
+                if (received + chunk.length > limit) {
+                  throw StateError('图源响应超过大小限制');
+                }
+                if (received < header.length) {
+                  header.setRange(
+                    received,
+                    min(received + chunk.length, header.length),
+                    chunk,
+                  );
+                }
+                received += chunk.length;
+                onChunk?.call(chunk.length);
+                return chunk;
+              }),
+            );
+          } finally {
+            await sink.close();
+          }
+        },
+      );
+      final magic = Uint8List.sublistView(
+        header, 0, min(received, header.length),
+      );
+      if (!isImageMagic(magic)) throw FormatException('第 $number 页未返回图片');
+      final extension = detectImageExt(magic);
+      checkSession();
+      temporary.renameSync('$base.$extension');
+      return extension;
+    } finally {
+      if (await temporary.exists()) await temporary.delete();
+    }
+  }
+
   Future<Map> _networkRequest(
     Map m, {
     required Future<void> Function(ResponseBody)? streamTo,
@@ -864,7 +921,12 @@ class _Host {
         picaLogin,
       );
       final responseFields = Headers.fromMap(res.headers);
-      checkSession();
+      try {
+        checkSession();
+      } catch (_) {
+        await res.stream.listen(null).cancel();
+        rethrow;
+      }
       if (res.statusCode >= 400) {
         Diagnostics.log(
           'warning',

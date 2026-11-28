@@ -542,7 +542,7 @@ class EhClient {
       if (currentUri == null || !isAllowedEhSiteUri(currentUri)) {
         throw EhApiException('请求地址不在 EH/EX HTTPS 白名单内: $current');
       }
-      await limiter.acquire();
+      await limiter.acquire(cancelToken: cancelToken);
       final Response resp;
       try {
         resp = await withRequestCancellation(

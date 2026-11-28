@@ -1014,7 +1014,13 @@ class VeneraLibrary {
       _dir.path,
       s,
       'download',
-      [request.comicId, request.chapterId, destination.path, request.archiveId],
+      [
+        request.comicId,
+        request.chapterId,
+        destination.path,
+        request.archiveId,
+        request.chapterIds,
+      ],
       cancel: cancel,
       taskSettings: {
         if (request.qualityKey != null)
@@ -1471,6 +1477,7 @@ Future<void> _sourceWorker(List request) async {
       return runtime.download(
         a[0],
         a[1],
+        (a[4] as List).cast<String>(),
         Directory(a[2]),
         network.pageConcurrency,
         (i, n) => port.send(['progress', i, n]),

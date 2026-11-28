@@ -317,13 +317,19 @@ class _HomePageState extends State<HomePage> {
           _snack('没有已完成/失败的任务');
           return;
         }
-        final ok = await showEhConfirm(
+        final choice = await showEhDeleteConfirm(
           context,
           title: '清空已结束任务',
-          content: '移除 $finished 个已结束任务？',
+          content: '将删除 $finished 个已结束任务的记录及本地图片缓存。',
           okText: '清空',
+          completed: true,
         );
-        if (ok) state.clearFinished();
+        if (choice != null) {
+          state.clearFinished(
+            deleteCache: choice.deleteCache,
+            deleteFiles: choice.deleteFiles,
+          );
+        }
       case 'clear_all':
         if (allTasks.isEmpty) {
           _snack('队列为空');
@@ -390,6 +396,7 @@ class _HomePageState extends State<HomePage> {
     final n = ids.length;
     bool ok = true;
     bool deleteFiles = false;
+    bool deleteCache = false;
     if (op == 'cancel') {
       ok = await showEhConfirm(
         context,
@@ -399,15 +406,22 @@ class _HomePageState extends State<HomePage> {
         danger: true,
       );
     } else if (op == 'delete') {
+      final completed = ids.any(
+        (id) => AppState.instance.taskById(id)?.state == TaskState.done,
+      );
       final r = await showEhDeleteConfirm(
         context,
         title: '删除所选任务？',
-        content: '删除所选 $n 个任务？运行中的任务会先取消。',
+        content: completed
+            ? '将删除所选 $n 项任务记录及本地图片缓存。运行中的任务会先取消。'
+            : '删除所选 $n 个任务？运行中的任务会先取消。',
+        completed: completed,
       );
       if (r == null) {
         ok = false;
       } else {
         deleteFiles = r.deleteFiles;
+        deleteCache = r.deleteCache;
       }
     }
     if (!ok || !mounted) return;
@@ -420,7 +434,11 @@ class _HomePageState extends State<HomePage> {
       case 'cancel':
         state.batchCancel(ids);
       case 'delete':
-        state.batchRemove(ids, deleteFiles: deleteFiles);
+        state.batchRemove(
+          ids,
+          deleteFiles: deleteFiles,
+          deleteCache: deleteCache,
+        );
     }
     _setSelection(Set<String>.of(_selectedNotifier.value)..removeAll(ids));
   }
@@ -2249,12 +2267,19 @@ class _TaskCard extends StatelessWidget {
             final r = await showEhDeleteConfirm(
               context,
               title: '删除任务',
+              completed: task.state == TaskState.done,
               content: task.state == TaskState.running
                   ? '任务正在执行，删除将立即中止任务。'
+                  : task.state == TaskState.done
+                  ? '将删除该任务记录及本地图片缓存。'
                   : '从队列中删除该任务？',
             );
             if (r != null) {
-              AppState.instance.removeTask(task.id, deleteFiles: r.deleteFiles);
+              AppState.instance.removeTask(
+                task.id,
+                deleteCache: r.deleteCache,
+                deleteFiles: r.deleteFiles,
+              );
             }
           },
         ),

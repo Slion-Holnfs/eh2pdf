@@ -21,6 +21,65 @@ Future<void> waitFor(ConvertTask t, TaskState state) async {
 
 void main() {
   useTestVault();
+  test('a merged request round-trips the selected chapters and exports one book',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('merged-chapters-');
+    addTearDown(() => dir.delete(recursive: true));
+    const request = SourceRequest(
+        scriptUrl: 'https://catalog.example/source.js',
+        key: 'fixture',
+        version: '1',
+        comicId: '9',
+        chapterIds: ['vol:2', 'special/1'],
+        title: 'Book',
+        metadata: BookMetadata(pageCount: 90));
+    final restored =
+        SourceRequest.fromJson(jsonDecode(jsonEncode(request.toJson())));
+    expect(restored.chapterIds, request.chapterIds);
+    expect(restored.taskUri, request.taskUri);
+    expect(
+        SourceRequest.fromJson({
+          ...request.toJson(),
+          'chapters': restored.chapterIds.reversed.toList()
+        }).taskUri,
+        isNot(request.taskUri));
+    final archiveOrder = ['000001.png', '000002.png'];
+    final coordinator = Coordinator(
+      config: Config(settings: AppSettings(cacheDir: dir.path)),
+      jobsDir: dir.path,
+      persistJobs: false,
+      sourceDownload: (request, destination, _, progress) async {
+        expect(request.chapterIds, restored.chapterIds);
+        await destination.create(recursive: true);
+        final paths = <String>[];
+        for (final (index, name) in archiveOrder.indexed) {
+          final page = File(p.join(destination.path, name));
+          final pixels = img.Image(width: index + 4, height: 8);
+          await page.writeAsBytes(img.encodePng(pixels));
+          paths.add(page.path);
+        }
+        progress(2, 2);
+        return paths;
+      },
+    );
+    addTearDown(coordinator.dispose);
+    final task = coordinator.submitSource(
+        restored,
+        ConvertOptions(
+            outputDir: dir.path, cover: false, cbz: true, reviewPages: true));
+    await waitFor(task, TaskState.awaitingConfirm);
+    expect(task.chapterPageCount, 2);
+    expect(task.reviewPages.map(p.basename), archiveOrder);
+    expect(coordinator.confirmPageOrder(task.id, [0, 1]), isTrue);
+    await waitFor(task, TaskState.done);
+    expect(File(task.outputPath!).existsSync(), isTrue);
+    expect(File(task.cbzPath!).existsSync(), isTrue);
+    expect(Directory(dir.path).listSync().where((e) => e.path.endsWith('.pdf')),
+        hasLength(1));
+    expect(Directory(dir.path).listSync().where((e) => e.path.endsWith('.cbz')),
+        hasLength(1));
+  });
+
   test(
       'a provider confirmation releases its slot and survives restart before any archive request',
       () async {

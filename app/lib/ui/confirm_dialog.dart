@@ -42,18 +42,20 @@ Future<bool> showEhConfirm(
 /// 镜像 JHenTai 下载页长按菜单的 deleteTask(仅删任务)/
 /// deleteTaskAndImages(任务+图片)两项——这里用复选框等价表达。
 /// 取消返回 null。
-Future<({bool deleteFiles})?> showEhDeleteConfirm(
+Future<({bool deleteCache, bool deleteFiles})?> showEhDeleteConfirm(
   BuildContext context, {
   required String title,
   required String content,
   String okText = '删除',
   bool deleteFilesDefault = false,
+  bool completed = false,
 }) {
   var deleteFiles = deleteFilesDefault;
-  return showDialog<({bool deleteFiles})>(
+  return showDialog<({bool deleteCache, bool deleteFiles})>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) => AlertDialog(
+        scrollable: true,
         title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -66,7 +68,9 @@ Future<({bool deleteFiles})?> showEhDeleteConfirm(
               dense: true,
               controlAffinity: ListTileControlAffinity.leading,
               value: deleteFiles,
-              title: const Text('同时删除已下载文件(缓存图片/PDF/CBZ)'),
+              title: Text(
+                completed ? '同时删除已导出的 PDF 和 CBZ' : '同时删除已下载文件（缓存图片、PDF 和 CBZ）',
+              ),
               onChanged: (v) => setState(() => deleteFiles = v ?? false),
             ),
           ],
@@ -81,7 +85,10 @@ Future<({bool deleteFiles})?> showEhDeleteConfirm(
               backgroundColor: Theme.of(ctx).colorScheme.error,
               foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
-            onPressed: () => Navigator.of(ctx).pop((deleteFiles: deleteFiles)),
+            onPressed: () => Navigator.of(ctx).pop((
+              deleteCache: completed || deleteFiles,
+              deleteFiles: deleteFiles,
+            )),
             child: Text(okText),
           ),
         ],

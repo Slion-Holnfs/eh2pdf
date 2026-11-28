@@ -172,74 +172,105 @@ class _Runtime {
   Future<List<String>> download(
     String id,
     String? chapter,
+    List<String> chapters,
     Directory dir,
     int concurrency,
     void Function(int, int) progress,
     void Function(int)? onChunk,
   ) async {
-    final urls = (await call('pages', [id, chapter]) as List).cast<String>();
-    if (urls.isEmpty) throw StateError('图源返回空章节');
-    host.onDownloadChunk = onChunk;
-    dir.createSync(recursive: true);
+    await dir.create(recursive: true);
     _atomic(File(p.join(dir.path, sourceCacheMarker)), [1]);
-    // Scripts that supply their own transport or image hook may share state.
-    final plainUrls =
-        vm.evaluate(
-          "typeof __source.comic.onImageLoad !== 'function' && "
-          "Network.fetchBytes === sdkFetchBytes && globalThis.sendMessage === sdkSendMessage",
-        ) ==
-        true;
-    Future<Uint8List> readImage(String url, int i) async {
-      final dynamic data;
-      if (!plainUrls) {
-        data = await vm.evaluate('readPage(${jsonEncode([url, id, chapter])})');
-      } else {
-        // Use the SDK transport without copying plain GETs through QuickJS.
-        final response = await host.message({
-          'method': 'http',
-          'http_method': 'GET',
-          'url': url,
-          'bytes': true,
-        }) as Map;
-        final status = response['status'] as int;
-        if (status < 200 || status >= 300) throw HttpException('HTTP $status');
-        data = response['body'];
-      }
+    final selection = chapters.isEmpty ? [chapter] : chapters;
+    final files = <String>[];
+    for (var index = 0; index < selection.length; index++) {
+      host.checkSession();
+      // Some scripts prepare per-chapter state in loadPages for their image hook.
+      host.onDownloadChunk = null;
+      final current = selection[index];
+      final urls = (await call('pages', [id, current]) as List).cast<String>();
+      if (urls.isEmpty) throw StateError('图源返回空章节');
+      host.onDownloadChunk = onChunk;
+      final offset = files.length;
+      final total = index == selection.length - 1 ? offset + urls.length : 0;
+      files.addAll(
+        await _downloadPages(
+          id,
+          current,
+          urls,
+          dir,
+          concurrency,
+          offset,
+          merged: chapters.isNotEmpty,
+          onChunk: onChunk,
+          progress: (done) => progress(offset + done, total),
+        ),
+      );
+    }
+    return files;
+  }
+
+  Future<List<String>> _downloadPages(
+    String id,
+    String? chapter,
+    List<String> urls,
+    Directory dir,
+    int concurrency,
+    int offset, {
+    required bool merged,
+    required void Function(int)? onChunk,
+    required void Function(int) progress,
+  }) async {
+    final sdkTransport = vm.evaluate(
+      'Network.fetchBytes === sdkFetchBytes && globalThis.sendMessage === sdkSendMessage',
+    ) == true;
+    final plainUrls = sdkTransport &&
+        vm.evaluate("typeof __source.comic.onImageLoad !== 'function'") == true;
+    final extensionPattern = RegExp(r'^[a-z0-9]{1,5}$');
+    Future<String> readImage(String url, int number, String base) async {
+      if (plainUrls) return host.downloadImage(url, number, base, onChunk);
+      final data = await vm.evaluate(
+        'readPage(${jsonEncode([url, id, chapter])})',
+      );
       if (data is! Uint8List || !isImageMagic(data)) {
-        throw FormatException('第 ${i + 1} 页未返回图片');
+        throw FormatException('第 $number 页未返回图片');
       }
-      return data;
+      final extension = detectImageExt(data);
+      host.checkSession();
+      final file = '$base.$extension';
+      _atomic(File(file), data);
+      return extension;
     }
 
     Future<String> retrieve(int i) async {
       if (host.stopped) throw StateError('已取消');
       // Match the URL as well as the index in case the chapter changed after a pause.
+      final number = offset + i + 1;
+      final url = urls[i];
+      final identity = merged ? jsonEncode([chapter, url]) : url;
       final prefix =
-          '${(i + 1).toString().padLeft(6, '0')}-${_hash(urls[i]).substring(0, 16)}';
+          '${number.toString().padLeft(6, '0')}-${_hash(identity).substring(0, 16)}';
       final base = p.join(dir.path, prefix);
       final marker = File('$base.json');
       final ext = _read(marker);
       if (ext is String &&
-          RegExp('^[a-z0-9]{1,5}\$').hasMatch(ext) &&
+          extensionPattern.hasMatch(ext) &&
           File('$base.$ext').existsSync()) {
         return '$base.$ext';
-      } else {
-        late Uint8List data;
-        try {
-          data = await readImage(urls[i], i);
-        } catch (_) {
-          final alternate = host.pageAlternates[urls[i]];
-          if (alternate == null) rethrow;
-          host.checkSession();
-          data = await readImage(alternate, i);
-        }
-        final extension = detectImageExt(data);
-        final file = File('$base.$extension');
-        host.checkSession();
-        _atomic(file, data);
-        _write(marker, extension);
-        return file.path;
       }
+      late String extension;
+      try {
+        extension = await readImage(url, number, base);
+      } on FileSystemException {
+        rethrow;
+      } catch (_) {
+        final alternate = host.pageAlternates[url];
+        if (alternate == null) rethrow;
+        host.checkSession();
+        extension = await readImage(alternate, number, base);
+      }
+      host.checkSession();
+      _write(marker, extension);
+      return '$base.$extension';
     }
 
     final files = List<String>.filled(urls.length, '');
@@ -250,7 +281,7 @@ class _Runtime {
         while (!failed && next < urls.length) {
           final index = next++;
           files[index] = await retrieve(index);
-          progress(++done, urls.length);
+          progress(++done);
         }
       } catch (_) {
         failed = true;
@@ -258,8 +289,8 @@ class _Runtime {
       }
     }
 
-    progress(0, urls.length);
-    final workers = plainUrls ? min(concurrency, urls.length) : 1;
+    progress(0);
+    final workers = sdkTransport ? min(concurrency, urls.length) : 1;
     await Future.wait(List.generate(workers, (_) => worker()));
     return files;
   }
@@ -956,13 +987,15 @@ async function chapterPageCount(comic,id,chapter) {
     ? images.length : null;
 }
 
-async function galleryPageCount(comic,id,includeChapters,chapterId) {
-  if (chapterId != null) return chapterPageCount(comic,id,chapterId);
-  if (typeof comic?.loadInfo !== 'function') return includeChapters ? chapterPageCount(comic,id,null) : null;
-  const [, , chapters, metadata] = await bookDetails(comic,id,null,true);
-  if (metadata.pageCount != null) return metadata.pageCount;
-  if (!includeChapters || typeof comic.loadEp !== 'function') return null;
-  const ids = chapters.length ? [...new Set(chapters.map(c=>c[0]))] : [null];
+async function galleryPageCount(comic,id,includeChapters,chapterId,chapterIds) {
+  let ids = chapterIds?.length ? chapterIds : chapterId != null ? [chapterId] : null;
+  if (!ids) {
+    if (typeof comic?.loadInfo !== 'function') return includeChapters ? chapterPageCount(comic,id,null) : null;
+    const [, , chapters, metadata] = await bookDetails(comic,id,null,true);
+    if (metadata.pageCount != null) return metadata.pageCount;
+    if (!includeChapters || typeof comic.loadEp !== 'function') return null;
+    ids = chapters.length ? [...new Set(chapters.map(c=>c[0]))] : [null];
+  }
   let total = 0;
   // Reader hooks may share session state. Use the source's reading order and
   // return no total if even one chapter couldn't supply a complete manifest.
@@ -1159,7 +1192,16 @@ async function runSource(operation, args) {
   }
 }
 
-async function transformImage(script, bytes) {
+let pendingImageTransform = Promise.resolve();
+function transformImage(script, bytes) {
+  // The SDK's image handles share one host arena. Network fetches can overlap,
+  // but opening a second transform would reset the first one's handles.
+  const result = pendingImageTransform.then(() => runImageTransform(script, bytes));
+  pendingImageTransform = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function runImageTransform(script, bytes) {
   const key = sendMessage({method: 'image_open', bytes});
   try {
     const transform = Function(script + ';return modifyImage;')();
@@ -1170,9 +1212,32 @@ async function transformImage(script, bytes) {
   }
 }
 
+let pendingImageHook = Promise.resolve();
 async function readPage([input, comicId, chapterId], thumbnail=false) {
-  let config = await (thumbnail ? __source.comic.onThumbnailLoad?.(input)
-    : __source.comic.onImageLoad?.(input, comicId, chapterId)) ?? {};
+  const comic = __source.comic;
+  if (thumbnail) return readConfiguredImage(input, await comic.onThumbnailLoad?.(input) ?? {});
+
+  // A hook's response or recovery callback may update shared state for the
+  // next page. Plain SDK GETs can overlap after their configs are prepared.
+  const previous = pendingImageHook;
+  let release;
+  pendingImageHook = new Promise(resolve => { release = resolve; });
+  await previous;
+  try {
+    const config = await comic.onImageLoad?.(input, comicId, chapterId) ?? {};
+    const independent = comic.parallelImageDownloads === true || (
+      !config.onResponse && !config.onLoadFailed &&
+      (config.method ?? 'GET').toUpperCase() === 'GET'
+    );
+    if (independent && Network.fetchBytes === sdkFetchBytes &&
+        globalThis.sendMessage === sdkSendMessage) release();
+    return await readConfiguredImage(input, config);
+  } finally {
+    release();
+  }
+}
+
+async function readConfiguredImage(input, config) {
   for (let attempt = 0; ; attempt++) {
     try {
       const response = await Network.fetchBytes(

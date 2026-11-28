@@ -18,6 +18,7 @@ typedef _BatchSubmitter = Future<void> Function(
   String? chapterId,
   String title, {
   BookMetadata? metadata,
+  List<String> chapterIds,
 });
 
 class _ParsedDirectLine {
@@ -199,10 +200,44 @@ typedef _BatchRunStats = ({
 enum _ChapterDialogAction { cancel, skip, openDetails, submit }
 
 class _ChapterDialogResult {
-  const _ChapterDialogResult(this.action, [this.indices = const []]);
+  const _ChapterDialogResult(
+    this.action, [
+    this.indices = const [],
+    this.mergeChapters = false,
+  ]);
 
   final _ChapterDialogAction action;
   final List<int> indices;
+  final bool mergeChapters;
+}
+
+String _sourceSettingsSummary(VeneraSource source, HomeSettings settings) {
+  if (source.isEhGallery) return settings.label;
+  return [
+    settings.cbz ? 'PDF + CBZ' : '仅 PDF',
+    if (settings.cover) '含首页信息',
+    if (settings.confirm) '转换前确认',
+    if (settings.reviewPages) '合成前校序',
+  ].join(' · ');
+}
+
+class _ChapterExportPicker extends StatelessWidget {
+  const _ChapterExportPicker({required this.merged, required this.onChanged});
+
+  final bool merged;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => SegmentedButton<bool>(
+    segments: const [
+      ButtonSegment<bool>(value: false, label: Text('分章导出')),
+      ButtonSegment<bool>(value: true, label: Text('合并导出')),
+    ],
+    selected: {merged},
+    onSelectionChanged: onChanged == null
+        ? null
+        : (selection) => onChanged!(selection.single),
+  );
 }
 
 extension _SourcePanelBatchExtension on _SourcePanelState {
@@ -368,7 +403,10 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
     final source = _activeSource;
     final quality = _caps?.quality;
     final options = AppState.instance.homeSettings.toOptions();
-    final optionsLabel = AppState.instance.homeSettings.label;
+    final optionsLabel = _sourceSettingsSummary(
+      source,
+      AppState.instance.homeSettings,
+    );
     final accountLabel = _showAccountsEntry ? _currentAccountLabel : '';
     final qualityLabel = _qualityDisplayLabel(quality);
     _batchGen++;
@@ -380,7 +418,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       accountLabel: accountLabel,
       qualityLabel: qualityLabel,
       items: items,
-      submit: (bookId, chapterId, title, {metadata}) =>
+      submit: (bookId, chapterId, title, {metadata, chapterIds = const []}) =>
           AppState.instance.submitSource(
             source,
             bookId,
@@ -389,6 +427,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
             options,
             quality: quality,
             metadata: metadata,
+            chapterIds: chapterIds,
           ),
     );
   }
@@ -759,6 +798,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
         _detailsLoading = false;
         _detailsError = null;
         _selectedChapters = d.chapters.length == 1 ? {0} : {};
+        _mergeChapters = false;
         _submitting = false;
       });
       _scrollToDetails();
@@ -776,8 +816,9 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
   Future<bool> _submitEntryChapters(
     _BatchRun run,
     _BatchEntry item,
-    List<int> indices,
-  ) async {
+    List<int> indices, {
+    required bool mergeChapters,
+  }) async {
     final details = item.details;
     if (details == null || indices.isEmpty || run.running) return false;
     final sGen = _sessionGen;
@@ -814,23 +855,40 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
     });
 
     var added = 0;
+    final merged = mergeChapters && sorted.length > 1;
     try {
-      for (final chIdx in sorted) {
+      if (merged) {
         if (!alive()) return false;
-        if (run.stopRequested) break;
-        final ch = details.chapters[chIdx];
-        final chTitle = ch.title.trim().isNotEmpty ? ch.title.trim() : ch.id;
-        await run.submit(
-          details.id,
-          ch.id,
-          '$bookTitle - $chTitle',
-          metadata: details,
-        );
-        if (!alive()) return false;
-        added++;
-        _mutate(() {
-          item.submittedChapterIndices.add(chIdx);
-        });
+        if (!run.stopRequested) {
+          await run.submit(
+            details.id,
+            null,
+            bookTitle,
+            metadata: details,
+            chapterIds: [for (final idx in sorted) details.chapters[idx].id],
+          );
+          if (!alive()) return false;
+          added = sorted.length;
+          _mutate(() => item.submittedChapterIndices.addAll(sorted));
+        }
+      } else {
+        for (final chIdx in sorted) {
+          if (!alive()) return false;
+          if (run.stopRequested) break;
+          final ch = details.chapters[chIdx];
+          final chTitle = ch.title.trim().isNotEmpty ? ch.title.trim() : ch.id;
+          await run.submit(
+            details.id,
+            ch.id,
+            '$bookTitle - $chTitle',
+            metadata: details,
+          );
+          if (!alive()) return false;
+          added++;
+          _mutate(() {
+            item.submittedChapterIndices.add(chIdx);
+          });
+        }
       }
       if (!alive()) return false;
       final stoppedMidway = run.stopRequested && added < sorted.length;
@@ -854,6 +912,8 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
         _showSnack(
           stoppedMidway
               ? '已加入 $added 个章节，其余已停止'
+              : merged
+              ? '已提交合并导出任务（共 $added 章）'
               : '已加入 $added 个章节任务：$bookTitle',
         );
       }
@@ -897,7 +957,12 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
     }
     if (result.action == _ChapterDialogAction.submit &&
         result.indices.isNotEmpty) {
-      await _submitEntryChapters(run, item, result.indices);
+      await _submitEntryChapters(
+        run,
+        item,
+        result.indices,
+        mergeChapters: result.mergeChapters,
+      );
     }
   }
 
@@ -943,7 +1008,12 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       }
       if (result.action == _ChapterDialogAction.submit &&
           result.indices.isNotEmpty) {
-        final ok = await _submitEntryChapters(run, item, result.indices);
+        final ok = await _submitEntryChapters(
+          run,
+          item,
+          result.indices,
+          mergeChapters: result.mergeChapters,
+        );
         if (!ok) return;
       }
     }
@@ -1671,6 +1741,7 @@ class _BatchChapterPickerDialog extends StatefulWidget {
 
 class _BatchChapterPickerDialogState extends State<_BatchChapterPickerDialog> {
   Set<int> _selected = <int>{};
+  bool _mergeChapters = false;
 
   void _toggleChapter(int idx) {
     setState(() {
@@ -1887,6 +1958,13 @@ class _BatchChapterPickerDialogState extends State<_BatchChapterPickerDialog> {
                   ),
                 ),
               ),
+              if (_selected.length > 1) ...[
+                const SizedBox(height: 12),
+                _ChapterExportPicker(
+                  merged: _mergeChapters,
+                  onChanged: (value) => setState(() => _mergeChapters = value),
+                ),
+              ],
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
@@ -1924,10 +2002,15 @@ class _BatchChapterPickerDialogState extends State<_BatchChapterPickerDialog> {
                               _ChapterDialogResult(
                                 _ChapterDialogAction.submit,
                                 sorted,
+                                _mergeChapters && sorted.length > 1,
                               ),
                             );
                           },
-                    child: Text('加入任务 (${_selected.length})'),
+                    child: Text(
+                      _mergeChapters && _selected.length > 1
+                          ? '加入合并任务'
+                          : '加入任务 (${_selected.length})',
+                    ),
                   ),
                 ],
               ),

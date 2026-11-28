@@ -1,7 +1,22 @@
+import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('cancelling a queued request releases it without taking a slot', () async {
+    final limiter =
+        RateLimiter(minInterval: const Duration(milliseconds: 200), jitter: 0);
+    await limiter.acquire();
+    final token = CancelToken();
+    final cancelled = expectLater(
+        limiter.acquire(cancelToken: token),
+        throwsA(isA<DioException>()
+            .having((error) => error.type, 'type', DioExceptionType.cancel)));
+    token.cancel();
+    await cancelled.timeout(const Duration(seconds: 1));
+    await limiter.acquire();
+  });
+
   test('限速器强制最小间隔', () async {
     final l =
         RateLimiter(minInterval: const Duration(milliseconds: 40), jitter: 0);

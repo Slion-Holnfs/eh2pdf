@@ -33,6 +33,8 @@ class PlatformServices {
 
   /// 正常退出前的维护任务（例如按设置清理下载缓存）。
   static Future<void> Function()? beforeShutdown;
+  static Future<bool> Function()? confirmExit;
+  static bool _exitPending = false;
 
   static const String _channelId = 'eh2pdf_task';
   static const String _channelName = '转换任务通知';
@@ -226,13 +228,31 @@ class PlatformServices {
     }
   }
 
-  static Future<void> shutdown() async {
+  static Future<void> requestExit() async {
+    if (_exitPending || confirmExit == null) return;
+    _exitPending = true;
+    try {
+      if (Platform.isLinux || Platform.isWindows) {
+        await windowManager.show();
+        await windowManager.focus();
+      }
+      if (await confirmExit?.call() == true) await _shutdown();
+    } finally {
+      _exitPending = false;
+    }
+  }
+
+  static Future<void> _shutdown() async {
     try {
       await beforeShutdown?.call();
     } catch (e, st) {
       Diagnostics.handled('storage', '退出前清理失败', e, st, level: 'warning');
     }
     await AppLog.instance.flush();
+    if (Platform.isAndroid) {
+      await SystemNavigator.pop();
+      return;
+    }
     try {
       await windowManager.destroy();
     } catch (_) {
@@ -244,12 +264,13 @@ class PlatformServices {
 class _WindowListener extends WindowListener {
   @override
   void onWindowClose() async {
+    if (PlatformServices._exitPending) return;
     // 关闭 = 最小化到托盘(托盘菜单里才有真正的退出);
     // 托盘不可用时不可隐藏(否则窗口无法恢复),直接退出
     if (PlatformServices._trayAvailable) {
       await windowManager.hide();
     } else {
-      await PlatformServices.shutdown();
+      await PlatformServices.requestExit();
     }
   }
 }
@@ -262,7 +283,7 @@ class _TrayListener extends TrayListener {
         await windowManager.show();
         await windowManager.focus();
       case 'exit':
-        await PlatformServices.shutdown();
+        await PlatformServices.requestExit();
     }
   }
 }

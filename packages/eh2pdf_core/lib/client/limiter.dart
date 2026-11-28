@@ -4,6 +4,10 @@ library;
 
 import 'dart:math';
 
+import 'package:dio/dio.dart';
+
+import 'request_cancellation.dart';
+
 class RateLimiter {
   RateLimiter(
       {this.minInterval = const Duration(seconds: 3), this.jitter = 0.2});
@@ -19,16 +23,28 @@ class RateLimiter {
   Future<void>? _tail;
 
   /// 等待直到可以发起下一次请求。
-  Future<void> acquire() {
+  Future<void> acquire({CancelToken? cancelToken}) {
+    if (cancelToken == null) return _enqueue();
+    return withRequestCancellation(cancelToken, (request) {
+      return Future.any<void>([
+        _enqueue(request),
+        request!.whenCancel.then<void>((error) => throw error),
+      ]);
+    });
+  }
+
+  Future<void> _enqueue([CancelToken? request]) {
     // 多路图片下载会并发调用 acquire。把每次等待串成队列，避免所有
     // 调用同时读到同一个 _nextAllowed 后一起放行。
     final previous = _tail ?? Future<void>.value();
     final current = previous.then<void>((_) async {
+      if (request?.cancelError case final error?) throw error;
       final now = DateTime.now();
       final next = _nextAllowed;
       if (next != null && now.isBefore(next)) {
         await Future<void>.delayed(next.difference(now));
       }
+      if (request?.cancelError case final error?) throw error;
       final interval = minInterval.isNegative ? Duration.zero : minInterval;
       final boundedJitter = jitter.isFinite ? jitter.clamp(0, 1) : 0.0;
       final extra =

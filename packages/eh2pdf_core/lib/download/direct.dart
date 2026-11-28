@@ -2,6 +2,7 @@
 /// 逐图限速下载(.part 续传)→ 下载字节错误页识别(EHImageExceptionMatcher)。
 library;
 
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
@@ -206,8 +207,7 @@ class DirectDownloader {
           final maxMs = (pageDelayMaxMs ?? pageDelayMs)
               .clamp(minMs, Duration.millisecondsPerHour);
           final span = max(1, maxMs - minMs + 1);
-          await Future<void>.delayed(
-              Duration(milliseconds: minMs + _rand.nextInt(span)));
+          await _wait(Duration(milliseconds: minMs + _rand.nextInt(span)));
         }
       }
     }
@@ -272,7 +272,7 @@ class DirectDownloader {
         if (candUri == null || !isAllowedImageUri(candUri)) {
           throw StateError('图片 URL 不在 HTTPS 图片服务白名单内: ${cand.url}');
         }
-        await withRequestCancellation(
+        final streamedDigest = await withRequestCancellation(
           cancelToken,
           (token) => _downloadWithResume(candUri, part, client.session.headers(),
               requestToken: token, onChunk: onChunk),
@@ -302,7 +302,7 @@ class DirectDownloader {
         }
         // 原图哈希校验(/r/<sha1> 内容寻址):不符 = 损坏或被替换
         final expected = cand.hash;
-        final digest = await _fileDigest(partFile);
+        final digest = streamedDigest ?? await _fileDigest(partFile);
         if (expected != null && digest != expected) {
           await File(part).delete();
           throw EHImageException(
@@ -360,7 +360,7 @@ class DirectDownloader {
           Diagnostics.log(
               'warning', 'download/direct', '第 $n 页重试 ${attempt + 2}/$retries',
               error: e, stackTrace: st);
-          await Future<void>.delayed(_retryDelay(attempt));
+          await _wait(_retryDelay(attempt));
         }
       }
     }
@@ -379,6 +379,25 @@ class DirectDownloader {
     return Duration(milliseconds: exponentialMs + _rand.nextInt(750));
   }
 
+  Future<void> _wait(Duration delay) {
+    if (delay == Duration.zero && cancelToken?.isCancelled != true) {
+      return Future<void>.value();
+    }
+    return withRequestCancellation(cancelToken, (request) async {
+      final done = Completer<void>();
+      final timer = Timer(delay, done.complete);
+      try {
+        await Future.any<void>([
+          done.future,
+          if (request != null)
+            request.whenCancel.then<void>((_) => throw const DownloadInterrupt()),
+        ]);
+      } finally {
+        timer.cancel();
+      }
+    });
+  }
+
   Future<String> _fileDigest(File file) async =>
       (await sha1.bind(file.openRead()).single).toString();
 
@@ -395,7 +414,7 @@ class DirectDownloader {
   /// Dio.download 默认以覆盖模式写文件且 deleteOnError=true，暂停/崩溃后
   /// 的 .part 因此既没有真正续传，也会在瞬态错误时丢失。这里改为流式写入，
   /// 仅在服务器确认 206 时追加；服务器忽略 Range 返回 200 时安全重写。
-  Future<void> _downloadWithResume(
+  Future<String?> _downloadWithResume(
       Uri initial, String part, Map<String, String> baseHeaders,
       {CancelToken? requestToken, void Function(int bytes)? onChunk}) async {
     var current = initial;
@@ -484,21 +503,34 @@ class DirectDownloader {
       final sink = File(part)
           .openWrite(mode: offset > 0 ? FileMode.append : FileMode.write);
       var written = offset;
+      Digest? digest;
+      // The bytes already on disk need a complete verification pass on resume.
+      // For a fresh page compute the same SHA-1 while streaming to the file.
+      final hasher = offset == 0
+          ? sha1.startChunkedConversion(
+              ChunkedConversionSink<Digest>.withCallback(
+                (result) => digest = result.single,
+              ),
+            )
+          : null;
       try {
-        await for (final chunk in body.stream) {
-          if (cancelToken?.isCancelled ?? false) {
-            throw const DownloadInterrupt();
-          }
-          if (rangeEnd != null && written + chunk.length > rangeEnd + 1) {
-            throw StateError('图片分段内容超过声明范围');
-          }
-          written += chunk.length;
-          onChunk?.call(chunk.length);
-          if (written > _maxImageBytes) {
-            throw StateError('图片超过安全大小上限');
-          }
-          sink.add(chunk);
-        }
+        await sink.addStream(
+          body.stream.map((chunk) {
+            if (cancelToken?.isCancelled ?? false) {
+              throw const DownloadInterrupt();
+            }
+            if (rangeEnd != null && written + chunk.length > rangeEnd + 1) {
+              throw StateError('图片分段内容超过声明范围');
+            }
+            written += chunk.length;
+            onChunk?.call(chunk.length);
+            if (written > _maxImageBytes) {
+              throw StateError('图片超过安全大小上限');
+            }
+            hasher?.add(chunk);
+            return chunk;
+          }),
+        );
       } finally {
         await sink.close();
       }
@@ -506,7 +538,8 @@ class DirectDownloader {
           (declared >= 0 && written - offset != declared)) {
         throw StateError('图片下载不完整，已保留断点');
       }
-      return;
+      hasher?.close();
+      return digest?.toString();
     }
     throw StateError('图片重定向次数过多: $initial');
   }

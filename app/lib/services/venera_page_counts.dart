@@ -72,10 +72,11 @@ extension VeneraPageCounts on VeneraLibrary {
     thumbnailSessionKey(source),
     source.version,
     id,
-    chapter?.chapterId == null
+    chapter?.hasChapterSelection != true
         ? null
         : jsonEncode([
             chapter!.chapterId,
+            chapter.chapterIds,
             chapter.qualityKey,
             chapter.qualityValue,
           ]),
@@ -115,11 +116,11 @@ extension VeneraPageCounts on VeneraLibrary {
     final known = cachedPageCount(source, id, chapter: chapter);
     if (known != null) return known;
     final key = _countKey(source, id, chapter);
-    final scopedChapter = chapter?.chapterId;
+    final scopedChapter = chapter?.hasChapterSelection == true;
     final fullRead = (key, true);
     final readKey = _countReads.containsKey(fullRead)
         ? fullRead
-        : (key, includeChapters || scopedChapter != null);
+        : (key, includeChapters || scopedChapter);
     if (!readKey.$2) {
       final retry = _missingDetailCounts[key];
       if (retry != null && DateTime.now().isBefore(retry)) return null;
@@ -138,10 +139,15 @@ extension VeneraPageCounts on VeneraLibrary {
               _dir.path,
               source,
               'pageCount',
-              [comicId, includeChapters, scopedChapter],
+              [
+                comicId,
+                includeChapters,
+                chapter?.chapterId,
+                chapter?.chapterIds,
+              ],
               cancel: read.cancel,
               taskSettings: {
-                if (scopedChapter != null && chapter?.qualityKey != null)
+                if (scopedChapter && chapter?.qualityKey != null)
                   chapter!.qualityKey!: chapter.qualityValue,
               },
             ) as int?;

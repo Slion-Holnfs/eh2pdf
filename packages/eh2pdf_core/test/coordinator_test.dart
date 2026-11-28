@@ -550,6 +550,13 @@ void main() {
             'options': const ConvertOptions(requireConfirm: false).toJson(),
             'state': 'done',
           },
+          {
+            'id': 't3',
+            'url': 'https://e-hentai.org/g/123456/abcdef1234/',
+            'options': const ConvertOptions(requireConfirm: false).toJson(),
+            'state': 'done',
+            'output_path': pdf.path,
+          },
         ];
         File(p.join(tmp.path, 'jobs.json'))
             .writeAsStringSync(jsonEncode({'tasks': jobs}));
@@ -574,6 +581,13 @@ void main() {
         await pumpEventQueue();
         await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(cacheDir.existsSync(), isTrue);
+        await pdf.writeAsString('export to keep');
+        expect(c.removeTask('t3', deleteCache: true), isTrue);
+        for (var i = 0; i < 20 && cacheFile.existsSync(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(cacheFile.existsSync(), isFalse);
+        expect(await pdf.readAsString(), 'export to keep');
         await c.dispose();
       } finally {
         Config.dirOverride = oldOverride;

@@ -1589,6 +1589,100 @@ class Fixture extends ComicSource {
     expect(await File(files.single).readAsBytes(), image);
   }, skip: sdk == null);
 
+  test('selected chapters retain their order while image hooks download concurrently', () async {
+    await seedSdk();
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => origin.close(force: true));
+    var active = 0, peak = 0;
+    final requests = <String>[];
+    var reject = true;
+    origin.listen((req) async {
+      requests.add(req.uri.path);
+      active++;
+      if (active > peak) peak = active;
+      try {
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        if (req.uri.path == '/first/1' && reject) {
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+        } else {
+          req.response.add(image);
+        }
+        await req.response.close();
+      } finally {
+        active--;
+      }
+    });
+    final s = seedSource('chapters', '''
+      comic={
+        loadInfo:()=>({title:'Fixture',pageCount:99}),
+        loadEp:(_,chapter)=>{
+          this.activeChapter=chapter;
+          return {images:Array.from({length:chapter==='second'?4:2},
+            (_,i)=>'http://127.0.0.1:${origin.port}/'+chapter+'/'+i)};
+        },
+        onImageLoad:(url,_,chapter)=>{
+          if (chapter!==this.activeChapter) throw Error('chapter state corrupted');
+          const i=Number(url.split('/').pop());
+          const w=(chapter==='second'?1:5)+i;
+          return {modifyImage:`async function modifyImage(image) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+            return image.copyRange(0,0,${r'${w}'},1);
+          }`};
+        }
+      };
+    ''');
+    final task = SourceRequest(
+      scriptUrl: s.scriptUrl,
+      key: s.key,
+      version: s.version,
+      comicId: 'edition',
+      title: 'Edition',
+      chapterIds: const ['second', 'first'],
+    );
+    final dir = Directory(p.join(temp.path, 'merged'));
+    final positions = <(int, int)>[];
+    Future<List<String>> download() => library.download(
+      task,
+      dir,
+      CancelToken(),
+      (done, total) => positions.add((done, total)),
+    );
+    expect(
+      await library.resolvePageCount(
+        s,
+        'edition',
+        CancelToken(),
+        chapter: task,
+      ),
+      6,
+    );
+    await expectLater(download(), throwsA(isA<StateError>()));
+    expect(peak, 4);
+    expect(requests.take(4), everyElement(startsWith('/second/')));
+    requests.clear();
+    reject = false;
+    positions.clear();
+    final files = await download();
+    expect(requests, ['/first/1']);
+    expect(files.map((f) => img.decodePng(File(f).readAsBytesSync())!.width), [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+    ]);
+    expect(files.map((f) => p.basename(f).substring(0, 6)), [
+      '000001',
+      '000002',
+      '000003',
+      '000004',
+      '000005',
+      '000006',
+    ]);
+    expect(positions.last, (6, 6));
+  }, skip: sdk == null);
+
   test('speed is observable while a single image is still in flight', () async {
     await seedSdk();
     final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

@@ -422,12 +422,12 @@ impl Upload {
             return Ok(None);
         }
         if let Some(continued) = self.wait_for_continue.take() {
-            match tokio::time::timeout(Duration::from_secs(1), continued).await {
-                Ok(Err(_)) => {
-                    self.written();
-                    return Ok(None);
-                }
-                Ok(Ok(())) | Err(_) => {}
+            if let Ok(Err(_)) = tokio::time::timeout(Duration::from_secs(1), continued).await {
+                // A final response closed the gate before the peer accepted the
+                // upload. An elapsed timer, like a 100 Continue, leaves the
+                // body available to send.
+                self.written();
+                return Ok(None);
             }
         }
         let bytes = self.read().await?;

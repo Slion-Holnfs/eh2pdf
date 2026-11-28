@@ -328,8 +328,8 @@ mod tests {
             b"GET".as_slice(),
             b"GET\0http://host/\0X\0bad\x01",
             b"GET\0http://host/\0X Bad\0ok\0\x01",
-            b"GET\0http://host/\0Content-Length\01\0\x01",
-            b"POST\0http://host/\0Content-Length\00\00\0\x01",
+            b"GET\0http://host/\0Content-Length\x001\0\x01",
+            b"POST\0http://host/\0Content-Length\x000\x000\0\x01",
             b"GET\0http://a\nb/\0",
             b"GET\0http://host/\0Host\0a@b\0\x01",
         ] {

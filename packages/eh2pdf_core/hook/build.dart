@@ -150,7 +150,6 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     await buildNativeEngines(
       code,
       source,
-      out,
       input.outputDirectoryShared.toFilePath(),
     ),
   );
@@ -170,7 +169,7 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     '-DEH_OUT=$out',
     ...flags,
   ]);
-  final targets = ['ehviewer_tls', 'eh2pdf_avif', 'eh2pdf_pdf'];
+  final targets = ['ehviewer_tls', 'eh2pdf_avif', 'eh2pdf_pdf', 'eh2pdf_http'];
   await run([
     '--build',
     buildDir,
@@ -180,9 +179,8 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     '4',
     '--target',
     ...targets,
-    if (code.targetOS == OS.iOS) 'go_http',
   ]);
-  for (final target in [...targets, 'go_http']) {
+  for (final target in targets) {
     output.assets.code.add(
       CodeAsset(
         package: input.packageName,

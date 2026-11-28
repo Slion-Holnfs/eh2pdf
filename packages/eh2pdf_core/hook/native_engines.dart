@@ -36,60 +36,39 @@ Future<void> _run(
   }
 }
 
-// cgo splits CC and CGO_*FLAGS into words, including on Windows.
-String _goWord(String value) =>
-    value.contains(RegExp(r'\s')) ? '"$value"' : value;
-
 Future<List<String>> buildNativeEngines(
   CodeConfig code,
   Directory source,
-  String out,
   String shared,
 ) async {
   final arch = code.targetArchitecture;
   final os = code.targetOS;
-  final (goArch, rustArch) = switch (arch) {
-    Architecture.arm64 => ('arm64', 'aarch64'),
-    Architecture.arm => ('arm', 'armv7'),
-    Architecture.ia32 => ('386', 'i686'),
-    Architecture.x64 => ('amd64', 'x86_64'),
-    Architecture.riscv64 => ('riscv64', 'riscv64gc'),
+  final rustArch = switch (arch) {
+    Architecture.arm64 => 'aarch64',
+    Architecture.arm => 'armv7',
+    Architecture.ia32 => 'i686',
+    Architecture.x64 => 'x86_64',
+    Architecture.riscv64 => 'riscv64gc',
     _ => throw UnsupportedError('Native engine architecture $arch'),
   };
   final iosSim = os == OS.iOS && code.iOS.targetSdk == IOSSdk.iPhoneSimulator;
-  final (goOS, suffix) = switch (os) {
-    OS.android => (
-      'android',
+  final suffix = switch (os) {
+    OS.android =>
       arch == Architecture.arm ? 'linux-androideabi' : 'linux-android',
-    ),
-    OS.linux => (
-      'linux',
+    OS.linux =>
       arch == Architecture.arm
           ? 'unknown-linux-gnueabihf'
           : 'unknown-linux-gnu',
-    ),
-    OS.windows => ('windows', 'pc-windows-msvc'),
-    OS.macOS => ('darwin', 'apple-darwin'),
-    OS.iOS => (
-      'ios',
+    OS.windows => 'pc-windows-msvc',
+    OS.macOS => 'apple-darwin',
+    OS.iOS =>
       iosSim && arch == Architecture.arm64 ? 'apple-ios-sim' : 'apple-ios',
-    ),
     _ => throw UnsupportedError('Native engine platform $os'),
   };
   final triple = '$rustArch-$suffix';
   final workers = Platform.numberOfProcessors.clamp(1, 4).toString();
-  final goEnv = <String, String>{
-    'GOOS': goOS,
-    'GOARCH': goArch,
-    'CGO_ENABLED': '1',
-    'CGO_CPPFLAGS': [
-      if (Platform.environment['CGO_CPPFLAGS'] case final String flags) flags,
-      _goWord('-I$dartInclude'),
-    ].join(' '),
-  };
   final rustEnv = <String, String>{};
   final cargoDir = p.join(shared, 'cargo', triple);
-  final goLdFlags = ['-s', '-w'];
   if (os == OS.android) {
     final bin = p.dirname(code.cCompiler!.compiler.toFilePath());
     final ext = Platform.isWindows ? '.exe' : '';
@@ -97,23 +76,13 @@ Future<List<String>> buildNativeEngines(
         ? 'armv7a-linux-androideabi'
         : triple;
     final targetFlag = '--target=$ndkTriple${code.android.targetNdkApi}';
-    final cc = p.join(bin, 'clang$ext');
-    goEnv['CC'] = '${_goWord(cc)} $targetFlag';
-    if (arch == Architecture.arm) goEnv['GOARM'] = '7';
-    goLdFlags.add(
-      '-extldflags=-Wl,-z,max-page-size=16384,-soname,libgo_http.so'
-      '${code.android.targetNdkApi >= 23 ? ',--pack-dyn-relocs=android' : ''}',
-    );
     rustEnv.addAll({
-      'CC_$triple': cc,
+      'CC_$triple': p.join(bin, 'clang$ext'),
       'CXX_$triple': p.join(bin, 'clang++$ext'),
       'AR_$triple': p.join(bin, 'llvm-ar$ext'),
       'CFLAGS_$triple': targetFlag,
       'CXXFLAGS_$triple': targetFlag,
     });
-  } else if (os == OS.windows) {
-    // Rust and the Flutter runner use MSVC. cgo requires a GNU-style C compiler.
-    goEnv['CC'] = Platform.environment['CC'] ?? '$rustArch-w64-mingw32-gcc';
   } else if (os == OS.macOS || os == OS.iOS) {
     final sdk = os == OS.macOS
         ? 'macosx'
@@ -122,95 +91,44 @@ Future<List<String>> buildNativeEngines(
         : 'iphoneos';
     final path = await Process.run('xcrun', ['--sdk', sdk, '--show-sdk-path']);
     if (path.exitCode != 0) throw StateError('xcrun: ${path.stderr}');
-    final sysroot = path.stdout.toString().trim();
-    final clangArch = arch == Architecture.arm64 ? 'arm64' : 'x86_64';
+    rustEnv['SDKROOT'] = path.stdout.toString().trim();
     final version = os == OS.macOS
         ? code.macOS.targetVersion
         : code.iOS.targetVersion;
-    final platform = os == OS.macOS
-        ? 'macosx'
-        : iosSim
-        ? 'ios-simulator'
-        : 'iphoneos';
-    final flags =
-        '-arch $clangArch -isysroot ${_goWord(sysroot)} -m$platform-version-min=$version.0';
-    goEnv.addAll({'CC': 'clang', 'CGO_CFLAGS': flags, 'CGO_LDFLAGS': flags});
-    rustEnv['SDKROOT'] = sysroot;
     rustEnv[os == OS.macOS
             ? 'MACOSX_DEPLOYMENT_TARGET'
             : 'IPHONEOS_DEPLOYMENT_TARGET'] =
         '$version.0';
-  } else if (code.cCompiler case final compiler?) {
-    final cc = compiler.compiler.toFilePath();
-    goEnv['CC'] = _goWord(cc);
-    rustEnv['CC_$triple'] = cc;
+  } else if (code.cCompiler case final compiler? when os != OS.windows) {
+    rustEnv['CC_$triple'] = compiler.compiler.toFilePath();
     rustEnv['AR_$triple'] = compiler.archiver.toFilePath();
     if (Platform.environment['CXX'] case final String cxx) {
       rustEnv['CXX_$triple'] = cxx;
     }
   }
-
-  final goDir = p.join(source.path, 'go_http');
-  if (os == OS.linux || os == OS.android) {
-    // A small embedded Go heap sparsely touches its arenas. On THP=always,
-    // each such touch can otherwise charge the Flutter process a 2 MiB page.
-    // Use cmd/go's own linker default and keep every module compatibility
-    // setting. An explicit GODEBUG in the host still takes precedence.
-    final result = await Process.run(
-      'go',
-      ['list', '-f', '{{.DefaultGODEBUG}}', '.'],
-      workingDirectory: goDir,
-      environment: goEnv,
+  final flags = ['-DEH_DART_INCLUDE=$dartInclude'];
+  for (final (directory, library, variable) in [
+    ('rust_pdf', 'eh2pdf_engine', 'EH_RUST_PDF'),
+    ('rust_http', 'eh2pdf_http', 'EH_RUST_HTTP'),
+  ]) {
+    await _run(
+      'cargo',
+      [
+        'build',
+        '--locked',
+        '--release',
+        '--target',
+        triple,
+        '--target-dir',
+        cargoDir,
+        '--jobs',
+        Platform.environment['CARGO_BUILD_JOBS'] ?? workers,
+      ],
+      p.join(source.path, directory),
+      rustEnv,
     );
-    if (result.exitCode != 0) throw StateError('go list: ${result.stderr}');
-    final defaults = result.stdout.toString().trim();
-    goLdFlags.add(
-      '-X=runtime.godebugDefault=${[if (defaults.isNotEmpty) defaults, 'disablethp=1'].join(',')}',
-    );
+    final filename = os == OS.windows ? '$library.lib' : 'lib$library.a';
+    flags.add('-D$variable=${p.join(cargoDir, triple, "release", filename)}');
   }
-
-  final goArchive = os == OS.iOS;
-  final goFile = p.join(
-    out,
-    goArchive ? 'go_http.a' : os.dylibFileName('go_http'),
-  );
-  await _run(
-    'go',
-    [
-      'build',
-      '-p',
-      workers,
-      '-trimpath',
-      '-buildvcs=false',
-      '-buildmode=${goArchive ? "c-archive" : "c-shared"}',
-      '-ldflags',
-      goLdFlags.join(' '),
-      '-o',
-      goFile,
-      '.',
-    ],
-    goDir,
-    goEnv,
-  );
-  await _run(
-    'cargo',
-    [
-      'build',
-      '--locked',
-      '--release',
-      '--target',
-      triple,
-      '--target-dir',
-      cargoDir,
-      '--jobs',
-      Platform.environment['CARGO_BUILD_JOBS'] ?? workers,
-    ],
-    p.join(source.path, 'rust_pdf'),
-    rustEnv,
-  );
-  final archive = os == OS.windows ? 'eh2pdf_engine.lib' : 'libeh2pdf_engine.a';
-  return [
-    '-DEH_RUST_PDF=${p.join(cargoDir, triple, "release", archive)}',
-    if (goArchive) '-DEH_GO_ARCHIVE=$goFile',
-  ];
+  return flags;
 }

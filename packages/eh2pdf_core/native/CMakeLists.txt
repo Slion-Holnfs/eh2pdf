@@ -47,20 +47,34 @@ else()
   endif()
 endif()
 
-# API 23 added loader support for packed Android relocations (APS2).
-if(ANDROID AND (ANDROID_NATIVE_API_LEVEL GREATER_EQUAL 23 OR CMAKE_SYSTEM_VERSION VERSION_GREATER_EQUAL 23))
-  foreach(engine ehviewer_tls eh2pdf_avif eh2pdf_pdf)
-    target_link_options(${engine} PRIVATE "-Wl,--pack-dyn-relocs=android")
-  endforeach()
+# Dart registers the finalizer before each native operation. The Rust static
+# library owns the network state and the C bridge exports the checked Dart ABI.
+add_library(eh2pdf_http SHARED rust_http/bridge.c)
+target_compile_features(eh2pdf_http PRIVATE c_std_11)
+target_include_directories(eh2pdf_http PRIVATE "${EH_DART_INCLUDE}")
+target_link_libraries(eh2pdf_http PRIVATE "${EH_RUST_HTTP}")
+set_target_properties(eh2pdf_http PROPERTIES
+  C_VISIBILITY_PRESET hidden
+  LIBRARY_OUTPUT_DIRECTORY "${EH_OUT}" RUNTIME_OUTPUT_DIRECTORY "${EH_OUT}"
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE "${EH_OUT}" MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+if(ANDROID)
+  target_link_libraries(eh2pdf_http PRIVATE log android dl m)
+  target_link_options(eh2pdf_http PRIVATE "-Wl,-z,max-page-size=16384,--exclude-libs,ALL")
+elseif(WIN32)
+  target_link_libraries(eh2pdf_http PRIVATE bcrypt advapi32 crypt32 ncrypt secur32
+    iphlpapi kernel32 ntdll userenv ws2_32 dbghelp synchronization legacy_stdio_definitions)
+elseif(APPLE)
+  target_link_libraries(eh2pdf_http PRIVATE "-framework Security" "-framework CoreFoundation"
+    "-framework SystemConfiguration" resolv)
+else()
+  target_link_libraries(eh2pdf_http PRIVATE pthread dl m)
+  target_link_options(eh2pdf_http PRIVATE "-Wl,--no-undefined,--exclude-libs,ALL"
+    "$<$<CONFIG:Release>:-Wl,--gc-sections,--strip-all>")
 endif()
 
-# Go supports c-archive on iOS. Keep its exported entry points when linking
-# the bundle that Flutter signs and embeds.
-if(EH_GO_ARCHIVE)
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/go_archive.c" "/* Go c-archive entry points */\n")
-  add_library(go_http SHARED "${CMAKE_CURRENT_BINARY_DIR}/go_archive.c")
-  set_target_properties(go_http PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${EH_OUT}"
-    LINK_DEPENDS "${EH_GO_ARCHIVE}")
-  target_link_options(go_http PRIVATE "-Wl,-force_load,${EH_GO_ARCHIVE}")
-  target_link_libraries(go_http PRIVATE "-framework CoreFoundation" "-framework Security" resolv)
+# API 23 added loader support for packed Android relocations (APS2).
+if(ANDROID AND (ANDROID_NATIVE_API_LEVEL GREATER_EQUAL 23 OR CMAKE_SYSTEM_VERSION VERSION_GREATER_EQUAL 23))
+  foreach(engine ehviewer_tls eh2pdf_avif eh2pdf_pdf eh2pdf_http)
+    target_link_options(${engine} PRIVATE "-Wl,--pack-dyn-relocs=android")
+  endforeach()
 endif()

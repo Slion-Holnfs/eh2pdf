@@ -10,7 +10,7 @@ import 'package:dio/dio.dart';
 
 import 'source_redirects.dart';
 
-const _asset = 'package:eh2pdf_core/go_http';
+const _asset = 'package:eh2pdf_core/eh2pdf_http';
 const _chunkSize = 64 * 1024;
 
 // Must match the port event numbers in the native transport and its C bridge.

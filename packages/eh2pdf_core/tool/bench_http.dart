@@ -19,7 +19,7 @@ int _peakRssBytes() {
   return ProcessInfo.maxRss;
 }
 
-// Start bench_http_server.go and pass its URL to a fresh AOT process for
+// Run dart tool/bench_http_server.dart and pass its URL to a fresh AOT process for
 // each sample. Fresh processes make the peak RSS comparable between runs.
 Future<void> main(List<String> args) async {
   const workloads = {

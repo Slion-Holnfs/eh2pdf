@@ -149,7 +149,9 @@ impl Transport {
         }
         let (stream, h2) = self.open(url, proxy, route.proxy_auth.as_ref()).await?;
         if h2 && expect_continue {
-            return continue_h2::connect(stream).await.map(Sender::Expect);
+            return continue_h2::connect(stream)
+                .await
+                .map(|connection| Sender::Expect(Box::new(connection)));
         }
         let mut channel = if h2 {
             self.http2(stream).await?
@@ -220,6 +222,9 @@ impl Transport {
         let io = flush::FlushedIo::new(io, writes.clone());
         let (sender, driver) = http1::Builder::new()
             .writev(false)
+            // Gallery archive servers expect the standard spelling of Range.
+            // SpelledIo can then restore any explicitly cased source fields.
+            .title_case_headers(true)
             .max_headers(MAX_HEADERS)
             .max_buf_size(MAX_HEADERS_SIZE)
             .max_header_size(MAX_HEADERS_SIZE)
@@ -250,7 +255,7 @@ impl Transport {
 
 enum Sender {
     Pooled(Channel),
-    Expect(continue_h2::Connection),
+    Expect(Box<continue_h2::Connection>),
 }
 
 pub(crate) struct Connection {

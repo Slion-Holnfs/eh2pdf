@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod animation;
 mod cipher;
 mod ffi;
 mod jpeg;

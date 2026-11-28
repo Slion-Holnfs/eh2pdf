@@ -143,7 +143,7 @@ fn write_page(
         _ => return Err("unsupported JPEG component count".into()),
     };
     let mut out = BufWriter::with_capacity(32 * 1024, file);
-    let decode = if image.inverted_cmyk {
+    let decode = if image.inverted_cmyk() {
         "/Decode[1 0 1 0 1 0 1 0]"
     } else {
         ""

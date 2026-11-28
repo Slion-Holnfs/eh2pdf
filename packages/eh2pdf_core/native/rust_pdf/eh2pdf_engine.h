@@ -137,10 +137,75 @@ engine_append_jpeg (
     slice_mut_uint8_t error);
 
 /** <No documentation available> */
+/** \remark Has the same ABI as `uint8_t` **/
+#ifdef DOXYGEN
+typedef
+#endif
+enum ArchiveAnimation {
+    /** <No documentation available> */
+    ARCHIVE_ANIMATION_STATIC,
+    /** <No documentation available> */
+    ARCHIVE_ANIMATION_GIF,
+    /** <No documentation available> */
+    ARCHIVE_ANIMATION_PNG,
+    /** <No documentation available> */
+    ARCHIVE_ANIMATION_WEBP,
+    /** <No documentation available> */
+    ARCHIVE_ANIMATION_AVIF,
+    /** <No documentation available> */
+    ARCHIVE_ANIMATION_HEIC,
+    /** <No documentation available> */
+    ARCHIVE_ANIMATION_TIFF,
+}
+#ifndef DOXYGEN
+; typedef uint8_t
+#endif
+ArchiveAnimation_t;
+
+/** <No documentation available> */
+int32_t
+engine_archive_animation (
+    slice_ref_uint8_t path,
+    ArchiveAnimation_t * out,
+    slice_mut_uint8_t error);
+
+/** <No documentation available> */
 uint32_t
 engine_crc32 (
     uint32_t previous,
     slice_ref_uint8_t bytes);
+
+/** <No documentation available> */
+typedef struct Target {
+    /** <No documentation available> */
+    uint32_t width;
+
+    /** <No documentation available> */
+    uint32_t height;
+
+    /** <No documentation available> */
+    uint8_t quality;
+} Target_t;
+
+/** <No documentation available> */
+int32_t
+engine_encode_file (
+    slice_ref_uint8_t input,
+    slice_ref_uint8_t output,
+    Target_t const * target,
+    bool can_keep_original,
+    uint8_t * kept,
+    slice_mut_uint8_t error);
+
+/** <No documentation available> */
+int32_t
+engine_encode_pixels (
+    slice_ref_uint8_t rgba,
+    uint32_t width,
+    uint32_t height,
+    slice_ref_uint8_t output,
+    Target_t const * target,
+    slice_mut_uint8_t error);
 
 /** <No documentation available> */
 int32_t
@@ -156,18 +221,6 @@ engine_password_hash_r6 (
     slice_ref_uint8_t salt,
     slice_ref_uint8_t user_value,
     slice_mut_uint8_t result);
-
-/** <No documentation available> */
-typedef struct Target {
-    /** <No documentation available> */
-    uint32_t width;
-
-    /** <No documentation available> */
-    uint32_t height;
-
-    /** <No documentation available> */
-    uint8_t quality;
-} Target_t;
 
 /** <No documentation available> */
 int32_t

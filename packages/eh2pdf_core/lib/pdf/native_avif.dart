@@ -54,8 +54,8 @@ final class _AvifOutput implements Finalizable {
   }
 }
 
-// The only consumers copy the image into Dart or synchronously encode the
-// native allocation into a PDF. Its pixel address cannot leave this library.
+// Consumers copy the image into Dart or synchronously encode the native
+// allocation. Its pixel address cannot leave this library.
 T _withAvifPage<T>(
   Uint8List bytes,
   bool decode,
@@ -92,6 +92,21 @@ PdfObjectOffsets writeAvifPdfPage(
     rawHeight: image.height,
   ),
 );
+
+void encodeAvifPdfJpeg(
+  Uint8List bytes,
+  String output,
+  PdfRasterTarget target,
+) => _withAvifPage(bytes, true, (arena, image) {
+  _encodePdfJpeg(
+    arena,
+    output,
+    target,
+    rgba: (image.pixels, image.length),
+    width: image.width,
+    height: image.height,
+  );
+});
 
 ({int width, int height, img.Image? image}) readAvifPage(
   Uint8List bytes, {

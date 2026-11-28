@@ -155,11 +155,15 @@ dependencies = [
  "fast_image_resize",
  "flate2",
  "getrandom",
+ "gif",
  "image",
  "jpeg-encoder",
  "safer-ffi",
  "sha2",
+ "tiff",
  "zeroize",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

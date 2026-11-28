@@ -122,6 +122,17 @@ fn engine_probe_bytes(
 }
 
 #[ffi_export]
+fn engine_archive_animation(
+    path: c_slice::Ref<'_, u8>,
+    out: &mut crate::animation::ArchiveAnimation,
+    error: c_slice::Mut<'_, u8>,
+) -> i32 {
+    report(out, error, || {
+        crate::animation::archive_animation(path_bytes(path.as_slice())?)
+    })
+}
+
+#[ffi_export]
 fn engine_append_jpeg(
     input: c_slice::Ref<'_, u8>,
     output: c_slice::Ref<'_, u8>,
@@ -181,6 +192,46 @@ fn engine_prepare_pixels(
             path_bytes(fragment.as_slice())?,
             page,
             key.as_slice(),
+            target,
+        )
+    })
+}
+
+#[ffi_export]
+fn engine_encode_file(
+    input: c_slice::Ref<'_, u8>,
+    output: c_slice::Ref<'_, u8>,
+    target: &Target,
+    can_keep_original: bool,
+    kept: &mut u8,
+    error: c_slice::Mut<'_, u8>,
+) -> i32 {
+    report(kept, error, || {
+        raster::encode_file(
+            path_bytes(input.as_slice())?,
+            path_bytes(output.as_slice())?,
+            target,
+            can_keep_original,
+        )
+        .map(u8::from)
+    })
+}
+
+#[ffi_export]
+fn engine_encode_pixels(
+    rgba: c_slice::Ref<'_, u8>,
+    width: u32,
+    height: u32,
+    output: c_slice::Ref<'_, u8>,
+    target: &Target,
+    error: c_slice::Mut<'_, u8>,
+) -> i32 {
+    report(&mut (), error, || {
+        raster::encode_pixels(
+            rgba.as_slice(),
+            width,
+            height,
+            path_bytes(output.as_slice())?,
             target,
         )
     })

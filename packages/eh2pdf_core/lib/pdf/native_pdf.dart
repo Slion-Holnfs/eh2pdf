@@ -6,6 +6,7 @@ import 'package:ffi/ffi.dart';
 import 'package:image/image.dart' as img;
 
 part 'native_avif.dart';
+part 'native_animation.dart';
 
 const _asset = 'package:eh2pdf_core/eh2pdf_pdf';
 const _errorCapacity = 1024;
@@ -145,6 +146,39 @@ external int _writePage(
     Size,
     Pointer<Uint8>,
     Size,
+    Pointer<_Target>,
+    Pointer<Uint8>,
+    Size,
+    Uint32,
+    Uint32,
+    Uint8,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Size,
+  )
+>(assetId: _asset, symbol: 'eh2pdf_pdf_encode_jpeg')
+external int _encodeJpeg(
+  Pointer<Uint8> input,
+  int inputLength,
+  Pointer<Uint8> output,
+  int outputLength,
+  Pointer<_Target> target,
+  Pointer<Uint8> rgba,
+  int rgbaLength,
+  int width,
+  int height,
+  int canKeepOriginal,
+  Pointer<Uint8> kept,
+  Pointer<Uint8> error,
+  int capacity,
+);
+
+@Native<
+  Int32 Function(
+    Pointer<Uint8>,
+    Size,
+    Pointer<Uint8>,
+    Size,
     Pointer<Uint64>,
     Pointer<Uint8>,
     Size,
@@ -235,6 +269,107 @@ PdfImageHeader probePdfBytes(Uint8List bytes) =>
       return _probeBytes(input, length, out, error, _errorCapacity);
     });
 
+Pointer<_Target> _nativeTarget(Arena arena, PdfRasterTarget target) {
+  if (target.width <= 0 ||
+      target.height <= 0 ||
+      target.width > 10000 ||
+      target.height > 10000 ||
+      target.width * target.height > 32010000) {
+    throw ArgumentError('Invalid PDF raster dimensions');
+  }
+  final native = arena<_Target>();
+  native.ref
+    ..width = target.width
+    ..height = target.height
+    ..quality = target.quality.clamp(1, 100);
+  return native;
+}
+
+void _checkRgba(int length, int width, int height) {
+  if (width <= 0 ||
+      height <= 0 ||
+      length % 4 != 0 ||
+      length ~/ 4 ~/ width != height ||
+      length ~/ 4 % width != 0 ||
+      width > 0xffffffff ||
+      height > 0xffffffff) {
+    throw ArgumentError('RGBA dimensions do not match the pixel buffer');
+  }
+}
+
+bool _encodePdfJpeg(
+  Arena arena,
+  String output,
+  PdfRasterTarget target, {
+  String? input,
+  bool canKeepOriginal = false,
+  (Pointer<Uint8>, int)? rgba,
+  int width = 0,
+  int height = 0,
+}) {
+  final source = input == null
+      ? (nullptr.cast<Uint8>(), 0)
+      : _nativeBytes(arena, utf8.encode(input));
+  final dest = _nativeBytes(arena, utf8.encode(output));
+  final kept = arena<Uint8>();
+  final error = arena<Uint8>(_errorCapacity);
+  _check(
+    _encodeJpeg(
+      source.$1,
+      source.$2,
+      dest.$1,
+      dest.$2,
+      _nativeTarget(arena, target),
+      rgba?.$1 ?? nullptr,
+      rgba?.$2 ?? 0,
+      width,
+      height,
+      canKeepOriginal ? 1 : 0,
+      kept,
+      error,
+      _errorCapacity,
+    ),
+    error,
+  );
+  return kept.value != 0;
+}
+
+String encodePdfJpeg(
+  String input,
+  String output,
+  PdfRasterTarget target, {
+  required bool canKeepOriginal,
+}) => _withPdfArena((arena) {
+  final kept = _encodePdfJpeg(
+    arena,
+    output,
+    target,
+    input: input,
+    canKeepOriginal: canKeepOriginal,
+  );
+  return kept ? input : output;
+});
+
+void encodePdfPixelsJpeg(
+  String output,
+  Uint8List rgba,
+  int width,
+  int height,
+  PdfRasterTarget target,
+) {
+  _checkRgba(rgba.length, width, height);
+  _withPdfArena((arena) {
+    _encodePdfJpeg(
+      arena,
+      output,
+      target,
+      rgba: _nativeBytes(arena, rgba),
+      width: width,
+      height: height,
+    );
+  });
+}
+
 class PdfImageObject {
   const PdfImageObject(
     this.ids,
@@ -265,15 +400,7 @@ class PdfImageObject {
     int height,
     PdfRasterTarget target,
   ) {
-    if (width <= 0 ||
-        height <= 0 ||
-        rgba.length % 4 != 0 ||
-        rgba.length ~/ 4 ~/ width != height ||
-        rgba.length ~/ 4 % width != 0 ||
-        width > 0xffffffff ||
-        height > 0xffffffff) {
-      throw ArgumentError('RGBA dimensions do not match the pixel buffer');
-    }
+    _checkRgba(rgba.length, width, height);
     return _withPdfArena(
       (arena) => _write(
         arena,
@@ -306,20 +433,7 @@ class PdfImageObject {
       ..compress = compress;
     final nativeTarget = target == null
         ? nullptr.cast<_Target>()
-        : arena<_Target>();
-    if (target != null) {
-      if (target.width <= 0 ||
-          target.height <= 0 ||
-          target.width > 10000 ||
-          target.height > 10000 ||
-          target.width * target.height > 32010000) {
-        throw ArgumentError('Invalid PDF raster dimensions');
-      }
-      nativeTarget.ref
-        ..width = target.width
-        ..height = target.height
-        ..quality = target.quality.clamp(1, 100);
-    }
+        : _nativeTarget(arena, target);
     var nativeKey = nullptr.cast<Uint8>();
     if (key case final key?) {
       if (key.length != 32) throw ArgumentError('Invalid PDF file key length');

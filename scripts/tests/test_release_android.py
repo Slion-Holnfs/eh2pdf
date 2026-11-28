@@ -142,6 +142,27 @@ class ReleaseFlowTest(unittest.TestCase):
             self.make("1.0.2", 12)
         self.assertEqual((partial / version.apk("x86_64")).read_text(), "different already published bytes")
 
+    def test_localized_delivery_uses_an_isolated_build_root_and_cleans_both(self):
+        self.out = self.root / "下载"
+        self.archive = self.out / "releases"
+        self.work = self.archive / ".android-release-work"
+        cache = self.root / "cache"
+        with mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(cache), "LOCALAPPDATA": str(cache)}):
+            self.missing = "arm64-v8a"
+            with self.assertRaises(rel.ReleaseError):
+                self.make("1.0.0", 1)
+            failed = next(cache.glob("eh2pdf/android-release/*/run-*"))
+            self.assertTrue((failed / "test-cache").is_dir())
+            self.assertTrue((self.work / failed.name / rel.FINISHED).is_file())
+            self.assertFalse((self.work / failed.name / "source").exists())
+            self.missing = None
+            dest = self.make("1.0.0", 1)
+        self.assertEqual(dest, self.archive / "1.0.0-1")
+        self.assertEqual(len(list(dest.glob("*.apk"))), 3)
+        self.assertFalse(failed.exists())
+        self.assertEqual(list(cache.glob("eh2pdf/android-release/*/run-*")), [])
+        self.assertEqual(sorted(f.name for f in self.work.iterdir()), ["publish.lock"])
+
     def test_signer_checksum_or_evidence_failure_keeps_previous_two(self):
         first = self.make("1.0.0", 1)
         second = self.make("1.0.1", 2)

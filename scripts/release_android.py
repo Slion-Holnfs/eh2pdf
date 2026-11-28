@@ -437,39 +437,63 @@ def publish(output, run, app, release, tools, reports, samples):
     return final if release in keep else None
 
 
-def run_release(repo, output, tests=False, reports=(), samples=()):
+def clean_finished_runs(work):
+    for candidate in work.iterdir():
+        if (re.fullmatch(r"run-[a-f0-9]{32}", candidate.name)
+                and not linked(candidate) and candidate.is_dir()
+                and marked(candidate / FINISHED, candidate.name)):
+            shutil.rmtree(candidate)
+
+
+def run_release(repo, output, tests=False, reports=(), samples=(), build_dir=None):
     output = output.expanduser().resolve()
     if output == repo or repo in output.parents:
         raise ReleaseError("Choose a release output directory outside the source checkout")
     archive = directory(directory(output) / "releases")
     work = directory(archive / ".android-release-work")
     with release_lock(work):
+        # Older Android SDK CMake bundles may silently extract an empty native
+        # dependency archive under a non-ASCII path. Keep build data away from
+        # localized Downloads paths, but stage APKs on the archive filesystem.
+        if build_dir is None and not str(work).isascii():
+            cache = Path(os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME")
+                         or Path.home() / ".cache")
+            build_dir = cache / "eh2pdf" / "android-release"
+        build_work = work
+        if build_dir is not None:
+            build_dir = build_dir.expanduser().resolve()
+            if build_dir == repo or repo in build_dir.parents:
+                raise ReleaseError("Choose a build directory outside the source checkout")
+            scope = hashlib.sha256(os.fsencode(archive)).hexdigest()
+            build_work = directory(directory(build_dir) / scope)
         run = work / ("run-" + uuid.uuid4().hex)
         run.mkdir(mode=0o700)
+        build_run = build_work / run.name
+        if build_run != run:
+            build_run.mkdir(mode=0o700)
         try:
-            release, app = build(run, repo, tests)
-            (run / FINISHED).write_text(run.name, encoding="ascii")
+            release, app = build(build_run, repo, tests)
             result = publish(output, run, app, release, android_tools(app), reports, samples)
         except (Exception, KeyboardInterrupt):
-            (run / FINISHED).write_text(run.name, encoding="ascii")
-            print(f"Release did not finish. Working files: {run}", file=sys.stderr)
+            print(f"Release did not finish. Working files: {build_run}", file=sys.stderr)
             raise
-        for candidate in work.iterdir():
-            if (re.fullmatch(r"run-[a-f0-9]{32}", candidate.name)
-                    and not linked(candidate) and candidate.is_dir()
-                    and marked(candidate / FINISHED, candidate.name)):
-                shutil.rmtree(candidate)
+        finally:
+            for finished in {run, build_run}:
+                (finished / FINISHED).write_text(run.name, encoding="ascii")
+        for area in {work, build_work}:
+            clean_finished_runs(area)
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=default_output(), help="delivery root (releases and audits)")
+    parser.add_argument("--build-dir", type=Path, help="build workspace root (outside the source checkout)")
     parser.add_argument("--test", action="store_true", help="run core and Flutter tests in the build workspace")
     parser.add_argument("--report", type=Path, action="append", default=[], metavar="FILE")
     parser.add_argument("--sample", type=Path, action="append", default=[], metavar="FILE")
     args = parser.parse_args()
-    result = run_release(ROOT, args.output_dir, args.test, args.report, args.sample)
+    result = run_release(ROOT, args.output_dir, args.test, args.report, args.sample, args.build_dir)
     print(f"Published: {result}" if result else "Verified. Two newer Android releases are already retained.")
 
 

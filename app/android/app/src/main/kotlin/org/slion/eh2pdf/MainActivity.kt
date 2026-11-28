@@ -157,22 +157,37 @@ class MainActivity : FlutterActivity() {
                     if (it.moveToFirst()) it.getString(0) else null
                 }
                 fun safe(value: String?) = value?.replace('/', '_')?.replace('\\', '_')?.takeIf { it.isNotBlank() && it != "." && it != ".." }
-                val dir = File(staging, safe(name) ?: "图片")
+                val dir = File(staging, safe(name) ?: safe(id.substringAfterLast(':').substringAfterLast('/')) ?: "图片")
                 check(dir.mkdirs())
                 val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
                 val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
                 val extensions = setOf("png","jpg","jpeg","webp","gif","bmp","tif","tiff")
+                var imageCount = 0
                 checkNotNull(contentResolver.query(children, projection, null, null, null)).use { rows ->
                     while (rows.moveToNext()) {
                         val filename = safe(rows.getString(1)) ?: continue
-                        if (rows.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR || filename.substringAfterLast('.', "").lowercase() !in extensions) continue
+                        if (rows.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                        val metadata = filename.equals("ComicInfo.xml", ignoreCase = true)
+                        if (!metadata && filename.substringAfterLast('.', "").lowercase() !in extensions) continue
                         val file = File(dir, filename)
-                        check(file.createNewFile()) { "图片文件名重复：$filename" }
+                        if (!file.createNewFile()) {
+                            if (metadata) continue
+                            error("图片文件名重复：$filename")
+                        }
                         val uri = DocumentsContract.buildDocumentUriUsingTree(tree, rows.getString(0))
-                        checkNotNull(contentResolver.openInputStream(uri)).use { input -> file.outputStream().use { input.copyTo(it) } }
+                        try {
+                            checkNotNull(contentResolver.openInputStream(uri)).use { input ->
+                                file.outputStream().use { input.copyTo(it) }
+                            }
+                            if (!metadata) imageCount++
+                        } catch (e: Exception) {
+                            if (!metadata) throw e
+                            file.delete()
+                            android.util.Log.w("EH2PDF", "ComicInfo.xml: ${e.javaClass.simpleName}")
+                        }
                     }
                 }
-                check(dir.list()?.isNotEmpty() == true) { "文件夹内没有支持的图片" }
+                check(imageCount > 0) { "文件夹内没有支持的图片" }
                 runOnUiThread { result.success(dir.absolutePath) }
             } catch (e: Exception) {
                 staging.deleteRecursively()

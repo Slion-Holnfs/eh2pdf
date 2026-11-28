@@ -24,6 +24,7 @@ import '../client/eh.dart';
 import '../client/limiter.dart';
 import '../client/mytags.dart';
 import '../client/session.dart';
+import '../comic_info.dart';
 import '../exceptions.dart';
 import '../diagnostics.dart';
 import '../config.dart';
@@ -279,6 +280,7 @@ class ConvertTask {
           if (meta!.sourceUrl != null) 'source_url': meta!.sourceUrl,
           if (meta!.sourceName != null) 'source_name': meta!.sourceName,
           if (meta!.authors.isNotEmpty) 'authors': meta!.authors,
+          if (meta!.comicInfo != null) 'comic_info': meta!.comicInfo!.fields,
           'title': meta!.title,
           'title_jpn': meta!.titleJpn,
           'gid': meta!.gid,
@@ -333,6 +335,8 @@ class ConvertTask {
     // 恢复轻量元数据(标题/页数等,供 UI 展示;下载阶段会重新拉全量)
     if (json['title'] != null) {
       t.meta = GalleryMeta(
+        comicInfo: json['comic_info'] is Map
+            ? ComicInfo.fromJson(json['comic_info'] as Map) : null,
         sourceUrl: json['source_url'] as String?,
         sourceName: json['source_name'] as String? ??
             t.sourceRequest?.sourceName ??
@@ -1132,9 +1136,8 @@ class Coordinator {
           t.pageTotal = 0;
         }
         _emit(t);
-        final pages = t.localFolder != null
-            ? await folderImages(t.localFolder!)
-            : await _downloadFromSource(t, token);
+        final local = t.localFolder == null ? null : await readLocalGallery(t.localFolder!);
+        final pages = local?.pages ?? await _downloadFromSource(t, token);
         if (pages.isEmpty && t.sourceRequest?.archiveId != null) {
           t.state = TaskState.done;
           t.stage = 'done';
@@ -1145,7 +1148,7 @@ class Coordinator {
         }
         if (pages.isEmpty) throw StateError('没有可合成的图片');
         if (token.isCancelled) throw const DownloadInterrupt();
-        t.meta = GalleryMeta(
+        t.meta = local?.meta ?? GalleryMeta(
             gid: 0,
             token: '',
             site: EhSite.ehentai,
@@ -1458,7 +1461,7 @@ class Coordinator {
   Future<void> _postProcess(ConvertTask t, List<String> imagePaths) async {
     final pdfPassword = t._pdfPassword;
     t._pdfPassword = null;
-    final meta = t.meta;
+    var meta = t.meta;
     if (meta == null) {
       t.stage = 'building';
       _fail(t, '缺少元数据,无法组装 PDF', StackTrace.current);
@@ -1475,6 +1478,13 @@ class Coordinator {
         ]);
     try {
       if (packToken.isCancelled) throw const IsolateTaskCancelled();
+      // A local job already waiting for page approval when the app was
+      // upgraded has its image order, but no ComicInfo snapshot yet.
+      if (t.localFolder != null && meta.comicInfo == null) {
+        final local = await cancellable(readLocalGallery(t.localFolder!,
+            approvedPageCount: imagePaths.length));
+        t.meta = meta = local.meta;
+      }
       // 4. PDF 组装(整体在封装池 worker 中执行:转码/save/CBZ 不阻塞协调器,
       //    多画廊经 pack_concurrency 真并行)
       t.stage = 'building';
@@ -1488,7 +1498,8 @@ class Coordinator {
       final wantCover = t.options.cover;
       final needTags = meta.tags.isNotEmpty &&
           (wantCover || t.options.cbz); // CBZ 的 ComicInfo 也汉化
-      final tagDb = needTags ? await cancellable(_tagDb()) : null;
+      final tagDb = needTags ? await cancellable(t.localFolder == null
+          ? _tagDb() : TagDb.loadOrNull(Config.dataDirPath)) : null;
       final outDir = t.options.outputDir ?? config.downloadDir;
       await Directory(outDir).create(recursive: true);
       final title = galleryOutputBaseName(meta);

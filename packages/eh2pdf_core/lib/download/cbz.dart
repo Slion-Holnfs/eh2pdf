@@ -73,6 +73,17 @@ String buildComicInfoXml({
   required int pageCount,
   TagDb? tagDb,
 }) {
+  const header = '<?xml version="1.0" encoding="utf-8"?>\n'
+      '<ComicInfo xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">';
+  final local = meta.comicInfo;
+  if (local != null) {
+    final xml = StringBuffer()..writeln(header);
+    final fields = {'Title': meta.title, ...local.fields, 'PageCount': '$pageCount'};
+    for (final field in fields.entries) {
+      xml.writeln('  <${field.key}>${escapeXml(field.value)}</${field.key}>');
+    }
+    return (xml..writeln('</ComicInfo>')).toString();
+  }
   final artist = <String>[];
   final group = <String>[];
   for (final t in meta.tags) {
@@ -95,9 +106,7 @@ String buildComicInfoXml({
   final iso = _languageIso(meta.tags);
 
   final b = StringBuffer()
-    ..writeln('<?xml version="1.0" encoding="utf-8"?>')
-    ..writeln(
-        '<ComicInfo xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">')
+    ..writeln(header)
     ..writeln('  <Title>${escapeXml(meta.title)}</Title>')
     ..writeln('  <Series>${escapeXml(meta.title)}</Series>');
   if (artist.isNotEmpty) {

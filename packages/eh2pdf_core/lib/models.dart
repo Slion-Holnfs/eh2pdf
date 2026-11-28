@@ -1,6 +1,7 @@
 /// 共享数据模型。
 library;
 
+import 'comic_info.dart';
 import 'direct_dns_provider.dart';
 import 'venera_repository.dart';
 export 'direct_dns_provider.dart';
@@ -78,6 +79,7 @@ class GalleryMeta {
     this.rating,
     this.tags = const [],
     this.tagNames = const {},
+    this.comicInfo,
   });
 
   final int gid;
@@ -97,6 +99,7 @@ class GalleryMeta {
   final double? rating;
   final List<String> tags;
   final Map<String, String> tagNames;
+  final ComicInfo? comicInfo;
 
   String get galleryUrl =>
       sourceUrl ??
@@ -155,6 +158,7 @@ class GalleryMeta {
       rating: rating,
       tags: tags,
       tagNames: tagNames,
+      comicInfo: comicInfo,
     );
   }
 

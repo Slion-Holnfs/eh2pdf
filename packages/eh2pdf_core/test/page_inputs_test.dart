@@ -1,5 +1,6 @@
 import 'vault_fixture.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:dio/dio.dart' show CancelToken;
@@ -238,6 +239,7 @@ void main() {
     final task = coord.submitFolder(photos.path, opts);
     expect(coord.submitFolder(photos.path, opts), same(task));
     await waitFor(task, TaskState.awaitingConfirm);
+    expect(task.displayTitle, 'Album');
     expect(task.reviewPages.map(p.basename),
         ['page1.png', 'page2.png', 'page10.png']);
     expect(coord.confirm(task.id), isFalse);
@@ -267,4 +269,56 @@ void main() {
     expect(photos.listSync().length, 4);
     expect(oldPdf.readAsStringSync(), 'keep');
   });
+
+  for (final legacy in [false, true]) {
+    test('local ComicInfo reaches the PDF and CBZ after review and restart (legacy=$legacy)', () async {
+      final tmp = await Directory.systemTemp.createTemp('comic-info-queue-');
+      addTearDown(() => tmp.delete(recursive: true));
+      final folder = Directory(p.join(tmp.path, 'Folder'))..createSync();
+      final xml = File(p.join(folder.path, 'comicinfo.xml'));
+      final tags = List.generate(280, (i) => 'sky:Star$i');
+      xml.writeAsStringSync('<ComicInfo><Title>Local Atlas ☆</Title><Writer>Ada</Writer>'
+          '<Series>Night Sky</Series><Volume>3</Volume><Number>7A</Number>'
+          '<Publisher>Star Press</Publisher><Summary>Observatory Notes</Summary>'
+          '<Tags>${tags.join(', ')}</Tags><PageCount>98</PageCount></ComicInfo>');
+      for (final n in [1, 2]) {
+        File(p.join(folder.path, '$n.png')).writeAsBytesSync(img.encodePng(img.Image(width: 60, height: 90)));
+      }
+      final cfg = Config();
+      var coord = Coordinator(config: cfg, jobsDir: tmp.path);
+      final task = coord.submitFolder(folder.path, ConvertOptions(cbz: true, outputDir: tmp.path));
+      await waitFor(task, TaskState.awaitingConfirm);
+      expect(task.displayTitle, 'Local Atlas ☆');
+      expect(task.meta!.filecount, 2);
+      expect(task.meta!.tags, tags);
+      await coord.dispose();
+      if (legacy) {
+        final file = File(p.join(tmp.path, 'jobs.json'));
+        final state = CredentialVault.readJson(file, 'jobs') as Map;
+        final job = (state['tasks'] as List).single as Map;
+        job.remove('comic_info');
+        job['title'] = 'Folder';
+        job['tags'] = [];
+        CredentialVault.writeJson(file, state, 'jobs');
+      } else {
+        await xml.delete(); // the accepted queue snapshot is self-contained
+      }
+      coord = Coordinator(config: cfg, jobsDir: tmp.path);
+      addTearDown(coord.dispose);
+      final restored = coord.taskById(task.id)!;
+      expect(coord.confirmPageOrder(task.id, [1, 0]), isTrue);
+      await waitFor(restored, TaskState.done);
+      expect(restored.meta!.tags, tags);
+      expect(restored.meta!.comicInfo!['Publisher'], 'Star Press');
+      expect(p.basename(restored.outputPath!), 'Local Atlas ☆.pdf');
+      final pdf = latin1.decode(await File(restored.outputPath!).readAsBytes());
+      expect(pdf, contains('/Type/Page'));
+      final archive = ZipDecoder().decodeBytes(await File(restored.cbzPath!).readAsBytes());
+      final info = utf8.decode(archive.findFile('ComicInfo.xml')!.content);
+      expect(info, contains('<Writer>Ada</Writer>'));
+      expect(info, contains('<Series>Night Sky</Series>'));
+      expect(info, contains('<PageCount>2</PageCount>'));
+      expect(info, contains('sky:Star279'));
+    });
+  }
 }

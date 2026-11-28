@@ -1,6 +1,9 @@
 import 'dart:io';
 import 'dart:convert';
 
+import '../comic_info.dart';
+import '../diagnostics.dart';
+import '../models.dart';
 import '../venera_repository.dart';
 import 'book_metadata.dart';
 
@@ -113,32 +116,94 @@ int comparePageNames(String a, String b) {
   return right.moveNext() ? -1 : a.compareTo(b);
 }
 
+const _imageExtensions = {
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.tif',
+  '.tiff',
+};
+
+bool _isLocalImage(FileSystemEntity entry) =>
+    entry is File &&
+    _imageExtensions.contains(p.extension(entry.path).toLowerCase());
+
 Stream<File> localImageFiles(String directory) {
-  const extensions = {
-    '.jpg',
-    '.jpeg',
-    '.png',
-    '.webp',
-    '.gif',
-    '.bmp',
-    '.tif',
-    '.tiff'
-  };
   return Directory(directory)
       .list(followLinks: false)
-      .where((entry) =>
-          entry is File &&
-          extensions.contains(p.extension(entry.path).toLowerCase()))
+      .where(_isLocalImage)
       .cast<File>();
 }
 
-Future<List<String>> folderImages(String directory) async {
-  final pages = await localImageFiles(directory)
-      .map((file) => file.absolute.path)
-      .toList();
+Future<({List<String> pages, File? sidecar})> _scanLocalFolder(
+  String directory,
+) async {
+  final pages = <String>[];
+  File? sidecar;
+  await for (final entry in Directory(directory).list(followLinks: false)) {
+    if (_isLocalImage(entry)) {
+      pages.add(entry.absolute.path);
+    } else if (entry is File &&
+        p.basename(entry.path).toLowerCase() == 'comicinfo.xml') {
+      // On case-sensitive filesystems prefer the conventional spelling, then
+      // use a stable order if the folder contains multiple case variants.
+      if (sidecar == null ||
+          p.basename(entry.path) == 'ComicInfo.xml' ||
+          (p.basename(sidecar.path) != 'ComicInfo.xml' &&
+              entry.path.compareTo(sidecar.path) < 0)) {
+        sidecar = entry;
+      }
+    }
+  }
   pages.sort((a, b) => comparePageNames(p.basename(a), p.basename(b)));
   if (pages.isEmpty) throw StateError('文件夹内没有支持的图片');
-  return pages;
+  return (pages: pages, sidecar: sidecar);
+}
+
+Future<List<String>> folderImages(String directory) async =>
+    (await _scanLocalFolder(directory)).pages;
+
+Future<({List<String> pages, GalleryMeta meta})> readLocalGallery(
+  String directory, {
+  int? approvedPageCount,
+}) async {
+  final (:pages, :sidecar) = await _scanLocalFolder(directory);
+  var info = const ComicInfo.empty();
+  if (sidecar != null) {
+    try {
+      info = await ComicInfo.read(sidecar);
+    } on Exception catch (error) {
+      // Parser errors may quote the document. Only log the failure type.
+      Diagnostics.log(
+        'warning',
+        'local_folder',
+        '读取 ComicInfo.xml 失败，已使用文件夹名称',
+        error: error.runtimeType,
+      );
+    }
+  }
+  final rating = double.tryParse(info['CommunityRating'] ?? '');
+  return (
+    pages: pages,
+    meta: GalleryMeta(
+      gid: 0,
+      token: '',
+      site: EhSite.ehentai,
+      sourceUrl: info.web ?? '',
+      title: info['Title'] ?? p.basename(p.normalize(p.absolute(directory))),
+      authors: info.authors,
+      category: info['Genre'],
+      tags: info.list('Tags'),
+      rating: rating != null && rating.isFinite && rating >= 0 && rating <= 5
+          ? rating
+          : null,
+      filecount: approvedPageCount ?? pages.length,
+      comicInfo: info,
+    ),
+  );
 }
 
 const sourceCacheMarker = '.eh2pdf-venera-pages';

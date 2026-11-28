@@ -119,13 +119,15 @@ class GalleryManifest {
     }
   }
 
+  static int _tmpSeq = 0;
+
   void save(String cacheRoot) {
     try {
       final f = File(pathFor(cacheRoot, gid));
       f.parent.createSync(recursive: true);
       // 唯一临时名 + rename:崩溃残留不会覆盖未来新清单,rename 保证原子
-      final tmp =
-          File('${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
+      final tmp = File(
+          '${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}_${_tmpSeq++}');
       tmp.writeAsStringSync(CredentialVault.encrypt(
           jsonEncode({
             'gid': gid,
@@ -141,7 +143,7 @@ class GalleryManifest {
 }
 
 final _cacheFileName = RegExp(
-  r'^(?:\d{3,}\.(?:jpe?g|png|webp|gif|avif|bmp|tiff?|part)|manifest\.json(?:\.tmp\.\d+)?|'
+  r'^(?:\d{3,}\.(?:jpe?g|png|webp|gif|avif|bmp|tiff?|part)|manifest\.json(?:\.tmp\.\d+(?:_\d+)?)?|'
   r'\.(?:aah(?:\.res)?(?:-[\w-]+)?|official-(?:org|res))\.(?:json|part(?:\.segment\.\d+|\.segments\.json)?))$',
   caseSensitive: false,
 );

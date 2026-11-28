@@ -25,6 +25,7 @@ class CacheService {
       if (p.basename(entity.path) == 'venera') {
         await for (final entry in entity.list(followLinks: false)) {
           if (entry is! Directory) continue;
+          var clearedGallery = false;
           if (RegExp(r'^\d+-\d+$').hasMatch(p.basename(entry.path))) {
             await for (final gallery in entry.list(followLinks: false)) {
               if (gallery is! Directory) continue;
@@ -32,6 +33,7 @@ class CacheService {
               if (freed != null) {
                 bytes += freed;
                 directories++;
+                clearedGallery = true;
               }
             }
           }
@@ -39,6 +41,14 @@ class CacheService {
           if (freed != null) {
             bytes += freed;
             directories++;
+          } else if (clearedGallery &&
+              await entry.exists() &&
+              await entry.list(followLinks: false).isEmpty) {
+            try {
+              await entry.delete();
+            } on FileSystemException {
+              // 目录被并发重建时保留。
+            }
           }
         }
         continue;

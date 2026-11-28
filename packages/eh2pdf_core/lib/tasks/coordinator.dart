@@ -400,7 +400,7 @@ class CoordinatorEvent {
 }
 
 /// 下载循环内部中断信号(取消/暂停),经 onProgress 回调抛出以在页面粒度生效。
-class _TaskInterrupted implements Exception {
+class _TaskInterrupted extends DownloadInterrupt {
   const _TaskInterrupted(this.pause);
 
   /// true=暂停,false=取消。
@@ -1646,6 +1646,7 @@ class Coordinator {
             (cbzFile == null || !p.isWithin(cache.path, cbzFile))) {
           try {
             await clearGalleryCache(cache);
+            await _pruneEmptySourceCache(t);
           } catch (error, st) {
             Diagnostics.log('warning', 'cache', '完成任务后清理缓存失败',
                 error: error, stackTrace: st);
@@ -1844,6 +1845,18 @@ class Coordinator {
   Directory _sourceCache(ConvertTask t) => Directory(p.join(config.cacheRootDir,
       'venera', Uri.encodeComponent(t.id).replaceAll('.', '_')));
 
+  Future<void> _pruneEmptySourceCache(ConvertTask t) async {
+    if (t.options.galleryProfileId == null) return;
+    final dir = _sourceCache(t);
+    try {
+      if (await dir.exists() && await dir.list(followLinks: false).isEmpty) {
+        await dir.delete();
+      }
+    } on FileSystemException {
+      // 目录非空或已被重建时保留。
+    }
+  }
+
   // Only Android SAF imports are app-owned copies. Desktop folders are originals.
   Future<void> _releaseImport(ConvertTask t) async {
     final support = Config.dirOverride, folder = t.localFolder;
@@ -1872,6 +1885,7 @@ class Coordinator {
       if (gid != null && !hasActivePeer) {
         final dir = Directory(p.join(_galleryCacheRoot(t), '$gid'));
         await clearGalleryCache(dir);
+        await _pruneEmptySourceCache(t);
       }
       if (t.sourceRequest != null && await _sourceCache(t).exists())
         await clearSourcePages(_sourceCache(t));

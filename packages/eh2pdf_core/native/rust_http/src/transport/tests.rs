@@ -365,3 +365,121 @@ async fn bounded_http1_accepts_large_segmented_heads_and_bodies() {
     assert_eq!(bytes, 1024 * 1024);
     peer.await.unwrap();
 }
+
+#[tokio::test]
+async fn pool_skips_closed_idle_h1_and_reuses_healthy_sibling() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let hold_second = Arc::new(Notify::new());
+    let close_second = Arc::new(Notify::new());
+    let peer = tokio::spawn({
+        let accepted = accepted.clone();
+        let hold_second = hold_second.clone();
+        let close_second = close_second.clone();
+        async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            accepted.fetch_add(1, Ordering::Relaxed);
+            let (mut second, _) = listener.accept().await.unwrap();
+            accepted.fetch_add(1, Ordering::Relaxed);
+
+            let t1 = tokio::spawn(async move {
+                head(&mut first).await;
+                first
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1")
+                    .await
+                    .unwrap();
+                // Wait for the third request to reuse this healthy socket.
+                head(&mut first).await;
+                first
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n3")
+                    .await
+                    .unwrap();
+            });
+            let t2 = tokio::spawn(async move {
+                head(&mut second).await;
+                hold_second.notified().await;
+                second
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n2")
+                    .await
+                    .unwrap();
+                close_second.notified().await;
+                drop(second);
+            });
+            t1.await.unwrap();
+            t2.await.unwrap();
+        }
+    });
+
+    let tr = Transport::new("").unwrap();
+    let url = format!("http://{addr}/");
+    // Open two concurrent H1 connections so both enter the idle pool.
+    let c1 = tr.connect(&Url::parse(&url).unwrap(), None, true, false).await.unwrap();
+    let c2 = tr.connect(&Url::parse(&url).unwrap(), None, true, false).await.unwrap();
+    let r1 = c1.send(Request::get(&url).body(empty()).unwrap(), Vec::new());
+    let r2 = c2.send(Request::get(&url).body(empty()).unwrap(), Vec::new());
+    let r1 = r1.await.unwrap();
+    assert_eq!(r1.into_body().collect().await.unwrap().to_bytes(), "1");
+    hold_second.notify_one();
+    let r2 = r2.await.unwrap();
+    assert_eq!(r2.into_body().collect().await.unwrap().to_bytes(), "2");
+    // Close the most recently pooled (second) socket and wait briefly for EOF.
+    close_second.notify_one();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let r3 = get(&tr, &url, None).await.unwrap();
+    assert_eq!(r3.into_body().collect().await.unwrap().to_bytes(), "3");
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn h2_window_allows_pushing_256k_before_client_drains_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tls, ca) = tls_pair(b"h2");
+    let body_sent = Arc::new(Notify::new());
+    let payload = Bytes::from(vec![b'x'; 256 * 1024]);
+    let peer = tokio::spawn({
+        let body_sent = body_sent.clone();
+        let payload = payload.clone();
+        async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let io = tls.accept(tcp).await.unwrap();
+            let mut h2 = h2::server::handshake(io).await.unwrap();
+            if let Some(Ok((_req, mut respond))) = h2.accept().await {
+                let mut stream = respond
+                    .send_response(Response::new(()), false)
+                    .unwrap();
+                let mut remaining = payload.clone();
+                while !remaining.is_empty() {
+                    stream.reserve_capacity(remaining.len());
+                    let cap = std::future::poll_fn(|cx| stream.poll_capacity(cx))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let chunk = remaining.split_to(cap.min(remaining.len()));
+                    let end = remaining.is_empty();
+                    stream.send_data(chunk, end).unwrap();
+                }
+                body_sent.notify_one();
+            }
+            while h2.accept().await.is_some() {}
+        }
+    });
+
+    let tr = trusted("", ca);
+    let url = format!("https://localhost:{}/large", addr.port());
+    let res = get(&tr, &url, None).await.unwrap();
+    assert_eq!(res.version(), Version::HTTP_2);
+    // With a >256 KiB initial stream/connection window, the server finishes
+    // pushing the entire 256 KiB body before the client reads a single frame.
+    tokio::time::timeout(Duration::from_secs(2), body_sent.notified())
+        .await
+        .expect("H2 window should accept 256 KiB without waiting on client reads");
+    assert_eq!(
+        res.into_body().collect().await.unwrap().to_bytes().len(),
+        payload.len()
+    );
+    peer.abort();
+}

@@ -726,14 +726,49 @@ class _Host {
     String url,
     int number,
     String base,
-    void Function(int)? onChunk,
-  ) async {
+    void Function(int)? onChunk, {
+    Map<String, dynamic>? headers,
+  }) {
+    if (stopped) return Future<String>.error(StateError('图源已关闭'));
+    final future = _downloadImage(
+      url,
+      number,
+      base,
+      onChunk,
+      headers: headers,
+    );
+    pending.add(future);
+    unawaited(
+      future.then<void>(
+        (_) {
+          pending.remove(future);
+        },
+        onError: (_, _) {
+          pending.remove(future);
+        },
+      ),
+    );
+    return future;
+  }
+
+  Future<String> _downloadImage(
+    String url,
+    int number,
+    String base,
+    void Function(int)? onChunk, {
+    Map<String, dynamic>? headers,
+  }) async {
     final temporary = File('$base.${const Uuid().v4()}.tmp');
     final header = Uint8List(12);
     var received = 0;
     try {
       await network(
-        {'http_method': 'GET', 'url': url, 'bytes': true},
+        {
+          'http_method': 'GET',
+          'url': url,
+          if (headers != null && headers.isNotEmpty) 'headers': headers,
+          'bytes': true,
+        },
         streamTo: (response) async {
           final status = response.statusCode;
           const limit = 64 << 20; // Same response limit as the SDK byte API.
@@ -746,6 +781,7 @@ class _Host {
           try {
             await sink.addStream(
               response.stream.timeout(const Duration(seconds: 45)).map((chunk) {
+                if (stopped) throw StateError('已取消');
                 if (received + chunk.length > limit) {
                   throw StateError('图源响应超过大小限制');
                 }

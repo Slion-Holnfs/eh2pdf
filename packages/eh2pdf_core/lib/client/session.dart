@@ -56,7 +56,13 @@ class EhSession {
   Uri galleryPageUri(ParsedUrl u, String galleryToken, {int page = 0}) =>
       Uri.parse('https://${u.site.host}/g/${u.gid}/$galleryToken/?p=$page');
 
-  Uri imagePageUri(String pagePath) => Uri.parse(pagePath);
+  Uri imagePageUri(String pagePath, {String? reloadKey}) {
+    final uri = Uri.parse(pagePath);
+    if (reloadKey == null || reloadKey.isEmpty) return uri;
+    final query = Map<String, String>.from(uri.queryParameters);
+    query['nl'] = reloadKey;
+    return uri.replace(queryParameters: query);
+  }
 
   /// 收藏夹列表页(需登录账号)。站点使用 `next=<gid>` 游标，而不是
   /// `page=N`；首页不传游标。

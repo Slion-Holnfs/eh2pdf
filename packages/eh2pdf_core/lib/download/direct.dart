@@ -16,6 +16,7 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:path/path.dart' as p;
 
 import '../client/eh.dart';
+import '../client/limiter.dart';
 import '../client/request_cancellation.dart';
 import '../client/retry.dart';
 import '../diagnostics.dart';
@@ -23,6 +24,7 @@ import '../exceptions.dart';
 import '../magic.dart';
 import '../models.dart';
 import '../parser.dart';
+import 'archive_http.dart';
 import 'error_page.dart';
 import 'interrupt.dart';
 import 'manifest.dart';
@@ -86,18 +88,71 @@ class DirectDownloader {
   final CancelToken? cancelToken;
 
   final Random _rand = Random();
+  late final RateLimiter? _pageFetchLimiter = _buildPageFetchLimiter();
 
   /// 统一走 client 的 dio:代理/域名前置/超时/拦截器与页面请求一致。
   Dio get _dio => client.dio;
 
+  ({int min, int max}) _pageDelayBounds() {
+    final minMs = (pageDelayMinMs ?? pageDelayMs ~/ 2)
+        .clamp(0, Duration.millisecondsPerHour);
+    final maxMs = (pageDelayMaxMs ?? pageDelayMs)
+        .clamp(minMs, Duration.millisecondsPerHour);
+    return (min: minMs, max: maxMs);
+  }
+
+  RateLimiter? _buildPageFetchLimiter() {
+    final bounds = _pageDelayBounds();
+    if (bounds.max <= 0) return null;
+    // 仅对并发 /s/ 图页解析做轻量错峰（上限 80ms），避免瞬时脉冲同时
+    // 保证多路并发图片真正同时下载（此前走账号 3s 串行限速器导致直下多线程失效）。
+    final staggerMs = min(bounds.min > 0 ? bounds.min : bounds.max, 80);
+    if (staggerMs <= 0) return null;
+    return RateLimiter(
+      minInterval: Duration(milliseconds: staggerMs),
+      jitter: 0.2,
+    );
+  }
+
   /// 收集全部图页链接(跨画廊分页)。
   Future<List<(String, int)>> collectImagePages(
-      ParsedUrl u, GalleryMeta meta) async {
+    ParsedUrl u,
+    GalleryMeta meta, {
+    CancelToken? requestToken,
+  }) async {
+    final token = requestToken ?? cancelToken;
     final all = <(String, int)>[];
     final seen = <int>{};
     var page = 0;
+    final bounds = _pageDelayBounds();
+    final galleryStepDelay = bounds.max <= 0
+        ? Duration.zero
+        : Duration(
+            milliseconds: min(bounds.min > 0 ? bounds.min : bounds.max, 300),
+          );
     while (true) {
-      final html = await client.galleryPageHtml(u, meta.token, page: page);
+      if (token?.isCancelled ?? false) throw const DownloadInterrupt();
+      if (page > 0 && galleryStepDelay > Duration.zero) {
+        await _wait(galleryStepDelay, requestToken: token);
+      }
+      final String html;
+      try {
+        html = await retry(
+          () => client.galleryPageHtml(
+            u,
+            meta.token,
+            page: page,
+            cancelToken: token,
+            throttled: false,
+          ),
+          maxAttempts: retries.clamp(1, 5),
+          retryIf: EhClient.isTransientError,
+          cancelToken: token,
+        );
+      } on DioException catch (e) {
+        if (e.type == DioExceptionType.cancel) throw const DownloadInterrupt();
+        rethrow;
+      }
       final links =
           client.extractImagePageLinks(html_parser.parse(html), u.gid);
       var added = 0;
@@ -123,13 +178,31 @@ class DirectDownloader {
 
   /// 解析图页:显示图/原图链接/哈希(509 配额页抛 EHParseException)。
   /// 抓取按 JHenTai 惯例重试 5 次(仅瞬态网络错误)。
-  Future<ImagePageInfo> extractImagePage(String pagePath) async {
-    final html = await retry(
-      () => client.imagePageHtml(pagePath),
-      maxAttempts: 5,
-      retryIf: EhClient.isTransientError,
-    );
-    return client.extractImagePage(html);
+  Future<ImagePageInfo> extractImagePage(
+    String pagePath, {
+    String? reloadKey,
+    CancelToken? requestToken,
+  }) async {
+    final token = requestToken ?? cancelToken;
+    if (token?.isCancelled ?? false) throw const DownloadInterrupt();
+    try {
+      await _pageFetchLimiter?.acquire(cancelToken: token);
+      final html = await retry(
+        () => client.imagePageHtml(
+          pagePath,
+          reloadKey: reloadKey,
+          cancelToken: token,
+          throttled: false,
+        ),
+        maxAttempts: 5,
+        retryIf: EhClient.isTransientError,
+        cancelToken: token,
+      );
+      return client.extractImagePage(html);
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) throw const DownloadInterrupt();
+      rethrow;
+    }
   }
 
   /// 下载全部图片到 cacheRoot/{gid}/,返回按页码排序的文件路径列表。
@@ -148,9 +221,20 @@ class DirectDownloader {
     String? imageSize,
     void Function(int done, int total)? onProgress,
     void Function(int received)? onBytes,
+    CancelToken? cancelToken,
   }) async {
+    final effectiveCancel = cancelToken ?? this.cancelToken;
+    if (effectiveCancel?.isCancelled ?? false) throw const DownloadInterrupt();
     final size = imageSize ?? this.imageSize;
-    final pages = await collectImagePages(u, meta);
+    final groupToken = CancelToken();
+    var finished = false;
+    effectiveCancel?.whenCancel.then((_) {
+      if (!finished && !groupToken.isCancelled) {
+        groupToken.cancel('cancelled');
+      }
+    });
+    final pages =
+        await collectImagePages(u, meta, requestToken: groupToken);
     if (pages.isEmpty) throw StateError('未在画廊页中找到任何图片');
     pages.sort((a, b) => a.$2.compareTo(b.$2));
     final dir = Directory(p.join(cacheRoot, '${meta.gid}'));
@@ -167,16 +251,32 @@ class DirectDownloader {
         .map((entry) => entry.key)
         .toSet();
     final total = pages.length;
+    final bounds = _pageDelayBounds();
     var fatal = false;
     var received = 0;
+    var manifestDirty = false;
+    var lastManifestSave = DateTime.fromMillisecondsSinceEpoch(0);
+    ({Object error, StackTrace stack})? firstError;
+
+    void markManifestDirty() {
+      manifestDirty = true;
+      final now = DateTime.now();
+      if (now.difference(lastManifestSave) >= const Duration(seconds: 1)) {
+        manifest.save(cacheRoot);
+        manifestDirty = false;
+        lastManifestSave = now;
+      }
+    }
+
     // 立即汇报断点进度(UI 进度条在恢复时从既有进度继续)
     onProgress?.call(counted.length, total);
 
     // 单页处理结果:复用缓存(已计入起始进度)还是新完成。
     Future<void> worker() async {
-      while (queue.isNotEmpty && !fatal) {
+      while (queue.isNotEmpty && !fatal && !groupToken.isCancelled) {
         final i = queue.removeFirst();
         final (pagePath, n) = pages[i];
+        final pageStarted = DateTime.now();
         final PageOutcome outcome;
         try {
           outcome = await _downloadOne(
@@ -185,34 +285,65 @@ class DirectDownloader {
             n,
             manifest,
             imageSize: size,
-            onPageDone: () => manifest.save(cacheRoot),
+            requestToken: groupToken,
+            onPageDone: markManifestDirty,
             onChunk: (bytes) {
               received += bytes;
               onBytes?.call(received);
             },
           );
-        } catch (e) {
-          // 一个 worker 遭遇不可恢复错误 → 停止其余 worker 领取新页
-          // (此前 Future.wait(eagerError:false) 会等全部页下完才收尾,
-          // 浪费请求且失败页残留)。最终错误仍由 Future.wait 上抛。
+          if (counted.add(n)) {
+            onProgress?.call(counted.length, total);
+          }
+        } catch (e, st) {
+          // 一个 worker 遭遇不可恢复错误或取消信号 → 立即取消同组令牌，
+          // 终止其余 worker 的在途请求和等待，并保留首个触发错误。
+          firstError ??= (error: e, stack: st);
           fatal = true;
-          rethrow;
+          if (!groupToken.isCancelled) groupToken.cancel('worker failed');
+          return;
         }
-        if (counted.add(n)) {
-          onProgress?.call(counted.length, total);
-        }
-        if (outcome == PageOutcome.completed && queue.isNotEmpty && !fatal) {
-          final minMs = (pageDelayMinMs ?? pageDelayMs ~/ 2)
-              .clamp(0, Duration.millisecondsPerHour);
-          final maxMs = (pageDelayMaxMs ?? pageDelayMs)
-              .clamp(minMs, Duration.millisecondsPerHour);
-          final span = max(1, maxMs - minMs + 1);
-          await _wait(Duration(milliseconds: minMs + _rand.nextInt(span)));
+        if (outcome == PageOutcome.completed &&
+            queue.isNotEmpty &&
+            !fatal &&
+            !groupToken.isCancelled &&
+            bounds.max > 0) {
+          final span = max(1, bounds.max - bounds.min + 1);
+          final targetMs = bounds.min + _rand.nextInt(span);
+          final elapsedMs = DateTime.now().difference(pageStarted).inMilliseconds;
+          final remainingMs = targetMs - elapsedMs;
+          if (remainingMs > 0) {
+            try {
+              await _wait(
+                Duration(milliseconds: remainingMs),
+                requestToken: groupToken,
+              );
+            } catch (e, st) {
+              firstError ??= (error: e, stack: st);
+              fatal = true;
+              if (!groupToken.isCancelled) groupToken.cancel('wait cancelled');
+              return;
+            }
+          }
         }
       }
     }
 
-    await Future.wait(List.generate(concurrency, (_) => worker()));
+    final workerCount = min(concurrency.clamp(1, 16), pages.length);
+    try {
+      await Future.wait(List.generate(workerCount, (_) => worker()));
+    } finally {
+      finished = true;
+      if (manifestDirty) {
+        manifest.save(cacheRoot);
+        manifestDirty = false;
+      }
+    }
+    final err = firstError;
+    if (err != null) {
+      Error.throwWithStackTrace(err.error, err.stack);
+    }
+    if (effectiveCancel?.isCancelled ?? false) throw const DownloadInterrupt();
     manifest.save(cacheRoot);
 
     final out = <String>[];
@@ -239,9 +370,12 @@ class DirectDownloader {
     int n,
     GalleryManifest manifest, {
     required String imageSize,
+    CancelToken? requestToken,
     required void Function() onPageDone,
     void Function(int bytes)? onChunk,
   }) async {
+    final token = requestToken ?? cancelToken;
+    if (token?.isCancelled ?? false) throw const DownloadInterrupt();
     // 1. 清单命中:文件存在且 sha1 一致 → 复用,不发请求(增量更新)。
     // 尺寸不一致(如从原图改为重采样)时不命中,按当前尺寸重新下载。
     final entry = manifest.pages[n];
@@ -260,9 +394,9 @@ class DirectDownloader {
 
     // 3. 图页解析 → 按所选尺寸下载(默认重采样 1280x;原图失败时
     //    GP/高峰画廊自动回退重采样,见下方降级分支)
-    final info = await extractImagePage(pagePath);
+    var info = await extractImagePage(pagePath, requestToken: token);
     final part = p.join(dir, '${n.toString().padLeft(3, '0')}.part');
-    final candidates = pickDownloadCandidates(info, imageSize);
+    var candidates = pickDownloadCandidates(info, imageSize);
     final lastError = <Object>[];
     StackTrace? lastStack;
     for (var attempt = 0; attempt < retries; attempt++) {
@@ -272,10 +406,12 @@ class DirectDownloader {
         if (candUri == null || !isAllowedImageUri(candUri)) {
           throw StateError('图片 URL 不在 HTTPS 图片服务白名单内: ${cand.url}');
         }
-        final streamedDigest = await withRequestCancellation(
-          cancelToken,
-          (token) => _downloadWithResume(candUri, part, client.session.headers(),
-              requestToken: token, onChunk: onChunk),
+        final streamedDigest = await _downloadWithResume(
+          candUri,
+          part,
+          client.session.headers(),
+          requestToken: token,
+          onChunk: onChunk,
         );
         final partFile = File(part);
         final input = await partFile.open();
@@ -342,16 +478,37 @@ class DirectDownloader {
         );
         onPageDone();
         return PageOutcome.completed;
-      } on EHImageException {
-        rethrow; // 类型化错误直接上抛,不进入盲重试
+      } on EHImageException catch (err, st) {
+        if (err.operation == EHImageExceptionAfterOperation.reParse &&
+            attempt + 1 < retries) {
+          Diagnostics.log(
+            'warning',
+            'download/direct',
+            '第 $n 页节点异常，重新解析切换节点 (${attempt + 2}/$retries)',
+            error: err,
+            stackTrace: st,
+          );
+          await _wait(_retryDelay(attempt), requestToken: token);
+          info = await extractImagePage(
+            pagePath,
+            reloadKey: info.reloadKey,
+            requestToken: token,
+          );
+          candidates = pickDownloadCandidates(info, imageSize);
+          final partFile = File(part);
+          if (await partFile.exists()) await partFile.delete();
+          continue;
+        }
+        rethrow; // 不可恢复类型化错误直接上抛,不进入盲重试
       } on EHParseException {
         rethrow;
       } on DownloadInterrupt {
         rethrow; // 取消/暂停:立即中止,不重试
       } catch (e, st) {
         if (e is DioException) {
-          if (e.type == DioExceptionType.cancel)
+          if (e.type == DioExceptionType.cancel) {
             throw const DownloadInterrupt();
+          }
           if (!EhClient.isTransientError(e)) rethrow;
         }
         lastError.add(e);
@@ -360,7 +517,32 @@ class DirectDownloader {
           Diagnostics.log(
               'warning', 'download/direct', '第 $n 页重试 ${attempt + 2}/$retries',
               error: e, stackTrace: st);
-          await _wait(_retryDelay(attempt));
+          await _wait(_retryDelay(attempt), requestToken: token);
+          final partFile = File(part);
+          final hasPart =
+              await partFile.exists() && await partFile.length() > 0;
+          if (info.reloadKey != null &&
+              info.reloadKey!.isNotEmpty &&
+              (!hasPart || attempt >= 1)) {
+            try {
+              final previousUrl = candidates.first.url;
+              final reloaded = await extractImagePage(
+                pagePath,
+                reloadKey: info.reloadKey,
+                requestToken: token,
+              );
+              info = reloaded;
+              candidates = pickDownloadCandidates(info, imageSize);
+              if (candidates.first.url != previousUrl &&
+                  await partFile.exists()) {
+                await partFile.delete();
+              }
+            } on DownloadInterrupt {
+              rethrow;
+            } catch (_) {
+              // 节点重解析失败时沿用旧候选继续重试
+            }
+          }
         }
       }
     }
@@ -379,13 +561,19 @@ class DirectDownloader {
     return Duration(milliseconds: exponentialMs + _rand.nextInt(750));
   }
 
-  Future<void> _wait(Duration delay) {
-    if (delay == Duration.zero && cancelToken?.isCancelled != true) {
+  Future<void> _wait(Duration delay, {CancelToken? requestToken}) {
+    final token = requestToken ?? cancelToken;
+    if (delay <= Duration.zero && token?.isCancelled != true) {
       return Future<void>.value();
     }
-    return withRequestCancellation(cancelToken, (request) async {
+    if (token?.isCancelled ?? false) {
+      return Future<void>.error(const DownloadInterrupt());
+    }
+    return withRequestCancellation(token, (request) async {
       final done = Completer<void>();
-      final timer = Timer(delay, done.complete);
+      final timer = Timer(delay, () {
+        if (!done.isCompleted) done.complete();
+      });
       try {
         await Future.any<void>([
           done.future,
@@ -417,28 +605,37 @@ class DirectDownloader {
   Future<String?> _downloadWithResume(
       Uri initial, String part, Map<String, String> baseHeaders,
       {CancelToken? requestToken, void Function(int bytes)? onChunk}) async {
+    final token = requestToken ?? cancelToken;
     var current = initial;
     var offset = File(part).existsSync() ? File(part).lengthSync() : 0;
     var restarted = false;
     for (var hop = 0; hop < 6; hop++) {
+      if (token?.isCancelled ?? false) throw const DownloadInterrupt();
       if (!isAllowedImageUri(current)) {
         throw StateError('图片重定向目标不在白名单内: $current');
       }
       final headers = {...baseHeaders};
       if (!isAllowedEhSiteUri(current)) headers.remove('Cookie');
       if (offset > 0) headers['Range'] = 'bytes=$offset-';
-      // 页面解析仍走账号限速；图片 CDN 传输由图片 worker 数限制。
-      final response = await _dio.get<ResponseBody>(
-        current.toString(),
-        options: Options(
-          headers: headers,
-          responseType: ResponseType.stream,
-          followRedirects: false,
-          validateStatus: (s) =>
-              s != null && ((s >= 200 && s < 400) || s == 416),
-        ),
-        cancelToken: requestToken,
-      );
+      // 图片 CDN 传输由图片 worker 数限制，使用独立请求级取消避免误取消整组任务。
+      final Response<ResponseBody> response;
+      try {
+        response = await archiveGet(
+          _dio,
+          current.toString(),
+          options: Options(
+            headers: headers,
+            responseType: ResponseType.stream,
+            followRedirects: false,
+            validateStatus: (s) =>
+                s != null && ((s >= 200 && s < 400) || s == 416),
+          ),
+          cancelToken: token,
+        );
+      } on DioException catch (e) {
+        if (e.type == DioExceptionType.cancel) throw const DownloadInterrupt();
+        rethrow;
+      }
       final status = response.statusCode ?? 0;
       if (status >= 300 && status < 400) {
         final location = response.headers.value('location');
@@ -516,7 +713,7 @@ class DirectDownloader {
       try {
         await sink.addStream(
           body.stream.map((chunk) {
-            if (cancelToken?.isCancelled ?? false) {
+            if (token?.isCancelled ?? false) {
               throw const DownloadInterrupt();
             }
             if (rangeEnd != null && written + chunk.length > rangeEnd + 1) {
@@ -545,7 +742,7 @@ class DirectDownloader {
   }
 
   Future<void> _drain(ResponseBody body) async {
-    await for (final _ in body.stream) {}
+    await cancelArchiveBody(body);
   }
 
   static const int _maxImageBytes = 2 << 30;

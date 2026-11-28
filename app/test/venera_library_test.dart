@@ -1681,6 +1681,11 @@ class Fixture extends ComicSource {
       '000006',
     ]);
     expect(positions.last, (6, 6));
+    expect(
+      positions.any((pos) => pos.$1 > 0 && pos.$1 < 6 && pos.$2 > 0),
+      isTrue,
+      reason: '合并多章节在进入最后一章前也应上报非零预估总页数',
+    );
   }, skip: sdk == null);
 
   test('speed is observable while a single image is still in flight', () async {
@@ -2114,5 +2119,73 @@ class Fixture extends ComicSource {
     skip: sdk == null
         ? 'Requires the built native QuickJS library and pinned SDK'
         : false,
+  );
+
+  test(
+    'onImageLoad GET headers + onLoadFailed streams concurrently in Dart and recovers on error',
+    () async {
+      await seedSdk();
+      await Config(settings: AppSettings(directConcurrency: 4)).save();
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      var active = 0, peak = 0;
+      final seenHeaders = <String, String?>{};
+      origin.listen((req) async {
+        active++;
+        if (active > peak) peak = active;
+        seenHeaders[req.uri.path] = req.headers.value('x-auth');
+        try {
+          await Future<void>.delayed(const Duration(milliseconds: 90));
+          if (req.uri.path == '/page/2') {
+            req.response.statusCode = HttpStatus.forbidden;
+          } else if (req.uri.path == '/fallback/2' &&
+              req.headers.value('x-auth') == 'retry') {
+            req.response.add(image);
+          } else if (req.headers.value('x-auth') == 'ok') {
+            req.response.add(image);
+          } else {
+            req.response.statusCode = HttpStatus.unauthorized;
+          }
+          await req.response.close();
+        } finally {
+          active--;
+        }
+      });
+      final s = seedSource('stream_hook', '''
+        comic={
+          loadEp:()=>({images:[0,1,2,3].map(i=>'http://127.0.0.1:${origin.port}/page/'+i)}),
+          onImageLoad:(url)=>({
+            url,
+            headers:{'x-auth':'ok'},
+            onLoadFailed:()=>({
+              url:url.replace('/page/','/fallback/'),
+              headers:{'x-auth':'retry'}
+            })
+          })
+        };
+      ''');
+      final dest = Directory(p.join(temp.path, 'stream_hook'));
+      final files = await library.download(
+        SourceRequest(
+          scriptUrl: s.scriptUrl,
+          key: s.key,
+          version: s.version,
+          comicId: 'c1',
+          title: 'StreamHook',
+        ),
+        dest,
+        CancelToken(),
+        (_, _) {},
+      );
+      expect(files, hasLength(4));
+      expect(peak, greaterThanOrEqualTo(3),
+          reason: '带 onLoadFailed 的 GET 图源应在网络传输阶段并发流式落盘');
+      expect(seenHeaders['/page/0'], 'ok');
+      expect(seenHeaders['/fallback/2'], 'retry');
+      for (final file in files) {
+        expect(File(file).readAsBytesSync(), image);
+      }
+    },
+    skip: sdk == null,
   );
 }

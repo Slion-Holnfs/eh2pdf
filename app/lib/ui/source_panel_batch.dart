@@ -211,14 +211,18 @@ class _ChapterDialogResult {
   final bool mergeChapters;
 }
 
-String _sourceSettingsSummary(VeneraSource source, HomeSettings settings) {
-  if (source.isEhGallery) return settings.label;
+String _sourceSettingsSummary(VeneraSource source, HomeSettings settings) =>
+    source.isEhGallery ? settings.label : settings.exportLabel;
+
+List<int> _deduplicateChapterIndices(
+  List<int> indices,
+  List<VeneraBook> chapters,
+) {
+  final seen = <String>{};
   return [
-    settings.cbz ? 'PDF + CBZ' : '仅 PDF',
-    if (settings.cover) '含首页信息',
-    if (settings.confirm) '转换前确认',
-    if (settings.reviewPages) '合成前校序',
-  ].join(' · ');
+    for (final idx in indices)
+      if (chapters[idx].id.trim().isNotEmpty && seen.add(chapters[idx].id)) idx,
+  ];
 }
 
 class _ChapterExportPicker extends StatelessWidget {
@@ -860,13 +864,28 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
       if (merged) {
         if (!alive()) return false;
         if (!run.stopRequested) {
-          await run.submit(
-            details.id,
-            null,
-            bookTitle,
-            metadata: details,
-            chapterIds: [for (final idx in sorted) details.chapters[idx].id],
-          );
+          final unique = _deduplicateChapterIndices(sorted, details.chapters);
+          if (unique.isEmpty) {
+            throw const FormatException('所选章节缺少有效标识');
+          }
+          if (unique.length == 1) {
+            final ch = details.chapters[unique.single];
+            final chTitle = ch.title.trim().isNotEmpty ? ch.title.trim() : ch.id;
+            await run.submit(
+              details.id,
+              ch.id,
+              '$bookTitle - $chTitle',
+              metadata: details,
+            );
+          } else {
+            await run.submit(
+              details.id,
+              null,
+              bookTitle,
+              metadata: details,
+              chapterIds: [for (final idx in unique) details.chapters[idx].id],
+            );
+          }
           if (!alive()) return false;
           added = sorted.length;
           _mutate(() => item.submittedChapterIndices.addAll(sorted));

@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:code_assets/code_assets.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 /// The Dart SDK runs the hook on the host even when building for a phone.
@@ -36,6 +38,21 @@ Future<void> _run(
   }
 }
 
+/// Keep Cargo/CMake intermediate trees short when the workspace sits on a
+/// 260-char MAX_PATH mount (Windows or VMware hgfs). Final build outputs still
+/// land inside the hook's `out` directory.
+String shortNativeBuildDir(String preferred, String scope, List<String> parts) {
+  final candidate = p.joinAll([
+    Directory.systemTemp.path,
+    'eh2pdf-native',
+    sha256.convert(utf8.encode(scope)).toString().substring(0, 12),
+    ...parts,
+  ]);
+  return preferred.length > 75 && candidate.length < preferred.length
+      ? candidate
+      : preferred;
+}
+
 Future<List<String>> buildNativeEngines(
   CodeConfig code,
   Directory source,
@@ -68,7 +85,11 @@ Future<List<String>> buildNativeEngines(
   final triple = '$rustArch-$suffix';
   final workers = Platform.numberOfProcessors.clamp(1, 4).toString();
   final rustEnv = <String, String>{};
-  final cargoDir = p.join(shared, 'cargo', triple);
+  final cargoDir = shortNativeBuildDir(
+    p.join(shared, 'cargo', triple),
+    shared,
+    ['cargo', triple],
+  );
   if (os == OS.android) {
     final bin = p.dirname(code.cCompiler!.compiler.toFilePath());
     final ext = Platform.isWindows ? '.exe' : '';

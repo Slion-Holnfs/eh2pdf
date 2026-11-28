@@ -211,4 +211,52 @@ void main() {
       isNot(contains(predicate<String>((path) => path.contains('.segment.')))),
     );
   });
+
+  test('并发归档遇到 404/410 立即抛 ParallelArchiveGoneException 不退避重试', () async {
+    final dir = await Directory.systemTemp.createTemp('parallel_gone_');
+    addTearDown(() => dir.delete(recursive: true));
+    var rangeRequests = 0;
+    final dio = Dio()
+      ..httpClientAdapter = _GoneParallelAdapter(onRange: () => rangeRequests++);
+    addTearDown(() => dio.close(force: true));
+    await expectLater(
+      downloadParallelArchive(
+        dio: dio,
+        initial: Uri.parse('https://archive.example/expired.zip'),
+        part: File('${dir.path}/archive.part'),
+        concurrency: 2,
+        maxBytes: 1 << 20,
+        headersFor: (_) => const {},
+        isAllowed: (_) => true,
+        segmentBytes: 128,
+      ).timeout(const Duration(seconds: 2)),
+      throwsA(isA<ParallelArchiveGoneException>()),
+    );
+    expect(rangeRequests, lessThanOrEqualTo(2));
+  });
+}
+
+class _GoneParallelAdapter implements HttpClientAdapter {
+  _GoneParallelAdapter({required this.onRange});
+
+  final void Function() onRange;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (options.method == 'HEAD') {
+      return ResponseBody(Stream<Uint8List>.empty(), 200, headers: {
+        'accept-ranges': ['bytes'],
+        'content-length': ['512'],
+      });
+    }
+    onRange();
+    return ResponseBody.fromString('gone', 410);
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

@@ -30,4 +30,28 @@ void main() {
     expect(gallery.existsSync(), isFalse);
     expect(File('${unrelated.path}/keep.txt').existsSync(), isTrue);
   });
+
+  test('清理 venera/<taskId>/<gid> 后移除空任务外壳目录并保留含外部文件的目录', () async {
+    final root = await Directory.systemTemp.createTemp('cache_venera_test');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final emptyOuter = Directory('${root.path}/venera/1700000-1/123456')
+      ..createSync(recursive: true);
+    File('${emptyOuter.path}/001.jpg').writeAsBytesSync(List.filled(16, 2));
+
+    final keptOuter = Directory('${root.path}/venera/1700000-2/654321')
+      ..createSync(recursive: true);
+    File('${keptOuter.path}/001.jpg').writeAsBytesSync(List.filled(8, 3));
+    File('${root.path}/venera/1700000-2/custom.txt').writeAsStringSync('keep');
+
+    final result = await CacheService.clearDownloadCache(rootPath: root.path);
+
+    expect(result.directories, 2);
+    expect(result.bytes, 24);
+    expect(Directory('${root.path}/venera/1700000-1').existsSync(), isFalse);
+    expect(keptOuter.existsSync(), isFalse);
+    expect(
+      File('${root.path}/venera/1700000-2/custom.txt').readAsStringSync(),
+      'keep',
+    );
+  });
 }

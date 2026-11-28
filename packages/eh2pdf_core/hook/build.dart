@@ -145,7 +145,11 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
       ]);
     }
   }
-  final buildDir = p.join(out, 'build');
+  final buildDir = shortNativeBuildDir(
+    p.join(out, 'build'),
+    out,
+    const ['cmake'],
+  );
   flags.addAll(
     await buildNativeEngines(
       code,

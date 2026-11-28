@@ -2,6 +2,7 @@
 /// 文档:https://archive-at-home.org/api/
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -9,6 +10,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../client/adaptive_source.dart';
+import '../client/request_cancellation.dart';
 import '../client/url_policy.dart';
 import '../diagnostics.dart';
 import 'interrupt.dart';
@@ -117,16 +119,28 @@ class AahClient {
     required int galleryId,
     required String galleryKey,
     bool force = false,
+    CancelToken? cancelToken,
   }) async {
-    final resp = await _dio.post(
-      '$baseUrl/api/v1/parse',
-      data: {
-        'gallery_id': '$galleryId',
-        'gallery_key': galleryKey,
-        'force': force,
-      },
-      options: _opts(_headers(key)),
-    );
+    if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
+    final Response<dynamic> resp;
+    try {
+      resp = await withRequestCancellation(
+        cancelToken,
+        (token) => _dio.post(
+          '$baseUrl/api/v1/parse',
+          data: {
+            'gallery_id': '$galleryId',
+            'gallery_key': galleryKey,
+            'force': force,
+          },
+          options: _opts(_headers(key)),
+          cancelToken: token,
+        ),
+      );
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) throw const DownloadInterrupt();
+      rethrow;
+    }
     if (resp.statusCode == 429) throw AahRateLimitedException();
     if (resp.statusCode == 401 || resp.statusCode == 403) {
       throw AahAuthException();
@@ -211,6 +225,8 @@ class AahClient {
         );
       } on ParallelArchiveUnsupported {
         // 不支持 HEAD/Range 的节点继续使用单流断点续传。
+      } on ParallelArchiveGoneException {
+        throw AahArchiveGoneException();
       }
     }
     // 断点续传:已存在的分片大小作为起始偏移(修复:此前恒为 0,
@@ -247,11 +263,36 @@ class AahClient {
             '重试归档下载 ${attempt + 1}/$_maxDownloadRetries',
             error: e, stackTrace: st);
         // 退避后继续:已下载字节保留在 part,下轮带 Range 续传
-        await Future<void>.delayed(
-            Duration(seconds: (2 << (attempt - 1)).clamp(2, 16)));
+        await _cancelableDelay(
+          Duration(seconds: (2 << (attempt - 1)).clamp(2, 16)),
+          cancelToken,
+        );
       }
     }
     throw AahException('归档下载失败: $lastError');
+  }
+
+  Future<void> _cancelableDelay(Duration delay, CancelToken? token) async {
+    if (token == null) {
+      await Future<void>.delayed(delay);
+      return;
+    }
+    if (token.isCancelled) throw const DownloadInterrupt();
+    await withRequestCancellation(token, (request) async {
+      final done = Completer<void>();
+      final timer = Timer(delay, () {
+        if (!done.isCompleted) done.complete();
+      });
+      try {
+        await Future.any<void>([
+          done.future,
+          if (request != null)
+            request.whenCancel.then<void>((_) => throw const DownloadInterrupt()),
+        ]);
+      } finally {
+        timer.cancel();
+      }
+    });
   }
 
   /// 单次下载尝试:处理重定向与 Range 续传。

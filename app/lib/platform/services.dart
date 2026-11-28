@@ -229,14 +229,22 @@ class PlatformServices {
   }
 
   static Future<void> requestExit() async {
-    if (_exitPending || confirmExit == null) return;
+    if (_exitPending) return;
     _exitPending = true;
     try {
+      final confirm = confirmExit;
+      if (confirm == null) {
+        await _shutdown();
+        return;
+      }
       if (Platform.isLinux || Platform.isWindows) {
+        if (await windowManager.isMinimized()) {
+          await windowManager.restore();
+        }
         await windowManager.show();
         await windowManager.focus();
       }
-      if (await confirmExit?.call() == true) await _shutdown();
+      if (await confirm()) await _shutdown();
     } finally {
       _exitPending = false;
     }
@@ -280,6 +288,9 @@ class _TrayListener extends TrayListener {
   void onTrayMenuItemClick(MenuItem menuItem) async {
     switch (menuItem.key) {
       case 'show':
+        if (await windowManager.isMinimized()) {
+          await windowManager.restore();
+        }
         await windowManager.show();
         await windowManager.focus();
       case 'exit':

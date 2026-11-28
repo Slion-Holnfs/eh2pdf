@@ -1,6 +1,7 @@
 /// 支持断点续传的归档并发 Range 下载器。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -8,6 +9,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 
+import '../client/request_cancellation.dart';
 import '../diagnostics.dart';
 import 'interrupt.dart';
 import 'archive_http.dart';
@@ -18,6 +20,14 @@ class ParallelArchiveUnsupported implements Exception {
   final String reason;
   @override
   String toString() => reason;
+}
+
+/// 归档地址返回 404/410 时快速失败，交由上层重新获取链接而非盲重试。
+class ParallelArchiveGoneException implements Exception {
+  const ParallelArchiveGoneException([this.statusCode = 404]);
+  final int statusCode;
+  @override
+  String toString() => '归档下载链接已过期(HTTP $statusCode)';
 }
 
 typedef ArchiveHeaders = Map<String, String> Function(Uri uri);
@@ -187,6 +197,8 @@ Future<File> downloadParallelArchiveToFile({
           rethrow;
         } on ParallelArchiveUnsupported {
           rethrow;
+        } on ParallelArchiveGoneException {
+          rethrow;
         } catch (error, st) {
           if (error is DioException && error.type == DioExceptionType.cancel) {
             throw const DownloadInterrupt();
@@ -199,7 +211,7 @@ Future<File> downloadParallelArchiveToFile({
               '分段 ${index + 1} 重试 ${attempt + 2}/4',
               error: error, stackTrace: st);
         }
-        await Future<void>.delayed(Duration(seconds: 1 << attempt));
+        await _cancelableDelay(Duration(seconds: 1 << attempt), groupToken);
         local = await segment.exists() ? await segment.length() : 0;
       }
     }
@@ -327,11 +339,16 @@ Future<Response<ResponseBody>> _getRange({
         },
         responseType: ResponseType.stream,
         followRedirects: false,
-        validateStatus: (status) => status != null && status < 400,
+        validateStatus: (status) =>
+            status != null && (status < 400 || status == 404 || status == 410),
       ),
       cancelToken: cancelToken,
     );
     final status = response.statusCode ?? 0;
+    if (status == 404 || status == 410) {
+      if (response.data != null) await _drain(response.data!);
+      throw ParallelArchiveGoneException(status);
+    }
     if (status < 300) return response;
     final location = response.headers.value('location');
     if (response.data != null) await _drain(response.data!);
@@ -410,6 +427,26 @@ Future<void> _clearSegments(File part) async {
 Future<void> _drain(ResponseBody body) async {
   // Range 被忽略时响应可能是整个归档，绝不能读完才降级。
   await cancelArchiveBody(body);
+}
+
+Future<void> _cancelableDelay(Duration delay, CancelToken token) async {
+  if (token.isCancelled) throw const DownloadInterrupt();
+  if (delay <= Duration.zero) return;
+  await withRequestCancellation(token, (request) async {
+    final done = Completer<void>();
+    final timer = Timer(delay, () {
+      if (!done.isCompleted) done.complete();
+    });
+    try {
+      await Future.any<void>([
+        done.future,
+        if (request != null)
+          request.whenCancel.then<void>((_) => throw const DownloadInterrupt()),
+      ]);
+    } finally {
+      timer.cancel();
+    }
+  });
 }
 
 /// 单连接模式只接续连续前缀；离散分段仍保留供再次并发下载使用。

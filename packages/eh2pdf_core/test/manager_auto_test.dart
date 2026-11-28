@@ -571,10 +571,18 @@ void main() {
   });
 
   test('取消/暂停(DownloadInterrupt)不回退降级:立即上抛', () async {
-    // 直下失败 → AAH 通道被取消令牌中断 → 必须立即上抛,不能继续走官方
+    // 直下失败 → AAH 归档下载中被取消令牌中断 → 必须立即上抛,不能继续走官方
     final d = _RouterAdapter((o) => (status: -1, body: '', bytes: null));
-    final token = CancelToken()..cancel('test');
-    final a = _RouterAdapter(aahOk);
+    final token = CancelToken();
+    var cancelNextDownload = true;
+    final a = _RouterAdapter((o) {
+      if (cancelNextDownload && o.path.contains('/download.zip')) {
+        cancelNextDownload = false;
+        token.cancel('test');
+        throw DioException.requestCancelled(requestOptions: o, reason: 'test');
+      }
+      return aahOk(o);
+    });
     var officialTouched = 0;
     (_RouterAdapter, int) officialProbe() => (
           _RouterAdapter((o) {
@@ -612,5 +620,48 @@ void main() {
     );
     expect(resumed.provenance, contains('断点续传'),
         reason: '暂停必须释放密钥租约，继续后仍能取得密钥并复用链接');
+  });
+
+  test('自动模式:直下阶段取消绝不回退到 AAH parse 或官方归档', () async {
+    final token = CancelToken();
+    final d = _RouterAdapter((o) {
+      token.cancel('cancelled in direct');
+      throw DioException.requestCancelled(
+          requestOptions: o, reason: 'cancelled in direct');
+    });
+    final a = _RouterAdapter(aahOk);
+    final o = _RouterAdapter(officialOk);
+    final dir = Directory.systemTemp.createTempSync('eh2pdf_mgr_cancel_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    await expectLater(
+      manager(direct: d, aah: a, official: o).download(
+        u: parsed,
+        meta: meta,
+        cacheRoot: dir.path,
+        mode: DownloadMode.auto,
+        source: 'auto',
+        dltype: 'org',
+        cancelToken: token,
+      ),
+      throwsA(isA<DownloadInterrupt>()),
+    );
+    expect(a.calls, isEmpty, reason: '直下取消不得触发 AAH parse 消耗额度');
+    expect(o.calls, isEmpty, reason: '直下取消不得触发官方归档');
+  });
+
+  test('AAH 取消令牌已取消时 parse 直接抛 DownloadInterrupt 不发请求', () async {
+    final a = _RouterAdapter(aahOk);
+    final client = AahClient(dio: Dio()..httpClientAdapter = a);
+    final token = CancelToken()..cancel('stopped');
+    await expectLater(
+      client.parse(
+        key: 'sk-test',
+        galleryId: 1,
+        galleryKey: 'aaaaaaaaaa',
+        cancelToken: token,
+      ),
+      throwsA(isA<DownloadInterrupt>()),
+    );
+    expect(a.calls, isEmpty);
   });
 }

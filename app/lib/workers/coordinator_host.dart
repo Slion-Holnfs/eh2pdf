@@ -25,6 +25,7 @@ class CoordinatorHost {
   static final CoordinatorHost instance = CoordinatorHost._();
 
   Future<void>? _starting;
+  Completer<void>? _exited;
   bool _stopping = false;
   SendPort? _cmdPort;
   final _events = StreamController<Map<String, dynamic>>.broadcast();
@@ -38,6 +39,8 @@ class CoordinatorHost {
 
   Future<void> _launch() async {
     _stopping = false;
+    final exited = Completer<void>();
+    _exited = exited;
     final ready = Completer<void>();
     ready.future
         .ignore(); // A spawn can fail before its handshake has a waiter.
@@ -66,6 +69,7 @@ class CoordinatorHost {
         }
         _cmdPort = null;
         _starting = null;
+        if (!exited.isCompleted) exited.complete();
         rp.close();
         return;
       }
@@ -106,6 +110,7 @@ class CoordinatorHost {
     } catch (e, st) {
       rp.close();
       _starting = null;
+      if (!exited.isCompleted) exited.complete();
       failure(e, st);
     }
     await ready.future;
@@ -236,6 +241,16 @@ class CoordinatorHost {
   void shutdown() {
     _stopping = true;
     _cmdPort?.send({'cmd': 'shutdown'});
+  }
+
+  Future<void> shutdownAndWait({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final exited = _exited;
+    shutdown();
+    if (exited != null && !exited.isCompleted) {
+      await exited.future.timeout(timeout, onTimeout: () {});
+    }
   }
 
   /// UI 修改配置后通知 worker 重载(新任务立即生效)。

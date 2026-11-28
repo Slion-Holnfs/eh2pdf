@@ -174,4 +174,32 @@ void main() {
       }
     },
   );
+
+  test('exportLabel only reflects export flags and omits EH download modes', () {
+    const aahArchive = HomeSettings(
+      mode: 'archive',
+      archiveSource: 'aah',
+      dltype: 'org',
+      cover: true,
+      cbz: true,
+      confirm: false,
+      reviewPages: true,
+    );
+    expect(aahArchive.label, '归档·AAH');
+    expect(aahArchive.exportLabel, 'PDF + CBZ · 含首页信息 · 合成前校序');
+    expect(aahArchive.exportLabel, isNot(contains('AAH')));
+    expect(aahArchive.exportLabel, isNot(contains('归档')));
+    expect(aahArchive.exportLabel, isNot(contains('直下')));
+
+    const directOrig = HomeSettings(
+      mode: 'direct',
+      imageSize: 'original',
+      cover: false,
+      cbz: false,
+      confirm: true,
+      reviewPages: false,
+    );
+    expect(directOrig.label, '直下·原图');
+    expect(directOrig.exportLabel, '仅 PDF · 转换前确认');
+  });
 }

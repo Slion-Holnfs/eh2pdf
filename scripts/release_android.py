@@ -458,7 +458,15 @@ def run_release(repo, output, tests=False, reports=(), samples=(), build_dir=Non
         if build_dir is None and not str(work).isascii():
             cache = Path(os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME")
                          or Path.home() / ".cache")
-            build_dir = cache / "eh2pdf" / "android-release"
+            candidate = (cache / "eh2pdf" / "android-release").expanduser().resolve()
+            if not str(candidate).isascii():
+                fallback = (Path(tempfile.gettempdir()) / "eh2pdf-android-release").expanduser().resolve()
+                if not str(fallback).isascii():
+                    raise ReleaseError(
+                        "Cannot determine an ASCII build directory automatically; pass --build-dir with an ASCII path"
+                    )
+                candidate = fallback
+            build_dir = candidate
         build_work = work
         if build_dir is not None:
             build_dir = build_dir.expanduser().resolve()

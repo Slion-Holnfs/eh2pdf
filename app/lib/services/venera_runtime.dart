@@ -191,7 +191,14 @@ class _Runtime {
       if (urls.isEmpty) throw StateError('图源返回空章节');
       host.onDownloadChunk = onChunk;
       final offset = files.length;
-      final total = index == selection.length - 1 ? offset + urls.length : 0;
+      final known = offset + urls.length;
+      final remainingChapters = selection.length - index - 1;
+      final total = remainingChapters == 0
+          ? known
+          : max(
+              known + remainingChapters,
+              (known * selection.length / (index + 1)).round(),
+            );
       files.addAll(
         await _downloadPages(
           id,
@@ -207,6 +214,31 @@ class _Runtime {
       );
     }
     return files;
+  }
+
+  static bool _isTransientDownloadError(Object error) {
+    if (error is SocketException ||
+        error is HandshakeException ||
+        error is TlsException ||
+        error is TimeoutException) {
+      return true;
+    }
+    if (error is DioException) {
+      if (error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.connectionError ||
+          error.type == DioExceptionType.receiveTimeout ||
+          error.type == DioExceptionType.sendTimeout) {
+        return true;
+      }
+      if (error.type == DioExceptionType.unknown) {
+        final inner = error.error;
+        return inner is SocketException ||
+            inner is HandshakeException ||
+            inner is TlsException ||
+            inner is TimeoutException;
+      }
+    }
+    return false;
   }
 
   Future<List<String>> _downloadPages(
@@ -226,11 +258,8 @@ class _Runtime {
     final plainUrls = sdkTransport &&
         vm.evaluate("typeof __source.comic.onImageLoad !== 'function'") == true;
     final extensionPattern = RegExp(r'^[a-z0-9]{1,5}$');
-    Future<String> readImage(String url, int number, String base) async {
-      if (plainUrls) return host.downloadImage(url, number, base, onChunk);
-      final data = await vm.evaluate(
-        'readPage(${jsonEncode([url, id, chapter])})',
-      );
+
+    String saveImageBytes(dynamic data, int number, String base) {
       if (data is! Uint8List || !isImageMagic(data)) {
         throw FormatException('第 $number 页未返回图片');
       }
@@ -239,6 +268,91 @@ class _Runtime {
       final file = '$base.$extension';
       _atomic(File(file), data);
       return extension;
+    }
+
+    Future<String> streamWithRetry(
+      String targetUrl,
+      int number,
+      String base, {
+      Map<String, dynamic>? headers,
+      int maxAttempts = 3,
+    }) async {
+      for (var attempt = 1; ; attempt++) {
+        try {
+          return await host.downloadImage(
+            targetUrl,
+            number,
+            base,
+            onChunk,
+            headers: headers,
+          );
+        } catch (error) {
+          if (host.stopped ||
+              attempt >= maxAttempts ||
+              !_isTransientDownloadError(error)) {
+            rethrow;
+          }
+          await host.delay(500 * attempt);
+          host.checkSession();
+        }
+      }
+    }
+
+    Future<String> readImage(String url, int number, String base) async {
+      if (plainUrls) {
+        return streamWithRetry(url, number, base);
+      }
+      if (sdkTransport) {
+        final prepared = await vm.evaluate(
+          'readOrPreparePage(${jsonEncode([url, id, chapter])})',
+        );
+        if (prepared is String) {
+          final plan = jsonDecode(prepared) as Map<String, dynamic>;
+          final targetUrl = plan['url'] as String;
+          final headers = (plan['headers'] as Map?)?.cast<String, dynamic>();
+          final recoveryToken = (plan['recoveryToken'] as num?)?.toInt();
+          var consumed = false;
+          try {
+            try {
+              return await streamWithRetry(
+                targetUrl,
+                number,
+                base,
+                headers: headers,
+                maxAttempts: recoveryToken == null ? 3 : 1,
+              );
+            } catch (firstError) {
+              if (host.stopped || recoveryToken == null) rethrow;
+              consumed = true;
+              final recovered = await vm.evaluate(
+                'recoverPage($recoveryToken, ${jsonEncode(url)})',
+              );
+              if (recovered == null) rethrow;
+              if (recovered is String) {
+                final fallback = jsonDecode(recovered) as Map<String, dynamic>;
+                return await streamWithRetry(
+                  fallback['url'] as String,
+                  number,
+                  base,
+                  headers: (fallback['headers'] as Map?)?.cast<String, dynamic>(),
+                );
+              }
+              return saveImageBytes(recovered, number, base);
+            }
+          } finally {
+            if (recoveryToken != null && !consumed && !host.stopped) {
+              try {
+                vm.evaluate('dropRecovery($recoveryToken)');
+              } catch (_) {}
+            }
+          }
+        }
+        return saveImageBytes(prepared, number, base);
+      }
+      final data = await vm.evaluate(
+        'readPage(${jsonEncode([url, id, chapter])})',
+      );
+      return saveImageBytes(data, number, base);
     }
 
     Future<String> retrieve(int i) async {
@@ -1213,31 +1327,157 @@ async function runImageTransform(script, bytes) {
 }
 
 let pendingImageHook = Promise.resolve();
-async function readPage([input, comicId, chapterId], thumbnail=false) {
-  const comic = __source.comic;
-  if (thumbnail) return readConfiguredImage(input, await comic.onThumbnailLoad?.(input) ?? {});
+const pendingRecoveries = new Map();
+let nextRecoveryToken = 1;
 
-  // A hook's response or recovery callback may update shared state for the
-  // next page. Plain SDK GETs can overlap after their configs are prepared.
+function dropRecovery(token) {
+  pendingRecoveries.delete(token);
+}
+
+async function withImageHookLock(fn) {
   const previous = pendingImageHook;
   let release;
   pendingImageHook = new Promise(resolve => { release = resolve; });
   await previous;
   try {
-    const config = await comic.onImageLoad?.(input, comicId, chapterId) ?? {};
-    const independent = comic.parallelImageDownloads === true || (
-      !config.onResponse && !config.onLoadFailed &&
-      (config.method ?? 'GET').toUpperCase() === 'GET'
-    );
-    if (independent && Network.fetchBytes === sdkFetchBytes &&
-        globalThis.sendMessage === sdkSendMessage) release();
-    return await readConfiguredImage(input, config);
+    return await fn();
   } finally {
     release();
   }
 }
 
-async function readConfiguredImage(input, config) {
+function canStreamImageConfig(config) {
+  const method = (config.method ?? 'GET').toUpperCase();
+  return Network.fetchBytes === sdkFetchBytes &&
+    globalThis.sendMessage === sdkSendMessage &&
+    method === 'GET' &&
+    config.data == null &&
+    !config.onResponse &&
+    !config.modifyImage;
+}
+
+function unwrapImageBuffer(bytes) {
+  if (!ArrayBuffer.isView(bytes)) return bytes;
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    return bytes.buffer;
+  }
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
+
+async function readOrPreparePage([input, comicId, chapterId]) {
+  const comic = __source.comic;
+  const previous = pendingImageHook;
+  let release;
+  pendingImageHook = new Promise(resolve => { release = resolve; });
+  await previous;
+  let released = false;
+  const unlock = () => {
+    if (!released) {
+      released = true;
+      release();
+    }
+  };
+  try {
+    const config = await comic.onImageLoad?.(input, comicId, chapterId) ?? {};
+    if (canStreamImageConfig(config)) {
+      const plan = {
+        stream: true,
+        url: String(config.url ?? input),
+        headers: config.headers ?? {},
+      };
+      if (typeof config.onLoadFailed === 'function') {
+        const token = nextRecoveryToken++;
+        pendingRecoveries.set(token, config.onLoadFailed);
+        plan.recoveryToken = token;
+      }
+      unlock();
+      return JSON.stringify(plan);
+    }
+    const method = (config.method ?? 'GET').toUpperCase();
+    const independent = comic.parallelImageDownloads === true || (
+      !config.onResponse && method === 'GET'
+    );
+    if (independent && Network.fetchBytes === sdkFetchBytes &&
+        globalThis.sendMessage === sdkSendMessage) {
+      unlock();
+    }
+    return await readConfiguredImage(input, config, released);
+  } finally {
+    unlock();
+  }
+}
+
+async function recoverPage(token, input) {
+  const fn = pendingRecoveries.get(token);
+  pendingRecoveries.delete(token);
+  if (typeof fn !== 'function') return null;
+  const previous = pendingImageHook;
+  let release;
+  pendingImageHook = new Promise(resolve => { release = resolve; });
+  await previous;
+  let released = false;
+  const unlock = () => {
+    if (!released) {
+      released = true;
+      release();
+    }
+  };
+  try {
+    const config = await fn();
+    if (!config) return null;
+    if (canStreamImageConfig(config)) {
+      const plan = {
+        stream: true,
+        url: String(config.url ?? input),
+        headers: config.headers ?? {},
+      };
+      unlock();
+      return JSON.stringify(plan);
+    }
+    const method = (config.method ?? 'GET').toUpperCase();
+    if (!config.onResponse && method === 'GET' &&
+        Network.fetchBytes === sdkFetchBytes &&
+        globalThis.sendMessage === sdkSendMessage) {
+      unlock();
+    }
+    return await readConfiguredImage(input, config, released, false);
+  } finally {
+    unlock();
+  }
+}
+
+async function readPage([input, comicId, chapterId], thumbnail=false) {
+  const comic = __source.comic;
+  if (thumbnail) return readConfiguredImage(input, await comic.onThumbnailLoad?.(input) ?? {}, false);
+
+  // A hook's response callback may update shared state for the next page.
+  // Plain SDK GETs (even with onLoadFailed) can overlap once configs are prepared.
+  const previous = pendingImageHook;
+  let release;
+  pendingImageHook = new Promise(resolve => { release = resolve; });
+  await previous;
+  let released = false;
+  const unlock = () => {
+    if (!released) {
+      released = true;
+      release();
+    }
+  };
+  try {
+    const config = await comic.onImageLoad?.(input, comicId, chapterId) ?? {};
+    const independent = comic.parallelImageDownloads === true || (
+      !config.onResponse &&
+      (config.method ?? 'GET').toUpperCase() === 'GET'
+    );
+    if (independent && Network.fetchBytes === sdkFetchBytes &&
+        globalThis.sendMessage === sdkSendMessage) unlock();
+    return await readConfiguredImage(input, config, released);
+  } finally {
+    unlock();
+  }
+}
+
+async function readConfiguredImage(input, config, lockRecovery=false, allowRecovery=true) {
   for (let attempt = 0; ; attempt++) {
     try {
       const response = await Network.fetchBytes(
@@ -1246,12 +1486,12 @@ async function readConfiguredImage(input, config) {
       if (response.status < 200 || response.status >= 300) throw Error('HTTP ' + response.status);
       let bytes = config.onResponse ? await config.onResponse(response.body) : response.body;
       if (config.modifyImage) bytes = await transformImage(config.modifyImage, bytes);
-      return ArrayBuffer.isView(bytes)
-        ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-        : bytes;
+      return unwrapImageBuffer(bytes);
     } catch (error) {
-      if (attempt || !config.onLoadFailed) throw error;
-      config = await config.onLoadFailed();
+      if (attempt || !allowRecovery || !config.onLoadFailed) throw error;
+      config = lockRecovery
+        ? await withImageHookLock(() => config.onLoadFailed())
+        : await config.onLoadFailed();
       if (!config) throw error;
     }
   }

@@ -713,5 +713,45 @@ void main() {
       expect(await reply.first.timeout(const Duration(seconds: 3)), false);
       commands.send({'cmd': 'shutdown'});
     });
+
+    test('galleryProfileId 任务删除缓存后同步清理空的 venera/<taskId> 外壳目录', () async {
+      final oldOverride = Config.dirOverride;
+      Config.dirOverride = tmp.path;
+      try {
+        const taskId = '1700000000000-7';
+        final outer =
+            Directory(p.join(Config.dataDirPath, 'cache', 'venera', taskId));
+        final gallery = Directory(p.join(outer.path, '123456'))
+          ..createSync(recursive: true);
+        File(p.join(gallery.path, '001.jpg')).writeAsStringSync('img');
+        File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
+          'tasks': [
+            {
+              'id': taskId,
+              'url': 'https://e-hentai.org/g/123456/abcdef1234/',
+              'options': const ConvertOptions(requireConfirm: false)
+                  .forGalleryProfile('profile-1')
+                  .toJson(),
+              'state': 'done',
+            },
+          ],
+        }));
+        final c = Coordinator(
+          config: const Config(),
+          maxConcurrency: 1,
+          persistJobs: true,
+          jobsDir: tmp.path,
+        );
+        addTearDown(c.dispose);
+        expect(c.removeTask(taskId, deleteCache: true), isTrue);
+        for (var i = 0; i < 30 && outer.existsSync(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        }
+        expect(gallery.existsSync(), isFalse);
+        expect(outer.existsSync(), isFalse);
+      } finally {
+        Config.dirOverride = oldOverride;
+      }
+    });
   });
 }

@@ -411,7 +411,7 @@ class EhClient {
     if (!u.isImagePage) return u.token;
     final resp = await retry(
       () async {
-        await limiter.acquire();
+        await limiter.acquire(cancelToken: cancelToken);
         return _postApi(u.site, {
           'method': 'gtoken',
           // 官方格式:[gid, page_token, page_num](gid 在前)
@@ -422,6 +422,7 @@ class EhClient {
       },
       maxAttempts: retryAttempts.clamp(1, 10),
       retryIf: isTransientError,
+      cancelToken: cancelToken,
     );
     _absorbCookies(resp);
     final body = _decodeJson(resp, 'gtoken');
@@ -445,7 +446,7 @@ class EhClient {
       int gid, String token, EhSite site) async {
     final resp = await retry(
       () async {
-        await limiter.acquire();
+        await limiter.acquire(cancelToken: cancelToken);
         return _postApi(site, {
           'method': 'gdata',
           'gidlist': [
@@ -456,6 +457,7 @@ class EhClient {
       },
       maxAttempts: retryAttempts.clamp(1, 10),
       retryIf: isTransientError,
+      cancelToken: cancelToken,
     );
     _absorbCookies(resp);
     final body = _decodeJson(resp, 'gdata');
@@ -485,7 +487,7 @@ class EhClient {
       final batch = source.sublist(offset, end);
       final resp = await retry(
         () async {
-          await limiter.acquire();
+          await limiter.acquire(cancelToken: cancelToken);
           return _postApi(site, {
             'method': 'gdata',
             'gidlist': [
@@ -496,6 +498,7 @@ class EhClient {
         },
         maxAttempts: retryAttempts.clamp(1, 10),
         retryIf: isTransientError,
+        cancelToken: cancelToken,
       );
       _absorbCookies(resp);
       final body = _decodeJson(resp, 'gdata');
@@ -517,16 +520,31 @@ class EhClient {
   ///
   /// 画廊可能带内容警告插页(Offensive For Everyone),此时页面不含图片列表;
   /// 按站点机制携带 nw=session(必要时 nw=always)重新请求以获得真实页面。
-  Future<String> galleryPageHtml(ParsedUrl u, String galleryToken,
-      {required int page}) async {
+  Future<String> galleryPageHtml(
+    ParsedUrl u,
+    String galleryToken, {
+    required int page,
+    CancelToken? cancelToken,
+    bool throttled = true,
+  }) async {
     final uri = session.galleryPageUri(u, galleryToken, page: page);
-    var body = await _get(uri.toString());
+    var body = await _get(
+      uri.toString(),
+      cancelToken: cancelToken,
+      throttled: throttled,
+    );
     if (body.contains('Content Warning')) {
       body = await _get(
-          '${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=session');
+        '${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=session',
+        cancelToken: cancelToken,
+        throttled: throttled,
+      );
       if (body.contains('Content Warning')) {
         body = await _get(
-            '${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=always');
+          '${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=always',
+          cancelToken: cancelToken,
+          throttled: throttled,
+        );
       }
     }
     return body;
@@ -535,18 +553,25 @@ class EhClient {
   /// GET 并返回文本;手动跟随 3xx 重定向(最多 5 跳),每跳吸收 Set-Cookie。
   /// 例:内容警告的 nw=session → 302 + Set-Cookie: nw=1 → 真实图廊页。
   /// 403/404 与响应正文按 JHenTai 规则分类为 EHSiteException。
-  Future<String> _get(String url) async {
+  Future<String> _get(
+    String url, {
+    CancelToken? cancelToken,
+    bool throttled = true,
+  }) async {
+    final effectiveCancel = cancelToken ?? this.cancelToken;
     var current = url;
     for (var hop = 0; hop < 6; hop++) {
       final currentUri = Uri.tryParse(current);
       if (currentUri == null || !isAllowedEhSiteUri(currentUri)) {
         throw EhApiException('请求地址不在 EH/EX HTTPS 白名单内: $current');
       }
-      await limiter.acquire(cancelToken: cancelToken);
+      if (throttled) {
+        await limiter.acquire(cancelToken: effectiveCancel);
+      }
       final Response resp;
       try {
         resp = await withRequestCancellation(
-          cancelToken,
+          effectiveCancel,
           (token) => _dio.get(
             current,
             cancelToken: token,
@@ -581,8 +606,17 @@ class EhClient {
   }
 
   /// 拉取图页 HTML(/s/ 链接)。
-  Future<String> imagePageHtml(String pagePath) =>
-      _get(session.imagePageUri(pagePath).toString());
+  Future<String> imagePageHtml(
+    String pagePath, {
+    String? reloadKey,
+    CancelToken? cancelToken,
+    bool throttled = true,
+  }) =>
+      _get(
+        session.imagePageUri(pagePath, reloadKey: reloadKey).toString(),
+        cancelToken: cancelToken,
+        throttled: throttled,
+      );
 
   /// 收藏夹列表 HTML。后续页传上一页解析出的 [cursor]。
   Future<String> favoritesPageHtml({required EhSite site, String? cursor}) =>

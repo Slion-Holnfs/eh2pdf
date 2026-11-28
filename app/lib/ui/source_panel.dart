@@ -952,7 +952,31 @@ class _SourcePanelState extends State<SourcePanel> {
     var count = 0;
     try {
       if (_mergeChapters && indices.length > 1) {
-        final chapterIds = [for (final idx in indices) d.chapters[idx].id];
+        final unique = _deduplicateChapterIndices(indices, d.chapters);
+        if (unique.isEmpty) {
+          if (mounted && sGen == _sessionGen) {
+            _showSnack('所选章节缺少有效标识，无法加入任务');
+          }
+          return;
+        }
+        if (unique.length == 1) {
+          final ch = d.chapters[unique.single];
+          final chTitle = ch.title.trim().isNotEmpty ? ch.title.trim() : ch.id;
+          await AppState.instance.submitSource(
+            source,
+            d.id,
+            ch.id,
+            '$bookTitle - $chTitle',
+            options,
+            quality: quality,
+            metadata: d,
+          );
+          if (mounted && sGen == _sessionGen) {
+            _showSnack('已加入 1 个章节任务');
+          }
+          return;
+        }
+        final chapterIds = [for (final idx in unique) d.chapters[idx].id];
         await AppState.instance.submitSource(
           source,
           d.id,

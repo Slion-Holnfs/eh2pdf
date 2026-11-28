@@ -222,6 +222,10 @@ class AppState extends ChangeNotifier {
         }
       }
     };
+    PlatformServices.beforeShutdown = () async {
+      await PlatformServices.stopForeground();
+      await CoordinatorHost.instance.shutdownAndWait();
+    };
     await CoordinatorHost.instance.start();
     ready = true;
     notifyListeners();
@@ -793,6 +797,14 @@ class HomeSettings {
     'archive' => archiveSource == 'official' ? '归档·官方' : '归档·AAH',
     _ => imageSize == 'original' ? '直下·原图' : '直下·重采样',
   };
+
+  /// 非 EH 通道（通用图源 / 图源内置归档）的导出设置摘要，不暴露 EH 专用下载模式。
+  String get exportLabel => [
+    cbz ? 'PDF + CBZ' : '仅 PDF',
+    if (cover) '含首页信息',
+    if (confirm) '转换前确认',
+    if (reviewPages) '合成前校序',
+  ].join(' · ');
 
   @override
   bool operator ==(Object other) =>

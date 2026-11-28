@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -162,6 +163,34 @@ class ReleaseFlowTest(unittest.TestCase):
         self.assertFalse(failed.exists())
         self.assertEqual(list(cache.glob("eh2pdf/android-release/*/run-*")), [])
         self.assertEqual(sorted(f.name for f in self.work.iterdir()), ["publish.lock"])
+
+    def test_localized_cache_falls_back_to_ascii_tempdir(self):
+        self.out = self.root / "下载"
+        self.archive = self.out / "releases"
+        self.work = self.archive / ".android-release-work"
+        non_ascii_cache = self.root / "缓存目录"
+        ascii_temp = self.root / "ascii-tmp"
+        ascii_temp.mkdir()
+        with (
+            mock.patch.dict(
+                "os.environ",
+                {
+                    "XDG_CACHE_HOME": str(non_ascii_cache),
+                    "LOCALAPPDATA": str(non_ascii_cache),
+                },
+            ),
+            mock.patch.object(tempfile, "gettempdir", return_value=str(ascii_temp)),
+        ):
+            self.missing = "arm64-v8a"
+            with self.assertRaises(rel.ReleaseError):
+                self.make("1.0.0", 1)
+            failed = next((ascii_temp / "eh2pdf-android-release").glob("*/run-*"))
+            self.assertTrue(str(failed).isascii())
+            self.assertFalse(non_ascii_cache.exists())
+            self.missing = None
+            dest = self.make("1.0.0", 1)
+        self.assertEqual(dest, self.archive / "1.0.0-1")
+        self.assertFalse(failed.exists())
 
     def test_signer_checksum_or_evidence_failure_keeps_previous_two(self):
         first = self.make("1.0.0", 1)

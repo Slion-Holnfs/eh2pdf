@@ -123,23 +123,24 @@ impl Pool {
 
     pub fn take(&self, route: &Route, http1_only: bool) -> Option<Channel> {
         let mut idle = self.0.lock().unwrap();
-        let index = idle.entries.iter().rposition(|e| {
+        while let Some(index) = idle.entries.iter().rposition(|e| {
             e.route.as_ref() == route && (!http1_only || matches!(e.channel, Channel::One(_)))
-        })?;
-        let mut entry = idle.entries.remove(index)?;
-        if entry.channel.is_closed()
-            || (entry.expires <= Instant::now() && !entry.channel.active_h2())
-        {
-            return None;
+        }) {
+            let mut entry = idle.entries.remove(index)?;
+            if entry.channel.is_closed()
+                || (entry.expires <= Instant::now() && !entry.channel.active_h2())
+            {
+                continue;
+            }
+            if let Channel::Two(ref h2) = entry.channel {
+                let shared = h2.clone();
+                entry.expires = Instant::now() + IDLE;
+                idle.entries.push_back(entry);
+                return Some(Channel::Two(shared));
+            }
+            return Some(entry.channel);
         }
-        if let Channel::Two(ref h2) = entry.channel {
-            let shared = h2.clone();
-            entry.expires = Instant::now() + IDLE;
-            idle.entries.push_back(entry);
-            Some(Channel::Two(shared))
-        } else {
-            Some(entry.channel)
-        }
+        None
     }
 
     pub fn put(self: &Arc<Self>, route: Arc<Route>, channel: Channel) {

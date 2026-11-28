@@ -89,6 +89,7 @@ class DownloadManager {
         imageSize: imageSize,
         onProgress: onProgress,
         onBytes: _speedReporter(onSpeed),
+        cancelToken: cancelToken,
       );
       return DownloadResult(imagePaths: paths, provenance: 'direct');
     }
@@ -259,6 +260,7 @@ class DownloadManager {
       } on DownloadInterrupt {
         rethrow; // 取消/暂停:立即中止,不做回退降级
       } catch (e, st) {
+        if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
         Diagnostics.log('warning', 'download', 'AAH失败，尝试下一种下载方式',
             error: e, stackTrace: st);
         errors.add(e);
@@ -271,6 +273,7 @@ class DownloadManager {
     } on DownloadInterrupt {
       rethrow;
     } catch (e, st) {
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
       Diagnostics.log('warning', 'download', '官方归档失败，尝试下一种下载方式',
           error: e, stackTrace: st);
       errors.add(e);
@@ -284,11 +287,13 @@ class DownloadManager {
         imageSize: imageSize,
         onProgress: onProgress,
         onBytes: _speedReporter(onSpeed),
+        cancelToken: cancelToken,
       );
       return DownloadResult(imagePaths: paths, provenance: 'direct');
     } on DownloadInterrupt {
       rethrow;
     } catch (e) {
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
       errors.add(e);
     }
     throw StateError('归档自动回退链全部失败(AAH → 官方归档 → 直下): ${errors.last}');
@@ -320,6 +325,7 @@ class DownloadManager {
           key: key.key,
           galleryId: u.gid,
           galleryKey: meta.token,
+          cancelToken: cancelToken,
         );
         url = parsed.downloadUrl(dltype);
         await _writeResumeUrl(statePath, u, meta, url);
@@ -337,6 +343,7 @@ class DownloadManager {
       } on DownloadInterrupt {
         rethrow;
       } catch (_) {
+        if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
         // 内部断流重试已经耗尽或链接过期：重新向 AAH 请求链接一次。
         // 先移除已确认失效的旧链接；若重新解析也失败，下次重试应直接
         // parse，而不是再次请求这个旧地址。分片仍保留供新链接 Range。
@@ -346,6 +353,7 @@ class DownloadManager {
           galleryId: u.gid,
           galleryKey: meta.token,
           force: true,
+          cancelToken: cancelToken,
         );
         url = parsed.downloadUrl(dltype);
         await _writeResumeUrl(statePath, u, meta, url);
@@ -463,11 +471,13 @@ class DownloadManager {
         imageSize: imageSize,
         onProgress: onProgress,
         onBytes: _speedReporter(onSpeed),
+        cancelToken: cancelToken,
       );
       return DownloadResult(imagePaths: paths, provenance: 'direct');
     } on DownloadInterrupt {
       rethrow; // 取消/暂停:立即中止,不做回退降级
     } catch (e) {
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
       errors.add(e);
     }
 
@@ -484,6 +494,7 @@ class DownloadManager {
       } on DownloadInterrupt {
         rethrow; // 取消/暂停:立即中止,不做回退降级
       } catch (e) {
+        if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
         errors.add(e);
       }
     }
@@ -495,6 +506,7 @@ class DownloadManager {
     } on DownloadInterrupt {
       rethrow;
     } catch (e) {
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
       errors.add(e);
     }
 

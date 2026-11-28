@@ -6,6 +6,7 @@
 ///  - [onBytes] 上报字节进度(任务进度条用)。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -15,6 +16,7 @@ import 'package:html/parser.dart' as html_parser;
 
 import '../client/adaptive_source.dart';
 import '../client/limiter.dart';
+import '../client/request_cancellation.dart';
 import '../client/session.dart';
 import '../client/url_policy.dart';
 import '../models.dart';
@@ -158,7 +160,7 @@ class OfficialArchiver {
           if (!isAllowedImageUri(next)) {
             throw OfficialArchiveException('官方归档重定向到了非预期地址: $next');
           }
-          await limiter.acquire();
+          await limiter.acquire(cancelToken: cancelToken);
           current = await _get(
             next,
             _headersFor(session, next),
@@ -274,7 +276,7 @@ class OfficialArchiver {
   }) async {
     for (var attempt = 0; attempt < maxPrepareAttempts; attempt++) {
       if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
-      await limiter.acquire();
+      await limiter.acquire(cancelToken: cancelToken);
       final response = await _post(
         initial,
         FormData.fromMap({
@@ -327,7 +329,7 @@ class OfficialArchiver {
       if (!isAllowedEhSiteUri(pageUri)) {
         throw OfficialArchiveException('官方归档下载页地址不在 EH/EX HTTPS 白名单内');
       }
-      await limiter.acquire();
+      await limiter.acquire(cancelToken: cancelToken);
       final page =
           await _get(pageUri, _headersFor(session, pageUri), 0, cancelToken);
       if (page.statusCode != 200) {
@@ -380,10 +382,21 @@ class OfficialArchiver {
       return;
     }
     if (token.isCancelled) throw const DownloadInterrupt();
-    await Future.any<void>([
-      Future<void>.delayed(delay),
-      token.whenCancel.then<void>((_) => throw const DownloadInterrupt()),
-    ]);
+    await withRequestCancellation(token, (request) async {
+      final done = Completer<void>();
+      final timer = Timer(delay, () {
+        if (!done.isCompleted) done.complete();
+      });
+      try {
+        await Future.any<void>([
+          done.future,
+          if (request != null)
+            request.whenCancel.then<void>((_) => throw const DownloadInterrupt()),
+        ]);
+      } finally {
+        timer.cancel();
+      }
+    });
   }
 
   Future<void> _discardInvalidPart(File part) async {

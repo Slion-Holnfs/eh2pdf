@@ -1,4 +1,5 @@
 import 'vault_fixture.dart';
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -262,4 +263,297 @@ void main() {
       await tmp.delete(recursive: true);
     }
   });
+
+  test('直下多图并发不因账号 3 秒限速器退化为串行', () async {
+    final tmp = await Directory.systemTemp.createTemp('eh2pdf_direct_par_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final adapter = _ConcurrentDirectAdapter(pageCount: 4);
+    final client = EhClient(
+      session: EhSession(),
+      // 模拟真实账号默认的 3 秒限速器：此前会强制所有直下 worker 串行等待 3 秒。
+      limiter: RateLimiter(minInterval: const Duration(seconds: 3)),
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+    const meta = GalleryMeta(
+      gid: 200001,
+      token: 'token12345',
+      site: EhSite.ehentai,
+      title: 'parallel',
+      filecount: 4,
+    );
+    final url =
+        ParsedUrl(site: EhSite.ehentai, gid: 200001, token: 'token12345');
+    final watch = Stopwatch()..start();
+    final paths = await DirectDownloader(
+      client: client,
+      concurrency: 4,
+      retries: 1,
+      pageDelayMinMs: 1000,
+      pageDelayMaxMs: 2000,
+    ).downloadAll(url, meta, tmp.path);
+    watch.stop();
+    expect(paths, hasLength(4));
+    expect(adapter.maxActiveImages, greaterThanOrEqualTo(3),
+        reason: '多路并发直下应同时下载多张图片');
+    expect(watch.elapsed, lessThan(const Duration(seconds: 3)),
+        reason: '不应被 3 秒账号串行限速器拉长到 10 秒以上');
+  });
+
+  test('直下节点异常(reParse)时携带 nl reloadKey 切换节点并成功', () async {
+    final tmp = await Directory.systemTemp.createTemp('eh2pdf_direct_nl_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final adapter = _ReloadKeyAdapter();
+    final client = EhClient(
+      session: EhSession(),
+      limiter: RateLimiter(minInterval: Duration.zero),
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+    final paths = await DirectDownloader(
+      client: client,
+      concurrency: 1,
+      retries: 2,
+      pageDelayMs: 0,
+    ).downloadAll(_url, _meta, tmp.path);
+    expect(paths, hasLength(1));
+    expect(await File(paths.single).readAsBytes(), _SizeAndTlsAdapter.image);
+    expect(adapter.nlValues, [null, '26515-496555']);
+  });
+
+  test('单 worker 致命失败立即取消同组其余 worker 并抛出首个真实错误', () async {
+    final tmp = await Directory.systemTemp.createTemp('eh2pdf_direct_abort_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final adapter = _SiblingAbortAdapter();
+    final client = EhClient(
+      session: EhSession(),
+      limiter: RateLimiter(minInterval: Duration.zero),
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+    const meta = GalleryMeta(
+      gid: 200002,
+      token: 'token12345',
+      site: EhSite.ehentai,
+      title: 'abort',
+      filecount: 3,
+    );
+    final url =
+        ParsedUrl(site: EhSite.ehentai, gid: 200002, token: 'token12345');
+    await expectLater(
+      DirectDownloader(
+        client: client,
+        concurrency: 3,
+        retries: 1,
+        pageDelayMs: 0,
+      ).downloadAll(url, meta, tmp.path).timeout(const Duration(seconds: 2)),
+      throwsA(isA<EHParseException>()),
+    );
+    expect(adapter.siblingCancelled, greaterThanOrEqualTo(1));
+  });
+
+  test('超大图片响应立即中止底层流，不耗尽带宽读完响应体', () async {
+    final tmp = await Directory.systemTemp.createTemp('eh2pdf_direct_huge_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final adapter = _OversizedImageAdapter();
+    final client = EhClient(
+      session: EhSession(),
+      limiter: RateLimiter(minInterval: Duration.zero),
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+    await expectLater(
+      DirectDownloader(
+        client: client,
+        concurrency: 1,
+        retries: 1,
+        pageDelayMs: 0,
+      ).downloadAll(_url, _meta, tmp.path).timeout(const Duration(seconds: 2)),
+      throwsStateError,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(adapter.delivered, lessThan(8));
+  });
+
+  test('直下图页收集或解析被取消时统一抛出 DownloadInterrupt', () async {
+    final tmp = await Directory.systemTemp.createTemp('eh2pdf_direct_cancel_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final token = CancelToken();
+    final adapter = _CancelDuringCollectAdapter(token);
+    final client = EhClient(
+      session: EhSession(),
+      limiter: RateLimiter(minInterval: Duration.zero),
+      cancelToken: token,
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+    await expectLater(
+      DirectDownloader(
+        client: client,
+        concurrency: 1,
+        retries: 1,
+        pageDelayMs: 0,
+        cancelToken: token,
+      ).downloadAll(_url, _meta, tmp.path),
+      throwsA(isA<DownloadInterrupt>()),
+    );
+  });
+}
+
+class _ConcurrentDirectAdapter implements HttpClientAdapter {
+  _ConcurrentDirectAdapter({required this.pageCount});
+
+  final int pageCount;
+  int activeImages = 0;
+  int maxActiveImages = 0;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    final uri = options.uri;
+    if (uri.host == 'e-hentai.org' && uri.path.startsWith('/g/')) {
+      final links = [
+        for (var i = 1; i <= pageCount; i++)
+          '<a href="https://e-hentai.org/s/aaaaaaaaaa/200001-$i">p$i</a>',
+      ].join('\n');
+      return ResponseBody.fromString(links, 200);
+    }
+    if (uri.host == 'e-hentai.org' && uri.path.startsWith('/s/')) {
+      final page = uri.path.split('-').last;
+      return ResponseBody.fromString(
+          '<img id="img" src="https://ehgt.org/r/p$page.png" />', 200);
+    }
+    if (uri.host == 'ehgt.org') {
+      activeImages++;
+      if (activeImages > maxActiveImages) maxActiveImages = activeImages;
+      try {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        return ResponseBody.fromBytes(_SizeAndTlsAdapter.image, 200);
+      } finally {
+        activeImages--;
+      }
+    }
+    return ResponseBody.fromString('not found', 404);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _ReloadKeyAdapter implements HttpClientAdapter {
+  final nlValues = <String?>[];
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    final uri = options.uri;
+    if (uri.host == 'e-hentai.org' && uri.path.startsWith('/g/')) {
+      return ResponseBody.fromString(
+          '<a href="https://e-hentai.org/s/aaaaaaaaaa/123456-1">p1</a>', 200);
+    }
+    if (uri.host == 'e-hentai.org' && uri.path.startsWith('/s/')) {
+      final nl = uri.queryParameters['nl'];
+      nlValues.add(nl);
+      final imgUrl = nl == null
+          ? 'https://ehgt.org/r/bad-node.png'
+          : 'https://ehgt.org/r/good-node.png';
+      return ResponseBody.fromString('''
+        <img id="img" src="$imgUrl" />
+        <a id="loadfail" onclick="return nl('26515-496555')">reload</a>
+      ''', 200);
+    }
+    if (uri.path == '/r/bad-node.png') {
+      return ResponseBody.fromString(
+          'Downloading original files or invalid key: Invalid token', 200);
+    }
+    if (uri.path == '/r/good-node.png') {
+      return ResponseBody.fromBytes(_SizeAndTlsAdapter.image, 200);
+    }
+    return ResponseBody.fromString('not found', 404);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _SiblingAbortAdapter implements HttpClientAdapter {
+  int siblingCancelled = 0;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    final uri = options.uri;
+    if (uri.host == 'e-hentai.org' && uri.path.startsWith('/g/')) {
+      return ResponseBody.fromString('''
+        <a href="https://e-hentai.org/s/aaaaaaaaaa/200002-1">p1</a>
+        <a href="https://e-hentai.org/s/aaaaaaaaaa/200002-2">p2</a>
+        <a href="https://e-hentai.org/s/aaaaaaaaaa/200002-3">p3</a>
+      ''', 200);
+    }
+    if (uri.host == 'e-hentai.org' && uri.path.endsWith('-1')) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      return ResponseBody.fromString(
+          '<img id="img" src="https://ehgt.org/g/509.gif" />', 200);
+    }
+    if (uri.host == 'e-hentai.org' && uri.path.startsWith('/s/')) {
+      final gate = Completer<void>();
+      cancelFuture?.then((_) {
+        siblingCancelled++;
+        if (!gate.isCompleted) gate.complete();
+      });
+      await gate.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+      throw DioException.requestCancelled(
+          requestOptions: options, reason: 'sibling aborted');
+    }
+    return ResponseBody.fromString('not found', 404);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _OversizedImageAdapter implements HttpClientAdapter {
+  int delivered = 0;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    final uri = options.uri;
+    if (uri.host == 'e-hentai.org' && uri.path.startsWith('/g/')) {
+      return ResponseBody.fromString(
+          '<a href="https://e-hentai.org/s/aaaaaaaaaa/123456-1">p1</a>', 200);
+    }
+    if (uri.host == 'e-hentai.org' && uri.path.startsWith('/s/')) {
+      return ResponseBody.fromString(
+          '<img id="img" src="https://ehgt.org/r/huge.png" />', 200);
+    }
+    return ResponseBody(
+      (() async* {
+        for (var i = 0; i < 1000; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          delivered++;
+          yield Uint8List.fromList(_SizeAndTlsAdapter.image);
+        }
+      })(),
+      200,
+      headers: {
+        'content-length': ['${(2 << 30) + 1}'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _CancelDuringCollectAdapter implements HttpClientAdapter {
+  _CancelDuringCollectAdapter(this.token);
+
+  final CancelToken token;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    token.cancel('user cancelled');
+    throw DioException.requestCancelled(
+        requestOptions: options, reason: 'user cancelled');
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

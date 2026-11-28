@@ -43,6 +43,11 @@ type BoxIo = Box<dyn Socket>;
 
 const MAX_HEADERS_SIZE: usize = 10 * 1024 * 1024;
 const H1_READ: usize = 48 * 1024;
+// Bound HTTP/2 flow-control windows so concurrent image downloads on one
+// multiplexed connection are not throttled to h2's 64 KiB default while
+// keeping in-flight buffering predictable on mobile devices.
+const H2_STREAM_WINDOW: u32 = 512 * 1024;
+const H2_CONNECTION_WINDOW: u32 = 4 * 1024 * 1024;
 // http::HeaderMap stores at most 24,576 distinct keys. Stay inside its
 // representable range even when every wire field has a different name.
 const MAX_HEADERS: usize = 24_576;
@@ -278,9 +283,11 @@ impl Transport {
 
     async fn http2(&self, stream: BoxIo) -> Result<Channel, Event> {
         let (sender, driver) = http2::Builder::new(TokioExecutor::new())
-            // A peer can deliver a full Dart read in one DATA frame. Stream
-            // and connection windows still bound what it can send ahead.
+            // A peer can deliver a full Dart read in one DATA frame while
+            // bounded stream and connection windows sustain concurrent fetches.
             .max_frame_size(crate::exchange::CHUNK as u32)
+            .initial_stream_window_size(H2_STREAM_WINDOW)
+            .initial_connection_window_size(H2_CONNECTION_WINDOW)
             .timer(TokioTimer::new())
             .max_header_list_size(MAX_HEADERS_SIZE as u32)
             .handshake(TokioIo::new(stream))

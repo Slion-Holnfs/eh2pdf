@@ -313,7 +313,7 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
                   ValueListenableBuilder<HomeSettings>(
                     valueListenable: AppState.instance.homeSettingsListenable,
                     builder: (_, settings, _) => Text(
-                      '将按首页设置入队：${settings.label}',
+                      '将按首页导出设置入队：${settings.exportLabel}',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: cs.onSurfaceVariant,
                       ),

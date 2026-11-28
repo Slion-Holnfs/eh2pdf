@@ -7,7 +7,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:ffi/ffi.dart';
 
 import 'source_redirects.dart';
 
@@ -40,43 +39,40 @@ enum _Event {
   resetError,
 }
 
-// Match the SDK type of NativeApi.postCObject. Client and request tokens
-// point to C-owned opaque handles understood only by this native library.
+// NativeFinalizer carries the machine-word registry ID as an opaque cookie.
 typedef _Post = Int8 Function(Int64, Pointer<Dart_CObject>);
 typedef _Release = Void Function(Pointer<Void>);
 
-@Native<
-  Pointer<Void> Function(
-    Pointer<Utf8>,
-    Pointer<NativeFunction<_Post>>,
-    Pointer<Uint8>,
-    IntPtr,
-  )
->(symbol: 'eh_http_open_v3', assetId: _asset)
-external Pointer<Void> _open(
-  Pointer<Utf8> setting,
+@Native<Pointer<Void> Function()>(
+  symbol: 'eh_http_reserve_v4',
+  assetId: _asset,
+  isLeaf: true,
+)
+external Pointer<Void> _reserve();
+
+@Native<Pointer<Uint8> Function(Pointer<Void>, IntPtr, Bool)>(
+  symbol: 'eh_http_buffer_v4',
+  assetId: _asset,
+)
+external Pointer<Uint8> _buffer(Pointer<Void> token, int length, bool upload);
+
+@Native<Bool Function(Pointer<Void>, Pointer<NativeFunction<_Post>>, IntPtr)>(
+  symbol: 'eh_http_open_v4',
+  assetId: _asset,
+)
+external bool _open(
+  Pointer<Void> token,
   Pointer<NativeFunction<_Post>> post,
-  Pointer<Uint8> userAgent,
-  int length,
+  int settingLength,
 );
 
 @Native<
-  Pointer<Void> Function(
-    Pointer<Void>,
-    Int64,
-    Pointer<Uint8>,
-    IntPtr,
-    Uint8,
-    Int64,
-    Int64,
-    Int64,
-  )
->(symbol: 'eh_http_start_v3', assetId: _asset)
-external Pointer<Void> _start(
+  Bool Function(Pointer<Void>, Pointer<Void>, Int64, Uint8, Int64, Int64, Int64)
+>(symbol: 'eh_http_start_v4', assetId: _asset)
+external bool _start(
+  Pointer<Void> token,
   Pointer<Void> client,
   int port,
-  Pointer<Uint8> metadata,
-  int length,
   int flags,
   int connectMicros,
   int sendMicros,
@@ -84,31 +80,38 @@ external Pointer<Void> _start(
 );
 
 @Native<Void Function(Pointer<Void>)>(
-  symbol: 'eh_http_read_v3',
+  symbol: 'eh_http_read_v4',
   assetId: _asset,
 )
 external void _read(Pointer<Void> request);
 
-@Native<Void Function(Pointer<Void>, Pointer<Uint8>, Int)>(
-  symbol: 'eh_http_upload_v3',
+@Native<Void Function(Pointer<Void>, IntPtr)>(
+  symbol: 'eh_http_upload_v4',
   assetId: _asset,
 )
-external void _upload(Pointer<Void> request, Pointer<Uint8> data, int length);
+external void _upload(Pointer<Void> request, int length);
 
-@Native<Void Function(Pointer<Void>)>(
-  symbol: 'eh_http_cancel_v3',
-  assetId: _asset,
-)
+@Native<_Release>(symbol: 'eh_http_cancel_v4', assetId: _asset)
 external void _cancel(Pointer<Void> request);
 
-@Native<_Release>(symbol: 'eh_http_finalize_client_v3', assetId: _asset)
+@Native<_Release>(symbol: 'eh_http_close_v4', assetId: _asset)
 external void _releaseClient(Pointer<Void> client);
 
-@Native<_Release>(symbol: 'eh_http_finalize_request_v3', assetId: _asset)
-external void _releaseRequest(Pointer<Void> request);
-
-@Native<_Release>(symbol: 'eh_http_finish_v3', assetId: _asset)
+@Native<_Release>(symbol: 'eh_http_finish_v4', assetId: _asset)
 external void _finishRequest(Pointer<Void> request);
+
+Pointer<Void> _attach(Finalizable owner, NativeFinalizer finalizer) {
+  final token = _reserve();
+  if (token == nullptr) throw StateError('HTTP handle IDs exhausted');
+  finalizer.attach(owner, token, detach: owner);
+  return token;
+}
+
+Uint8List _inputBuffer(Pointer<Void> token, int length, {bool upload = false}) {
+  final buffer = _buffer(token, length, upload);
+  if (buffer == nullptr) throw StateError('Could not allocate HTTP input');
+  return buffer.asTypedList(length);
+}
 
 /// Parse a configured proxy, including the distinct manual and system defaults.
 Uri normalizeHttpProxy(String raw, {bool systemProxy = false}) {
@@ -143,7 +146,11 @@ Uri normalizeHttpProxy(String raw, {bool systemProxy = false}) {
 /// verified TLS sessions and idle connections. Pass 'direct' to bypass the
 /// process proxy environment, or a URL to select one specific proxy.
 final class NativeHttpClientAdapter implements HttpClientAdapter, Finalizable {
-  NativeHttpClientAdapter({this.proxy, this.systemProxy = false, this.userAgent});
+  NativeHttpClientAdapter({
+    this.proxy,
+    this.systemProxy = false,
+    this.userAgent,
+  });
 
   final String? proxy;
   final bool systemProxy;
@@ -171,25 +178,18 @@ final class NativeHttpClientAdapter implements HttpClientAdapter, Finalizable {
 
   Pointer<Void> get _nativeClient {
     if (_client == nullptr) {
+      final setting = utf8.encode(_setting);
       final ua = utf8.encode(userAgent ?? _defaultAgent);
-      _client = using((a) {
-        final bytes = a<Uint8>(ua.length + 1);
-        bytes.asTypedList(ua.length).setAll(0, ua);
-        return _open(
-          _setting.toNativeUtf8(allocator: a),
-          NativeApi.postCObject,
-          bytes,
-          ua.length,
-        );
-      });
-      if (_client == nullptr) {
-        throw const FormatException('Invalid HTTP proxy configuration');
-      }
+      _client = _attach(this, _finalizer);
       try {
-        _finalizer.attach(this, _client, detach: this);
+        _inputBuffer(_client, setting.length + ua.length)
+          ..setAll(0, setting)
+          ..setAll(setting.length, ua);
+        if (!_open(_client, NativeApi.postCObject, setting.length)) {
+          throw const FormatException('Invalid HTTP proxy configuration');
+        }
       } catch (_) {
-        _releaseClient(_client);
-        _client = nullptr;
+        _closeNative();
         rethrow;
       }
     }
@@ -243,8 +243,8 @@ final class NativeHttpClientAdapter implements HttpClientAdapter, Finalizable {
 
   void _closeNative() {
     if (_client != nullptr) {
-      _finalizer.detach(this);
       _releaseClient(_client);
+      _finalizer.detach(this);
       _client = nullptr;
     }
   }
@@ -294,7 +294,7 @@ final class _Exchange implements Finalizable {
         ..onResume = _requestRead
         ..onCancel = _discard);
   static final _finalizer = NativeFinalizer(
-    Native.addressOf<NativeFunction<_Release>>(_releaseRequest),
+    Native.addressOf<NativeFunction<_Release>>(_cancel),
   );
   late final _port = RawReceivePort(
     Zone.current.bindUnaryCallbackGuarded(_event),
@@ -313,27 +313,21 @@ final class _Exchange implements Finalizable {
   ) {
     try {
       final spec = _metadata(resolved);
-      final bytes = malloc<Uint8>(spec.length);
-      try {
-        bytes.asTypedList(spec.length).setAll(0, spec);
-        _handle = _start(
-          client,
-          _port.sendPort.nativePort,
-          bytes,
-          spec.length,
-          (source == null ? 0 : 1) |
-              (options.persistentConnection ? 2 : 0) |
-              (options.preserveHeaderCase ? 4 : 0),
-          options.connectTimeout?.inMicroseconds ?? 0,
-          options.sendTimeout?.inMicroseconds ?? 0,
-          options.receiveTimeout?.inMicroseconds ?? 0,
-        );
-      } finally {
-        malloc.free(bytes);
-      }
-      if (_handle == nullptr)
+      _handle = _attach(this, _finalizer);
+      _inputBuffer(_handle, spec.length).setAll(0, spec);
+      if (!_start(
+        _handle,
+        client,
+        _port.sendPort.nativePort,
+        (source == null ? 0 : 1) |
+            (options.persistentConnection ? 2 : 0) |
+            (options.preserveHeaderCase ? 4 : 0),
+        options.connectTimeout?.inMicroseconds ?? 0,
+        options.sendTimeout?.inMicroseconds ?? 0,
+        options.receiveTimeout?.inMicroseconds ?? 0,
+      )) {
         throw StateError('The HTTP adapter has been closed');
-      _finalizer.attach(this, _handle, detach: this);
+      }
       if (cancelFuture != null) {
         final weak = WeakReference(this);
         cancelFuture.then((_) => weak.target?.cancel());
@@ -555,7 +549,7 @@ final class _Exchange implements Finalizable {
       final input = _input ??= StreamIterator(source!);
       while (_chunk == null) {
         if (!await input.moveNext()) {
-          if (!_finished) _upload(_handle, nullptr, 0);
+          if (!_finished) _upload(_handle, 0);
           return;
         }
         if (_finished) return;
@@ -563,13 +557,12 @@ final class _Exchange implements Finalizable {
       }
       final chunk = _chunk!;
       final length = math.min(chunk.length - _offset, _chunkSize);
-      final buffer = malloc<Uint8>(length);
-      try {
-        buffer.asTypedList(length).setRange(0, length, chunk, _offset);
-        _upload(_handle, buffer, length);
-      } finally {
-        malloc.free(buffer);
-      }
+      _inputBuffer(
+        _handle,
+        length,
+        upload: true,
+      ).setRange(0, length, chunk, _offset);
+      _upload(_handle, length);
       _offset += length;
       if (_offset == chunk.length) {
         _chunk = null;
@@ -610,8 +603,8 @@ final class _Exchange implements Finalizable {
     _finished = true;
     _port.close();
     if (_handle != nullptr) {
-      _finalizer.detach(this);
       _finishRequest(_handle);
+      _finalizer.detach(this);
       _handle = nullptr;
     }
     _input?.cancel().ignore();

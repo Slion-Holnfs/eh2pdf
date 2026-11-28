@@ -182,12 +182,12 @@ impl Exchange {
         self.demand.notified().await;
     }
 
-    pub(crate) fn supply(&self, data: &[u8], valid: bool) {
+    pub(crate) fn supply(&self, data: Vec<u8>, valid: bool) {
         if !valid || data.len() > CHUNK {
             self.stop(Event::RequestError);
         } else if let Some(tx) = self.upload.get() {
             if let Ok(permit) = tx.try_reserve() {
-                permit.send(Bytes::copy_from_slice(data));
+                permit.send(Bytes::from(data));
             }
         }
     }

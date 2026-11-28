@@ -7,8 +7,9 @@ mod wire;
 
 use exchange::{Exchange, Timeouts};
 use safer_ffi::prelude::*;
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use tokio::runtime::Runtime;
 use transport::Transport;
@@ -44,18 +45,14 @@ struct Client {
 
 #[derive(Default)]
 struct Handles {
-    next: u64,
-    clients: HashMap<u64, Arc<Client>>,
-    requests: HashMap<u64, Arc<Exchange>>,
+    clients: HashMap<usize, Arc<Client>>,
+    requests: HashMap<usize, Arc<Exchange>>,
+    // Only the owning Dart isolate writes a prepared buffer. A backend worker
+    // receives ownership after the isolate returns to open/start/upload.
+    inputs: HashMap<usize, Vec<u8>>,
 }
 
-impl Handles {
-    fn id(&mut self) -> Option<u64> {
-        self.next = self.next.checked_add(1)?;
-        Some(self.next)
-    }
-}
-
+static LAST_ID: AtomicUsize = AtomicUsize::new(0);
 static HANDLES: LazyLock<Mutex<Handles>> = LazyLock::new(Mutex::default);
 static RUNTIME: LazyLock<Option<Runtime>> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
@@ -68,58 +65,89 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-fn request(id: u64) -> Option<Arc<Exchange>> {
+fn request(id: usize) -> Option<Arc<Exchange>> {
     lock(&HANDLES).requests.get(&id).cloned()
 }
 
 #[ffi_export]
-fn eh_rs_http_open(
-    post: PostBytes,
-    vm: VmPost,
-    setting: c_slice::Ref<'_, u8>,
-    agent: c_slice::Ref<'_, u8>,
-) -> u64 {
+fn eh_rs_http_reserve() -> usize {
+    // A reserved ID owns no memory and can be abandoned before attachment.
+    // Never recycle it: a delayed VM finalizer must not affect another request.
+    LAST_ID
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_or(0, |previous| previous + 1)
+}
+
+#[ffi_export]
+fn eh_rs_http_buffer(id: usize, length: usize, upload: bool) -> *mut u8 {
+    if id == 0 || length > i32::MAX as usize || (upload && length > exchange::CHUNK) {
+        return std::ptr::null_mut();
+    }
+    let mut handles = lock(&HANDLES);
+    if upload != handles.requests.contains_key(&id) || handles.clients.contains_key(&id) {
+        return std::ptr::null_mut();
+    }
+    let Entry::Vacant(slot) = handles.inputs.entry(id) else {
+        return std::ptr::null_mut();
+    };
+    let mut data = Vec::new();
+    if data.try_reserve_exact(length).is_err() {
+        return std::ptr::null_mut();
+    }
+    data.resize(length, 0);
+    // Moving the Vec into the registry preserves its allocation. It stays
+    // there until this isolate submits the buffer or its finalizer runs.
+    let ptr = data.as_mut_ptr();
+    slot.insert(data);
+    ptr
+}
+
+#[ffi_export]
+fn eh_rs_http_open(id: usize, post: PostBytes, vm: VmPost, setting_length: usize) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
+        let input = lock(&HANDLES).inputs.remove(&id)?;
+        let (setting, agent) = input.split_at_checked(setting_length)?;
+        let setting = std::str::from_utf8(setting).ok()?;
         RUNTIME.as_ref()?;
-        let setting = std::str::from_utf8(setting.as_slice()).ok()?;
         let client = Arc::new(Client {
             transport: Transport::new(setting).ok()?,
-            agent: agent.as_slice().to_vec(),
+            agent: agent.to_vec(),
             callbacks: Callbacks { post, vm },
         });
-        let mut handles = lock(&HANDLES);
-        let id = handles.id()?;
-        handles.clients.insert(id, client);
-        Some(id)
+        match lock(&HANDLES).clients.entry(id) {
+            Entry::Vacant(slot) => {
+                slot.insert(client);
+                Some(())
+            }
+            Entry::Occupied(_) => None,
+        }
     }))
     .ok()
     .flatten()
-    .unwrap_or(0)
+    .is_some()
 }
 
 #[ffi_export]
 fn eh_rs_http_start(
-    client_id: u64,
+    id: usize,
+    client_id: usize,
     port: i64,
-    data: c_slice::Ref<'_, u8>,
     flags: u8,
     connect: i64,
     send: i64,
     read: i64,
-) -> u64 {
+) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
         let runtime = RUNTIME.as_ref()?;
-        let (id, client, exchange) = {
+        let (client, exchange, owned) = {
             let mut handles = lock(&HANDLES);
+            let owned = handles.inputs.remove(&id)?;
             let client = handles.clients.get(&client_id)?.clone();
-            let id = handles.id()?;
+            let Entry::Vacant(slot) = handles.requests.entry(id) else { return None; };
             let exchange = Arc::new(Exchange::new(port, client.callbacks));
-            handles.requests.insert(id, exchange.clone());
-            (id, client, exchange)
+            slot.insert(exchange.clone());
+            (client, exchange, owned)
         };
-        // Dart releases its allocation immediately on return. All request fields
-        // and credentials used on another thread must already be owned by Rust.
-        let owned = data.as_slice().to_vec();
         runtime.spawn(async move {
             use futures_util::FutureExt;
             let work = exchange.serve(&client, owned, flags, Timeouts::new(connect, send, read));
@@ -134,13 +162,17 @@ fn eh_rs_http_start(
             exchange.stop(Event::Cancelled);
             lock(&HANDLES).requests.remove(&id);
         });
-        Some(id)
-    })).ok().flatten().unwrap_or(0)
+        Some(())
+    })).ok().flatten().is_some()
 }
 
 #[ffi_export]
-fn eh_rs_http_close(id: u64) {
-    let client = lock(&HANDLES).clients.remove(&id);
+fn eh_rs_http_close(id: usize) {
+    let client = {
+        let mut handles = lock(&HANDLES);
+        handles.inputs.remove(&id);
+        handles.clients.remove(&id)
+    };
     if let (Some(client), Some(runtime)) = (client, RUNTIME.as_ref()) {
         runtime.spawn(async move {
             client.transport.close_idle();
@@ -149,31 +181,45 @@ fn eh_rs_http_close(id: u64) {
 }
 
 #[ffi_export]
-fn eh_rs_http_finish(id: u64) {
-    if let Some(exchange) = request(id) {
+fn eh_rs_http_finish(id: usize) {
+    if let Some(exchange) = release_input(id) {
         exchange.detach();
     }
 }
 
+fn release_input(id: usize) -> Option<Arc<Exchange>> {
+    let mut handles = lock(&HANDLES);
+    handles.inputs.remove(&id);
+    handles.requests.get(&id).cloned()
+}
+
 #[ffi_export]
-fn eh_rs_http_cancel(id: u64) {
-    if let Some(exchange) = request(id) {
+fn eh_rs_http_cancel(id: usize) {
+    if let Some(exchange) = release_input(id) {
         exchange.detach();
         exchange.stop(Event::Cancelled);
     }
 }
 
 #[ffi_export]
-fn eh_rs_http_read(id: u64) {
+fn eh_rs_http_read(id: usize) {
     if let Some(exchange) = request(id) {
         exchange.read();
     }
 }
 
 #[ffi_export]
-fn eh_rs_http_upload(id: u64, bytes: c_slice::Ref<'_, u8>, valid: bool) {
-    if let Some(exchange) = request(id) {
-        exchange.supply(bytes.as_slice(), valid);
+fn eh_rs_http_upload(id: usize, length: usize) {
+    let (exchange, data) = {
+        let mut handles = lock(&HANDLES);
+        (
+            handles.requests.get(&id).cloned(),
+            handles.inputs.remove(&id).unwrap_or_default(),
+        )
+    };
+    if let Some(exchange) = exchange {
+        let valid = length == data.len();
+        exchange.supply(data, valid);
     }
 }
 
@@ -185,6 +231,26 @@ mod tests {
 
     extern "C" fn unused_vm(_: i64, _: *mut DartCObject) -> bool {
         true
+    }
+
+    #[test]
+    fn reservations_own_nothing_and_finalizers_discard_unsubmitted_inputs() {
+        let client = eh_rs_http_reserve();
+        let request = eh_rs_http_reserve();
+        assert_ne!(client, 0);
+        assert_ne!(client, request);
+        assert!(!lock(&HANDLES).clients.contains_key(&client));
+        assert!(!lock(&HANDLES).requests.contains_key(&request));
+        assert!(!lock(&HANDLES).inputs.contains_key(&client));
+        assert!(!lock(&HANDLES).inputs.contains_key(&request));
+        assert!(eh_rs_http_buffer(request, exchange::CHUNK + 1, true).is_null());
+        assert!(!eh_rs_http_buffer(client, 8, false).is_null());
+        assert!(!eh_rs_http_buffer(request, 64 * 1024, false).is_null());
+        assert!(eh_rs_http_buffer(request, 8, false).is_null());
+        eh_rs_http_close(client);
+        eh_rs_http_cancel(request);
+        assert!(!lock(&HANDLES).inputs.contains_key(&client));
+        assert!(!lock(&HANDLES).inputs.contains_key(&request));
     }
     static ENTERED: LazyLock<Barrier> = LazyLock::new(|| Barrier::new(2));
     static RELEASE: LazyLock<Barrier> = LazyLock::new(|| Barrier::new(2));

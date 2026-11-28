@@ -1,6 +1,6 @@
 # EH To PDF
 
-EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端与共享核心库。当前应用版本为 `1.12.7+48`。
+EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端与共享核心库。当前应用版本为 `1.12.8+49`。
 
 支持 Android、Linux 和 Windows。Linux 可构建 AppImage；Windows 工程已纳入仓库，但需在 Windows 主机上构建。
 

@@ -48,6 +48,7 @@ class _HomePageState extends State<HomePage> {
   bool _pickingFolder = false;
   VeneraSource? _selectedSource;
   List<VeneraSource> _recentSources = const [];
+  StreamSubscription<({VeneraSource source, String message})>? _dailyNoticeSub;
 
   HomeSettings get _home => AppState.instance.homeSettings;
   bool get _hasActiveSource => _selectedSource != null;
@@ -62,10 +63,13 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     AppState.instance.addListener(_onState);
     _refreshRecentSources(notify: false);
+    _subscribeDailyNotices();
   }
 
   @override
   void dispose() {
+    unawaited(_dailyNoticeSub?.cancel());
+    _dailyNoticeSub = null;
     AppState.instance.removeListener(_onState);
     _mobileScrollController.dispose();
     super.dispose();
@@ -80,6 +84,24 @@ class _HomePageState extends State<HomePage> {
 
   void _snack(String msg) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  void _subscribeDailyNotices() {
+    try {
+      _dailyNoticeSub = VeneraLibrary.instance.dailyNotices.listen(
+        _onDailyNotice,
+      );
+    } catch (_) {
+      _dailyNoticeSub = null;
+    }
+  }
+
+  void _onDailyNotice(({VeneraSource source, String message}) notice) {
+    if (!mounted) return;
+    final message = notice.message.trim();
+    if (message.isEmpty) return;
+    final label = _sourceLabel(notice.source).trim();
+    _snack(label.isEmpty ? message : '$label：$message');
   }
 
   List<VeneraSource> _readRecentSources() {

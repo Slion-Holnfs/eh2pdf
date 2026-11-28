@@ -54,6 +54,11 @@ class Source extends ComicSource {
   key='$key';
   comic={loadInfo:id=>({title:id})};
   settings={language:{type:'switch',title:'语言设置',default:true},
+    testDraft:{type:'callback',title:'检查选项',buttonText:'读取草稿',callback:()=>{
+      UI.showDialog('确认读取','使用当前选择？',[{text:'确认读取草稿',callback:()=>{
+        UI.showMessage(this.loadSetting('language') ? '草稿已开启' : '草稿已关闭');
+      }}]);
+    }},
     ${adjustable
           ? "quality:{type:'select',title:'图片质量',default:800,options:[{value:800,text:'低 (800)'},{value:1200,text:'中 (1200)'},{value:1500,text:'高 (1500)'},{value:'',text:'原图'}]}"
           : count == 1
@@ -104,6 +109,27 @@ class Source extends ComicSource {
         findsNothing,
       );
       await tester.tap(find.text('语言设置'));
+      if (adjustable) {
+        await tester.tap(find.text('读取草稿'));
+        await waitFor(find.text('确认读取草稿'));
+        await tester.tap(find.text('确认读取草稿'));
+        await waitFor(find.text('草稿已关闭'));
+        for (
+          var i = 0;
+          i < 100 &&
+              find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+        final unsaved = await tester.runAsync(
+          () => VeneraLibrary.instance.settings(s),
+        );
+        expect(unsaved!['language']['value'], isTrue);
+      }
       await tester.tap(find.text('保存').first);
       await tester.pump();
       for (

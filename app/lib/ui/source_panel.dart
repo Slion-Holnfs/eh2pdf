@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/venera_library.dart';
 import '../state.dart';
@@ -1814,6 +1816,7 @@ class _SourcePanelState extends State<SourcePanel> {
   Widget _buildDetailsCard(ThemeData theme) {
     final cs = theme.colorScheme;
     final d = _details;
+    final encounterUrl = d?.encounterUrl;
     final fallbackBook = _currentDetailsFallbackBook;
     final headerBook = d ?? fallbackBook;
     return Container(
@@ -1884,6 +1887,98 @@ class _SourcePanelState extends State<SourcePanel> {
             ),
           ] else if (d != null) ...[
             const SizedBox(height: 8),
+            if (encounterUrl != null) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: cs.secondaryContainer,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: cs.outlineVariant.withAlpha(
+                      theme.brightness == Brightness.dark ? 72 : 110,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 18,
+                      color: cs.onSecondaryContainer,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '检测到 HentaiVerse 事件',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: cs.onSecondaryContainer,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            '点击后在外部浏览器中打开',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: cs.onSecondaryContainer.withAlpha(204),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: cs.onSecondaryContainer,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.maybeOf(context);
+                        String? failureMessage;
+                        try {
+                          final launched = await launchUrl(
+                            encounterUrl,
+                            mode: LaunchMode.externalApplication,
+                          );
+                          if (!launched) {
+                            failureMessage =
+                                '无法打开 HentaiVerse 链接，请检查系统浏览器设置';
+                          }
+                        } catch (error) {
+                          final message = error is PlatformException
+                              ? error.message?.trim()
+                              : null;
+                          final detail = message != null && message.isNotEmpty
+                              ? message
+                              : _errorText(error);
+                          failureMessage = '无法打开 HentaiVerse 链接：$detail';
+                        }
+                        if (failureMessage != null && mounted) {
+                          messenger
+                            ?..hideCurrentSnackBar()
+                            ..showSnackBar(
+                              SnackBar(content: Text(failureMessage)),
+                            );
+                        }
+                      },
+                      icon: const Icon(Icons.open_in_new, size: 16),
+                      label: const Text('打开'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
             if (d.chapters.isEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
@@ -3130,7 +3225,117 @@ class _WebLoginDialog extends StatelessWidget {
   }
 }
 
-enum _SettingKind { toggle, select, text }
+enum _SettingKind { toggle, select, text, callback }
+
+bool _sameSettingValue(dynamic a, dynamic b) => a == b;
+
+bool _looksLikeSensitiveValue(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return false;
+  final lower = trimmed.toLowerCase();
+  if (RegExp(
+    r'^[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s@]+:[^/\s@]+@',
+  ).hasMatch(trimmed)) {
+    return true;
+  }
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    const jsonSecretKeys = [
+      'password',
+      'passwd',
+      'pass',
+      'pwd',
+      'token',
+      'secret',
+      'cookie',
+      'session',
+      'auth',
+      'authorization',
+      'account',
+      'username',
+      'apikey',
+      'api_key',
+      'refresh_token',
+      'access_token',
+      'credential',
+    ];
+    for (final k in jsonSecretKeys) {
+      if (lower.contains('"$k"') || lower.contains("'$k'")) {
+        return true;
+      }
+    }
+  }
+  if (RegExp(
+    r'^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.',
+  ).hasMatch(trimmed)) {
+    return true;
+  }
+  if (lower.contains('ipb_pass_hash=') ||
+      lower.contains('igneous=') ||
+      lower.startsWith('bearer ')) {
+    return true;
+  }
+  return false;
+}
+
+bool _isSensitiveSetting(String key, String title, String value) {
+  if (_isPasswordFieldLabel(key) || _isPasswordFieldLabel(title)) {
+    return true;
+  }
+  final splitCamel = '$key $title'.replaceAllMapped(
+    RegExp(r'([a-z0-9])([A-Z])'),
+    (m) => '${m[1]} ${m[2]}',
+  );
+  final lower = splitCamel.toLowerCase();
+  const exactSubstrings = [
+    'password',
+    'passwd',
+    'passphrase',
+    'secret',
+    'token',
+    'cookie',
+    'session',
+    'credential',
+    'account',
+    'login',
+    'bearer',
+    'jwt',
+    'igneous',
+    'clearance',
+    'ticket',
+    'apikey',
+    'api key',
+    'api_key',
+    'api-key',
+    'private key',
+    'private_key',
+    'private-key',
+    'access key',
+    'access_key',
+    'access-key',
+    '密码',
+    '口令',
+    '令牌',
+    '密钥',
+    '秘钥',
+    '凭证',
+    '会话',
+    '授权',
+    '账号',
+    '账户',
+    '帐号',
+    '登录信息',
+  ];
+  for (final kw in exactSubstrings) {
+    if (lower.contains(kw)) return true;
+  }
+  if (RegExp(
+    r'(^|[\s_\-:：])(pass|pwd|sess|auth|oauth|authorization|creds)($|[\s_\-:：])',
+  ).hasMatch(lower)) {
+    return true;
+  }
+  return _looksLikeSensitiveValue(value);
+}
 
 class _SelectOption {
   const _SelectOption(this.value, this.label);
@@ -3146,8 +3351,16 @@ class _SettingEntry {
     required this.kind,
     this.options = const [],
     this.boolValue = false,
+    this.initialBoolValue = false,
     this.selectValue,
+    this.initialSelectValue,
     this.controller,
+    this.initialText = '',
+    this.validator,
+    this.sensitive = false,
+    this.obscureText = false,
+    this.buttonText,
+    this.description,
   });
 
   final String key;
@@ -3155,8 +3368,26 @@ class _SettingEntry {
   final _SettingKind kind;
   final List<_SelectOption> options;
   bool boolValue;
+  final bool initialBoolValue;
   dynamic selectValue;
+  final dynamic initialSelectValue;
   final TextEditingController? controller;
+  final String initialText;
+  final RegExp? validator;
+  String? validationError;
+  final bool sensitive;
+  bool obscureText;
+  final String? buttonText;
+  final String? description;
+
+  bool get isEditable => kind != _SettingKind.callback;
+
+  bool get isDirty => switch (kind) {
+    _SettingKind.toggle => boolValue != initialBoolValue,
+    _SettingKind.select => !_sameSettingValue(selectValue, initialSelectValue),
+    _SettingKind.text => (controller?.text ?? '') != initialText,
+    _SettingKind.callback => false,
+  };
 }
 
 class _SettingsDialog extends StatefulWidget {
@@ -3169,11 +3400,35 @@ class _SettingsDialog extends StatefulWidget {
 }
 
 class _SettingsDialogState extends State<_SettingsDialog> {
+  static const _validationBannerText = '请先修正格式不正确的配置项';
+
   List<_SettingEntry> _entries = const [];
   bool _loading = true;
   bool _saving = false;
+  bool _closing = false;
+  String? _runningActionKey;
+  CancelToken? _actionCancel;
+  NavigatorState? _openDialogNavigator;
+  ModalRoute<dynamic>? _openDialogRoute;
   String? _error;
+  String? _statusMessage;
   int _loadGen = 0;
+  int _actionGen = 0;
+
+  bool get _isRunningAction => _runningActionKey != null;
+  bool get _isBusy => _loading || _saving || _isRunningAction;
+  bool get _hasEditableEntries => _entries.any((e) => e.isEditable);
+  bool get _hasValidationErrors =>
+      _entries.any((e) => e.validationError != null);
+
+  String? get _runningActionTitle {
+    final key = _runningActionKey;
+    if (key == null) return null;
+    for (final e in _entries) {
+      if (e.key == key) return e.title;
+    }
+    return null;
+  }
 
   @override
   void initState() {
@@ -3184,10 +3439,90 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   @override
   void dispose() {
     _loadGen++;
+    _cancelActiveAction();
     for (final e in _entries) {
       e.controller?.dispose();
     }
     super.dispose();
+  }
+
+  void _disposeEntriesAfterFrame(List<_SettingEntry> entries) {
+    if (entries.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final e in entries) {
+        e.controller?.dispose();
+      }
+    });
+  }
+
+  void _showSnack(String message) {
+    if (!mounted) return;
+    final trimmed = message.trim();
+    if (trimmed.isEmpty) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(trimmed)));
+  }
+
+  void _dismissOpenDialog() {
+    final nav = _openDialogNavigator;
+    final route = _openDialogRoute;
+    _openDialogNavigator = null;
+    _openDialogRoute = null;
+    if (nav == null || route == null || !route.isActive) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!route.isActive) return;
+      if (route.isCurrent) {
+        nav.pop(null);
+      } else {
+        nav.removeRoute(route);
+      }
+    });
+  }
+
+  void _cancelActiveAction() {
+    _actionGen++;
+    final cancel = _actionCancel;
+    _actionCancel = null;
+    cancel?.cancel();
+    _dismissOpenDialog();
+  }
+
+  void _cancelRunningActionByUser() {
+    if (!_isRunningAction) return;
+    final title = _runningActionTitle;
+    _cancelActiveAction();
+    setState(() {
+      _runningActionKey = null;
+      _statusMessage = title == null ? '已取消操作' : '已取消「$title」';
+    });
+  }
+
+  void _close() {
+    if (_closing || _saving || !mounted) return;
+    _closing = true;
+    _cancelActiveAction();
+    Navigator.of(context).pop();
+  }
+
+  RegExp? _compileValidator(dynamic raw) {
+    final pattern = raw?.toString().trim();
+    if (pattern == null || pattern.isEmpty) return null;
+    try {
+      return RegExp(pattern);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _validateTextEntry(_SettingEntry e, {required bool onSubmit}) {
+    if (e.kind != _SettingKind.text) return null;
+    if (!e.isDirty) return null;
+    final regex = e.validator;
+    if (regex == null) return null;
+    final value = e.controller?.text ?? '';
+    if (regex.hasMatch(value)) return null;
+    return '输入格式不符合要求';
   }
 
   List<_SettingEntry> _parse(Map<String, dynamic> raw) {
@@ -3196,31 +3531,58 @@ class _SettingsDialogState extends State<_SettingsDialog> {
       final k = item.key;
       final v = item.value;
       if (v is Map) {
-        final type = (v['type'] ?? '').toString().toLowerCase();
-        if (type == 'callback' || type == 'action') continue;
+        final type = (v['type'] ?? '').toString().trim().toLowerCase();
         final rawTitle = (v['title'] ?? v['label'] ?? v['name'] ?? k)
             .toString()
             .trim();
         final title = rawTitle.isEmpty ? k : rawTitle;
+        final rawDesc = (v['description'] ?? v['subtitle'] ?? v['help'] ?? '')
+            .toString()
+            .trim();
+        final description = rawDesc.isEmpty ? null : rawDesc;
+
+        if (type == 'callback' || type == 'action') {
+          final rawButton =
+              (v['buttonText'] ??
+                      v['button_text'] ??
+                      v['button'] ??
+                      v['actionText'] ??
+                      '')
+                  .toString()
+                  .trim();
+          result.add(
+            _SettingEntry(
+              key: k,
+              title: title,
+              kind: _SettingKind.callback,
+              buttonText: rawButton.isEmpty ? null : rawButton,
+              description: description,
+            ),
+          );
+          continue;
+        }
+
         final current = v['value'] ?? v['current'] ?? v['default'];
         final opts = _parseOptions(v['options']);
         if (type == 'switch' ||
             type == 'bool' ||
             (type.isEmpty && current is bool)) {
+          final b = current == true;
           result.add(
             _SettingEntry(
               key: k,
               title: title,
               kind: _SettingKind.toggle,
-              boolValue: current == true,
+              boolValue: b,
+              initialBoolValue: b,
+              description: description,
             ),
           );
         } else if ((type == 'select' || (type.isEmpty && opts.isNotEmpty)) &&
             opts.isNotEmpty) {
           dynamic selected = opts.first.value;
           for (final o in opts) {
-            if (o.value == current ||
-                (current != null && o.value.toString() == current.toString())) {
+            if (_sameSettingValue(o.value, current)) {
               selected = o.value;
               break;
             }
@@ -3232,17 +3594,24 @@ class _SettingsDialogState extends State<_SettingsDialog> {
               kind: _SettingKind.select,
               options: opts,
               selectValue: selected,
+              initialSelectValue: selected,
+              description: description,
             ),
           );
         } else {
+          final text = current?.toString() ?? '';
+          final sensitive = _isSensitiveSetting(k, title, text);
           result.add(
             _SettingEntry(
               key: k,
               title: title,
               kind: _SettingKind.text,
-              controller: TextEditingController(
-                text: current?.toString() ?? '',
-              ),
+              controller: TextEditingController(text: text),
+              initialText: text,
+              validator: _compileValidator(v['validator']),
+              sensitive: sensitive,
+              obscureText: sensitive,
+              description: description,
             ),
           );
         }
@@ -3253,15 +3622,21 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             title: k,
             kind: _SettingKind.toggle,
             boolValue: v,
+            initialBoolValue: v,
           ),
         );
       } else {
+        final text = v?.toString() ?? '';
+        final sensitive = _isSensitiveSetting(k, k, text);
         result.add(
           _SettingEntry(
             key: k,
             title: k,
             kind: _SettingKind.text,
-            controller: TextEditingController(text: v?.toString() ?? ''),
+            controller: TextEditingController(text: text),
+            initialText: text,
+            sensitive: sensitive,
+            obscureText: sensitive,
           ),
         );
       }
@@ -3301,13 +3676,72 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     return opts;
   }
 
+  Map<String, dynamic> _collectDraftValues({bool onlyDirty = false}) {
+    final payload = <String, dynamic>{};
+    for (final e in _entries) {
+      if (onlyDirty && !e.isDirty) continue;
+      switch (e.kind) {
+        case _SettingKind.toggle:
+          payload[e.key] = e.boolValue;
+        case _SettingKind.select:
+          payload[e.key] = e.selectValue;
+        case _SettingKind.text:
+          payload[e.key] = e.controller!.text;
+        case _SettingKind.callback:
+          break;
+      }
+    }
+    return payload;
+  }
+
+  void _mergeChangedValidDrafts(
+    List<_SettingEntry> previous,
+    List<_SettingEntry> refreshed,
+  ) {
+    final prevByKey = <String, _SettingEntry>{
+      for (final e in previous) e.key: e,
+    };
+    for (final next in refreshed) {
+      final prev = prevByKey[next.key];
+      if (prev == null ||
+          prev.kind != next.kind ||
+          !prev.isEditable ||
+          !prev.isDirty) {
+        continue;
+      }
+      switch (next.kind) {
+        case _SettingKind.toggle:
+          next.boolValue = prev.boolValue;
+        case _SettingKind.select:
+          for (final o in next.options) {
+            if (_sameSettingValue(o.value, prev.selectValue)) {
+              next.selectValue = o.value;
+              break;
+            }
+          }
+        case _SettingKind.text:
+          final draftText = prev.controller?.text ?? '';
+          final regex = next.validator;
+          if (regex == null || regex.hasMatch(draftText)) {
+            next.controller?.text = draftText;
+            if (next.sensitive == prev.sensitive) {
+              next.obscureText = prev.obscureText;
+            }
+          }
+        case _SettingKind.callback:
+          break;
+      }
+    }
+  }
+
   Future<void> _load({bool initial = false}) async {
-    if (!initial && (_loading || _saving)) return;
+    if (!initial && (_isBusy || _closing)) return;
     final gen = ++_loadGen;
     if (!initial) {
       setState(() {
         _loading = true;
         _error = null;
+        _statusMessage = null;
       });
     }
     try {
@@ -3318,14 +3752,9 @@ class _SettingsDialogState extends State<_SettingsDialog> {
         _entries = _parse(raw);
         _loading = false;
         _error = null;
+        _statusMessage = null;
       });
-      if (prev.isNotEmpty) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          for (final e in prev) {
-            e.controller?.dispose();
-          }
-        });
-      }
+      _disposeEntriesAfterFrame(prev);
     } catch (e) {
       if (!mounted || gen != _loadGen) return;
       setState(() {
@@ -3335,26 +3764,230 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     }
   }
 
+  Future<int?> _showActionDialog({
+    required String fallbackTitle,
+    required String title,
+    required String content,
+    required List<Map<String, String>> actions,
+  }) async {
+    if (!mounted) return null;
+    final trimmedTitle = title.trim();
+    final effectiveTitle = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle;
+    final trimmedContent = content.trim();
+    var resolved = false;
+    try {
+      return await showDialog<int?>(
+        context: context,
+        barrierDismissible: true,
+        useRootNavigator: false,
+        builder: (dialogContext) {
+          final route = ModalRoute.of(dialogContext);
+          _openDialogNavigator = Navigator.maybeOf(dialogContext);
+          _openDialogRoute = route;
+          final dialogTheme = Theme.of(dialogContext);
+          final cs = dialogTheme.colorScheme;
+
+          void pick(int? index) {
+            if (resolved) return;
+            if (route != null && !route.isActive) return;
+            resolved = true;
+            Navigator.of(dialogContext).pop(index);
+          }
+
+          final actionButtons = <Widget>[];
+          if (actions.isEmpty) {
+            actionButtons.add(
+              TextButton(
+                onPressed: () => pick(null),
+                child: const Text('关闭'),
+              ),
+            );
+          } else {
+            for (var i = 0; i < actions.length; i++) {
+              final item = actions[i];
+              final rawLabel =
+                  (item['text'] ?? item['label'] ?? item['title'] ?? '').trim();
+              final label = rawLabel.isEmpty ? '选项 ${i + 1}' : rawLabel;
+              final style = (item['style'] ?? '').trim().toLowerCase();
+              final button = switch (style) {
+                'danger' || 'destructive' => FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: cs.error,
+                    foregroundColor: cs.onError,
+                  ),
+                  onPressed: () => pick(i),
+                  child: Text(label),
+                ),
+                'filled' || 'primary' => FilledButton(
+                  onPressed: () => pick(i),
+                  child: Text(label),
+                ),
+                _ => TextButton(
+                  onPressed: () => pick(i),
+                  child: Text(label),
+                ),
+              };
+              actionButtons.add(button);
+            }
+          }
+
+          return AlertDialog(
+            title: Text(effectiveTitle),
+            content: trimmedContent.isEmpty
+                ? null
+                : ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: SingleChildScrollView(
+                      child: Text(
+                        trimmedContent,
+                        style: dialogTheme.textTheme.bodyMedium?.copyWith(
+                          height: 1.45,
+                        ),
+                      ),
+                    ),
+                  ),
+            actions: actionButtons,
+          );
+        },
+      );
+    } finally {
+      _openDialogNavigator = null;
+      _openDialogRoute = null;
+    }
+  }
+
+  Future<void> _runAction(_SettingEntry entry) async {
+    if (_isBusy || _closing || entry.kind != _SettingKind.callback) return;
+    final gen = ++_actionGen;
+    final cancel = CancelToken();
+    final draftValues = _collectDraftValues();
+    var receivedMessage = false;
+
+    setState(() {
+      _runningActionKey = entry.key;
+      _actionCancel = cancel;
+      _error = null;
+      _statusMessage = null;
+    });
+
+    try {
+      await VeneraLibrary.instance.runSettingAction(
+        widget.source,
+        entry.key,
+        values: draftValues,
+        onMessage: (String text) {
+          if (!mounted || gen != _actionGen) return;
+          final trimmed = text.trim();
+          if (trimmed.isEmpty) return;
+          receivedMessage = true;
+          setState(() {
+            _statusMessage = trimmed;
+          });
+          _showSnack(trimmed);
+        },
+        onDialog: (
+          String title,
+          String content,
+          List<Map<String, String>> actions,
+        ) async {
+          if (!mounted || gen != _actionGen) return null;
+          final selected = await _showActionDialog(
+            fallbackTitle: entry.title,
+            title: title,
+            content: content,
+            actions: actions,
+          );
+          if (!mounted || gen != _actionGen) return null;
+          return selected;
+        },
+        cancel: cancel,
+      );
+      if (!mounted || gen != _actionGen) return;
+
+      List<_SettingEntry>? refreshed;
+      final loadGen = ++_loadGen;
+      try {
+        final raw = await VeneraLibrary.instance.sourceSettings(widget.source);
+        if (!mounted || gen != _actionGen || loadGen != _loadGen) return;
+        refreshed = _parse(raw);
+        _mergeChangedValidDrafts(_entries, refreshed);
+      } catch (_) {
+        // Keep current entries if post-action refresh fails.
+      }
+
+      if (!mounted || gen != _actionGen) {
+        if (refreshed != null) {
+          for (final item in refreshed) {
+            item.controller?.dispose();
+          }
+        }
+        return;
+      }
+
+      final prev = refreshed != null ? _entries : const <_SettingEntry>[];
+      final successMsg = receivedMessage
+          ? _statusMessage
+          : '已完成「${entry.title}」';
+      setState(() {
+        if (refreshed != null) {
+          _entries = refreshed;
+        }
+        _runningActionKey = null;
+        _actionCancel = null;
+        _error = null;
+        _statusMessage = successMsg;
+      });
+      _disposeEntriesAfterFrame(prev);
+      if (!receivedMessage && successMsg != null) {
+        _showSnack(successMsg);
+      }
+    } catch (e) {
+      if (!mounted || gen != _actionGen) return;
+      final msg = _errorText(e);
+      setState(() {
+        _runningActionKey = null;
+        _actionCancel = null;
+        _error = msg;
+        _statusMessage = null;
+      });
+      _showSnack(msg);
+    }
+  }
+
   Future<void> _save() async {
-    if (_loading || _saving || _entries.isEmpty) return;
+    if (_isBusy || _closing || !_hasEditableEntries) return;
+    var hasInvalid = false;
+    for (final e in _entries) {
+      if (e.kind == _SettingKind.text) {
+        final err = _validateTextEntry(e, onSubmit: true);
+        e.validationError = err;
+        if (err != null) hasInvalid = true;
+      }
+    }
+    if (hasInvalid) {
+      setState(() {
+        _error = _validationBannerText;
+      });
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
+      _statusMessage = null;
     });
-    final payload = <String, dynamic>{};
-    for (final e in _entries) {
-      payload[e.key] = switch (e.kind) {
-        _SettingKind.toggle => e.boolValue,
-        _SettingKind.select => e.selectValue,
-        _SettingKind.text => e.controller!.text,
-      };
-    }
+    final payload = _collectDraftValues(onlyDirty: true);
     try {
       await VeneraLibrary.instance.saveSettings(widget.source, payload);
-      if (!mounted) return;
+      if (!mounted || _closing) return;
+      _closing = true;
       Navigator.of(context).pop(true);
     } catch (e, stackTrace) {
-      Diagnostics.handled('source_settings', '保存图源设置', e, stackTrace);
+      Diagnostics.handled(
+        'source_settings',
+        '保存图源设置',
+        e.runtimeType.toString(),
+        stackTrace,
+      );
       if (!mounted) return;
       setState(() {
         _saving = false;
@@ -3367,111 +4000,282 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final canSave = !_loading && _entries.isNotEmpty;
+    final canSave = !_loading && _hasEditableEntries;
     final showAppBarReload = !_loading && !(_error != null && _entries.isEmpty);
-    return WorkspacePage(
-      title: '图源设置 · ${widget.source.name}',
-      actions: [
-        if (showAppBarReload)
-          IconButton(
-            tooltip: '重新加载设置',
-            onPressed: _saving ? null : _load,
-            icon: const Icon(Icons.refresh),
-          ),
-      ],
-      bottomNavigationBar: canSave
-          ? DecoratedBox(
-              decoration: BoxDecoration(
-                color: cs.surface,
-                border: Border(top: BorderSide(color: cs.outlineVariant)),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Center(
-                  heightFactor: 1,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 840),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            OutlinedButton(
-                              onPressed: _saving
-                                  ? null
-                                  : () => Navigator.of(context).pop(),
-                              child: const Text('取消'),
-                            ),
-                            const SizedBox(width: 12),
-                            FilledButton(
-                              onPressed: _saving ? null : _save,
-                              child: Text(_saving ? '保存中...' : '保存'),
-                            ),
-                          ],
+    final sectionTitle = _hasEditableEntries ? '配置项' : '操作';
+    return PopScope(
+      canPop: !_saving,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          _closing = true;
+          _cancelActiveAction();
+        }
+      },
+      child: WorkspacePage(
+        title: '图源设置 · ${widget.source.name}',
+        actions: [
+          if (showAppBarReload)
+            IconButton(
+              tooltip: '重新加载设置',
+              onPressed: _isBusy ? null : _load,
+              icon: const Icon(Icons.refresh),
+            ),
+        ],
+        bottomNavigationBar: canSave
+            ? DecoratedBox(
+                decoration: BoxDecoration(
+                  color: cs.surface,
+                  border: Border(top: BorderSide(color: cs.outlineVariant)),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: Center(
+                    heightFactor: 1,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 840),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              OutlinedButton(
+                                onPressed: _saving ? null : _close,
+                                child: const Text('取消'),
+                              ),
+                              const SizedBox(width: 12),
+                              FilledButton(
+                                onPressed: _isBusy ? null : _save,
+                                child: Text(_saving ? '保存中...' : '保存'),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            )
-          : null,
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          return SizedBox(
-            width: constraints.hasBoundedWidth ? constraints.maxWidth : null,
-            height: constraints.hasBoundedHeight ? constraints.maxHeight : null,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (_loading)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 48),
-                      child: Center(
-                        child: CircularProgressIndicator(strokeWidth: 2.5),
-                      ),
-                    )
-                  else if (_error != null && _entries.isEmpty)
-                    _LoginErrorBanner(message: _error!, onRetry: _load)
-                  else if (_entries.isEmpty)
-                    WorkspaceSection(
-                      title: '配置项',
-                      children: [
-                        Text(
-                          '该图源暂无可配置项。',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: cs.onSurfaceVariant,
-                            height: 1.45,
-                          ),
+              )
+            : null,
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            return SizedBox(
+              width: constraints.hasBoundedWidth ? constraints.maxWidth : null,
+              height: constraints.hasBoundedHeight
+                  ? constraints.maxHeight
+                  : null,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_loading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 48),
+                        child: Center(
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
                         ),
-                      ],
-                    )
-                  else ...[
-                    if (_error != null) ...[
-                      _LoginErrorBanner(message: _error!),
-                      const SizedBox(height: 12),
-                    ],
-                    WorkspaceSection(
-                      title: '配置项',
-                      children: [
-                        for (var i = 0; i < _entries.length; i++) ...[
-                          if (i > 0) const SizedBox(height: 12),
-                          _buildEntry(theme, _entries[i]),
+                      )
+                    else if (_error != null && _entries.isEmpty)
+                      _LoginErrorBanner(message: _error!, onRetry: _load)
+                    else if (_entries.isEmpty)
+                      WorkspaceSection(
+                        title: '配置项',
+                        children: [
+                          Text(
+                            '该图源暂无可配置项。',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: cs.onSurfaceVariant,
+                              height: 1.45,
+                            ),
+                          ),
                         ],
+                      )
+                    else ...[
+                      if (_isRunningAction) ...[
+                        _buildActionBusyBanner(theme),
+                        const SizedBox(height: 12),
                       ],
-                    ),
+                      if (_error != null) ...[
+                        _LoginErrorBanner(message: _error!),
+                        const SizedBox(height: 12),
+                      ] else if (_statusMessage != null) ...[
+                        _buildStatusBanner(theme, _statusMessage!),
+                        const SizedBox(height: 12),
+                      ],
+                      WorkspaceSection(
+                        title: sectionTitle,
+                        children: [
+                          for (var i = 0; i < _entries.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 12),
+                            _buildEntry(theme, _entries[i]),
+                          ],
+                        ],
+                      ),
+                    ],
                   ],
-                ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionBusyBanner(ThemeData theme) {
+    final cs = theme.colorScheme;
+    final title = _runningActionTitle;
+    final label = title == null ? '正在执行操作...' : '正在执行「$title」...';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: cs.secondaryContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: cs.onSecondaryContainer,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: cs.onSecondaryContainer,
               ),
             ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: _cancelRunningActionByUser,
+            child: const Text('取消操作'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusBanner(ThemeData theme, String message) {
+    final cs = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: cs.primaryContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.check_circle_outline_rounded,
+            size: 18,
+            color: cs.onPrimaryContainer,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: cs.onPrimaryContainer,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '关闭提示',
+            iconSize: 18,
+            visualDensity: VisualDensity.compact,
+            color: cs.onPrimaryContainer,
+            onPressed: () => setState(() => _statusMessage = null),
+            icon: const Icon(Icons.close),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCallbackEntry(ThemeData theme, _SettingEntry e) {
+    final cs = theme.colorScheme;
+    final isThisRunning = _runningActionKey == e.key;
+    final buttonLabel = (e.buttonText != null && e.buttonText!.isNotEmpty)
+        ? e.buttonText!
+        : '执行';
+    final button = FilledButton.tonalIcon(
+      onPressed: _isBusy ? null : () => _runAction(e),
+      icon: isThisRunning
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.play_arrow_rounded, size: 18),
+      label: Text(
+        isThisRunning ? '执行中...' : buttonLabel,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+
+    final labelWidget = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(e.title, style: theme.textTheme.bodyLarge),
+        if (e.description != null) ...[
+          const SizedBox(height: 2),
+          Text(
+            e.description!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    );
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cs.outlineVariant),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 340;
+          if (narrow) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                labelWidget,
+                const SizedBox(height: 8),
+                Align(alignment: Alignment.centerRight, child: button),
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: labelWidget),
+              const SizedBox(width: 12),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: constraints.maxWidth * 0.45,
+                ),
+                child: button,
+              ),
+            ],
           );
         },
       ),
@@ -3484,18 +4288,28 @@ class _SettingsDialogState extends State<_SettingsDialog> {
         contentPadding: EdgeInsets.zero,
         dense: true,
         title: Text(e.title),
+        subtitle: e.description == null ? null : Text(e.description!),
         value: e.boolValue,
-        onChanged: _saving ? null : (v) => setState(() => e.boolValue = v),
+        onChanged: _isBusy ? null : (v) => setState(() => e.boolValue = v),
       ),
       _SettingKind.select => Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(e.title, style: theme.textTheme.labelMedium),
+          if (e.description != null) ...[
+            const SizedBox(height: 2),
+            Text(
+              e.description!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
           const SizedBox(height: 4),
           _CompactDropdown<dynamic>(
             value: e.selectValue,
-            enabled: !_saving,
+            enabled: !_isBusy,
             items: [
               for (final o in e.options)
                 DropdownMenuItem(
@@ -3513,13 +4327,45 @@ class _SettingsDialogState extends State<_SettingsDialog> {
       ),
       _SettingKind.text => TextField(
         controller: e.controller,
-        enabled: !_saving,
+        enabled: !_isBusy,
+        obscureText: e.obscureText,
+        autocorrect: !e.sensitive,
+        enableSuggestions: !e.sensitive,
+        minLines: e.sensitive && !e.obscureText ? 1 : null,
+        maxLines: e.sensitive && !e.obscureText ? 4 : 1,
+        onChanged: (_) {
+          if (e.validator == null && e.validationError == null) return;
+          final nextErr = _validateTextEntry(e, onSubmit: false);
+          if (nextErr != e.validationError) {
+            setState(() {
+              e.validationError = nextErr;
+              if (_error == _validationBannerText && !_hasValidationErrors) {
+                _error = null;
+              }
+            });
+          }
+        },
         decoration: InputDecoration(
           isDense: true,
           border: const OutlineInputBorder(),
           labelText: e.title,
+          helperText: e.description,
+          helperMaxLines: 2,
+          errorText: e.validationError,
+          suffixIcon: e.sensitive
+              ? IconButton(
+                  icon: Icon(
+                    e.obscureText ? Icons.visibility : Icons.visibility_off,
+                  ),
+                  tooltip: e.obscureText ? '显示内容' : '隐藏内容',
+                  onPressed: _isBusy
+                      ? null
+                      : () => setState(() => e.obscureText = !e.obscureText),
+                )
+              : null,
         ),
       ),
+      _SettingKind.callback => _buildCallbackEntry(theme, e),
     };
   }
 }

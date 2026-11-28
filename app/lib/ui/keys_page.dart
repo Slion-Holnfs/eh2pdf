@@ -317,7 +317,7 @@ class _KeysPageState extends State<KeysPage> {
           ? AppEmptyState(
               icon: Icons.key_rounded,
               title: '暂无归档密钥',
-              message: '添加 AAH API 密钥，用于归档下载。',
+              message: '添加 AAH API 密钥，用于归档下载。AAH 公共服务的归档额度按每秒 1 GP 自动恢复，无需签到。',
               action: FilledButton.icon(
                 onPressed: () => _edit(),
                 icon: const Icon(Icons.add_rounded),
@@ -329,9 +329,20 @@ class _KeysPageState extends State<KeysPage> {
                 constraints: const BoxConstraints(maxWidth: 720),
                 child: ListView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-                  itemCount: _keys.length,
+                  itemCount: _keys.length + 1,
                   itemBuilder: (_, i) {
-                    final k = _keys[i];
+                    if (i == 0) {
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                        child: Text(
+                          'AAH 公共服务的归档额度按每秒 1 GP 自动恢复，无需签到。',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      );
+                    }
+                    final k = _keys[i - 1];
                     final isKeyRefreshing =
                         _refreshingTarget == (id: k.id, key: k.key);
                     final cooling =

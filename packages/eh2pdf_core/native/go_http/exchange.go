@@ -197,6 +197,19 @@ func (b *uploadBody) Read(dst []byte) (int, error) {
 
 var gzipEncoding = []string{"gzip"}
 
+var requestHeaders sync.Pool
+
+func closeResponse(resp *http.Response, headers http.Header, hasUpload bool) {
+	// RoundTrip may read request fields until the response body closes. An
+	// early response to an upload can also leave a body writer running.
+	if err := resp.Body.Close(); err != nil || hasUpload || len(headers) > 32 {
+		return
+	}
+	// Drop all pointers to URLs, credentials and header values before reuse.
+	clear(headers)
+	requestHeaders.Put(headers)
+}
+
 // Populate the request's own map directly from the immutable wire record.
 // Repeated fields retain wire order, including values with no text.
 func (s *requestSpec) readHeaders(headers http.Header) bool {
@@ -256,6 +269,11 @@ func (r *exchange) request(spec requestSpec) (*http.Request, error) {
 	}
 	if req.URL.Hostname() == "" || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
 		return nil, errors.New("invalid HTTP URL")
+	}
+	if !spec.HasBody {
+		if headers, ok := requestHeaders.Get().(http.Header); ok {
+			req.Header = headers
+		}
 	}
 	req.Close = !spec.Persistent
 	if !spec.readHeaders(req.Header) {
@@ -386,7 +404,7 @@ func (r *exchange) runSpec(tr *http.Transport, spec requestSpec) {
 		r.failed(kind)
 		return
 	}
-	defer resp.Body.Close()
+	defer closeResponse(resp, req.Header, spec.HasBody)
 	timeout := time.Duration(spec.ReadUS) * time.Microsecond
 	if resp.ContentLength > 0 && resp.ContentLength <= 8192 && resp.Body != http.NoBody &&
 		req.Method != "HEAD" && resp.StatusCode != 304 && resp.Header.Get("Content-Encoding") == "" {

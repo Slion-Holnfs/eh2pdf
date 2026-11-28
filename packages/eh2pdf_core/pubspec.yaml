@@ -9,7 +9,8 @@ dependencies:
   archive: ^4.0.0
   characters: ^1.4.1
   crypto: ^3.0.7
-  dio: ^5.7.0
+  # Streaming downloads reuse this version's response-stream handler.
+  dio: 5.11.0
   # The TLS build hook shares this version's verified BoringSSL SDK and roots.
   ech_http: 0.2.4
   code_assets: ^2.0.0

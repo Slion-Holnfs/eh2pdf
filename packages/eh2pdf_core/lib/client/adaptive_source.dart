@@ -9,6 +9,7 @@ import '../diagnostics.dart';
 import '../models.dart';
 import 'ehviewer_route.dart';
 import 'source_direct.dart';
+import 'source_dio.dart';
 import 'source_dns.dart';
 import 'source_redirects.dart';
 import 'source_transport.dart';
@@ -78,7 +79,7 @@ Dio sourceDio({
   required Duration receiveTimeout,
   String? proxy,
   String? userAgent,
-}) => Dio(
+}) => SourceDioClient(
   BaseOptions(
     connectTimeout: connectTimeout,
     receiveTimeout: receiveTimeout,

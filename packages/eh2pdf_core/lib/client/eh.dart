@@ -23,6 +23,7 @@ import 'mytags.dart';
 import 'retry.dart';
 import 'session.dart';
 import 'adaptive_source.dart';
+import 'source_dio.dart';
 import 'source_redirects.dart';
 import 'source_transport.dart';
 import 'url_policy.dart';
@@ -125,7 +126,7 @@ class EhClient {
   }) : ipProvider = ipProvider ?? HostIpProvider(ehHostIps) {
     _dio =
         dio ??
-        Dio(
+        SourceDioClient(
           BaseOptions(
             connectTimeout: connectTimeout,
             receiveTimeout: receiveTimeout,
@@ -202,7 +203,7 @@ class EhClient {
     Duration connectTimeout = const Duration(seconds: 10),
     Duration receiveTimeout = const Duration(seconds: 15),
   }) {
-    final dio = Dio(
+    final dio = SourceDioClient(
       BaseOptions(
         connectTimeout: connectTimeout,
         receiveTimeout: receiveTimeout,

@@ -269,13 +269,28 @@ impl<'a> Raster<'a> {
         } else if self.pixel_type == PixelType::U8x4
             && self.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
         {
-            self.pixels = Cow::Owned(flatten_alpha::<3>(self.pixels));
-            self.pixel_type = PixelType::U8x3;
+            if self.width == target.width
+                && self.height == target.height
+                && matches!(self.pixels, Cow::Owned(_))
+            {
+                // The JPEG encoder ignores the fourth channel. Composite in
+                // place at the decoder's native stride instead of repacking RGB.
+                for pixel in self.pixels.to_mut().as_chunks_mut::<4>().0 {
+                    let alpha = u16::from(pixel[3]);
+                    for sample in &mut pixel[..3] {
+                        let ink = 255 - u16::from(*sample);
+                        *sample = (255 - (ink * alpha + 127) / 255) as u8;
+                    }
+                }
+            } else {
+                self.pixels = Cow::Owned(flatten_alpha::<3>(self.pixels));
+                self.pixel_type = PixelType::U8x3;
+            }
         }
         let pixel_type = self.pixel_type;
         let samples = self.resize(target)?;
         let pixels = samples.as_ref();
-        let mut result = Vec::new();
+        let mut result = jpeg::JpegOutput::default();
         let icc = icc.filter(|profile| {
             // Some decoders (e.g. CMYK TIFF) convert the source samples to
             // RGB. A standalone JPEG may only carry a matching input profile.
@@ -304,7 +319,7 @@ impl<'a> Raster<'a> {
             PixelType::U8x4 => encoder.encode(pixels, width, height, ColorType::Rgba)?,
             _ => return Err("unsupported PDF pixel layout".into()),
         }
-        Ok(result)
+        Ok(result.into_bytes())
     }
 }
 
@@ -416,10 +431,15 @@ pub(crate) fn encode_file(
             if !source.fill_buf()?.is_empty() {
                 return Err("JPEG input changed during compression".into());
             }
-            let encoded = jpeg::recompress(&mut bytes, header.display_size(), target)?;
-            if can_keep_original && same_size && bytes.len() <= encoded.len() {
+            let Some(encoded) = jpeg::recompress(
+                bytes,
+                header.display_size(),
+                target,
+                can_keep_original && same_size,
+            )?
+            else {
                 return Ok(true);
-            }
+            };
             File::create_new(output)?.write_all(&encoded)?;
             return Ok(false);
         }

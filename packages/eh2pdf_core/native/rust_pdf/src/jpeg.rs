@@ -1,8 +1,8 @@
-use std::io::{Cursor, Read, Seek};
+use std::io::{self, Cursor, Read, Seek, Write};
 use std::ops::Range;
 
 use image::metadata::Orientation;
-use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+use jpeg_encoder::{ColorType, Encoder, EncodingError, ImageBuffer, JpegColorType, SamplingFactor};
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::JpegDecoder;
 
@@ -158,12 +158,12 @@ fn parse_header(input: &mut (impl Read + Seek), mut markers: Option<&mut Markers
     })
 }
 
-pub(crate) fn encoder<'a>(
-    output: &'a mut Vec<u8>,
+pub(crate) fn encoder<'a, W: Write>(
+    output: &'a mut W,
     quality: u8,
     exif: Option<&[u8]>,
     icc: Option<&[u8]>,
-) -> Result<Encoder<&'a mut Vec<u8>>> {
+) -> Result<Encoder<&'a mut W>> {
     let mut encoder = Encoder::new(output, quality.clamp(1, 100));
     encoder.set_sampling_factor(SamplingFactor::R_4_4_4);
     if let Some(icc) = icc {
@@ -175,10 +175,85 @@ pub(crate) fn encoder<'a>(
     Ok(encoder)
 }
 
+struct YcbcrRows<'a> {
+    pixels: &'a [[u8; 3]],
+    width: u16,
+    height: u16,
+}
+
+impl ImageBuffer for YcbcrRows<'_> {
+    fn get_jpeg_color_type(&self) -> JpegColorType {
+        JpegColorType::Ycbcr
+    }
+
+    fn width(&self) -> u16 {
+        self.width
+    }
+
+    fn height(&self) -> u16 {
+        self.height
+    }
+
+    fn fill_buffers(&self, row: u16, buffers: &mut [Vec<u8>; 4]) {
+        let width = usize::from(self.width);
+        let start = usize::from(row) * width;
+        let row = &self.pixels[start..start + width];
+        // The decoder already produced Y, Cb, Cr. Copy each channel in bulk
+        // so there is one capacity check per row instead of one per sample.
+        buffers[0].extend(row.iter().map(|p| p[0]));
+        buffers[1].extend(row.iter().map(|p| p[1]));
+        buffers[2].extend(row.iter().map(|p| p[2]));
+    }
+}
+
+pub(crate) struct JpegOutput {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl JpegOutput {
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+impl Default for JpegOutput {
+    fn default() -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit: usize::MAX,
+        }
+    }
+}
+
+impl Write for JpegOutput {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        self.write_all(chunk)?;
+        Ok(chunk.len())
+    }
+
+    fn write_all(&mut self, chunk: &[u8]) -> io::Result<()> {
+        if chunk.len() > self.limit - self.bytes.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Recompress an embeddable JPEG in its source color space. Keeping the
 /// profile, EXIF transform and CMYK Decode array also matters on resized
 /// print pages: converting four ink plates to RGB loses their color mapping.
-pub(crate) fn recompress(input: &mut [u8], size: (u32, u32), target: &Target) -> Result<Vec<u8>> {
+pub(crate) fn recompress(
+    mut input: Vec<u8>,
+    size: (u32, u32),
+    target: &Target,
+    can_keep_original: bool,
+) -> Result<Option<Vec<u8>>> {
     let mut markers = Markers::default();
     let mut cursor = Cursor::new(&*input);
     let header = parse_header(&mut cursor, Some(&mut markers))?;
@@ -252,13 +327,42 @@ pub(crate) fn recompress(input: &mut [u8], size: (u32, u32), target: &Target) ->
         };
         pixels = resize_cmyk(pixels, header.width, header.height, &stored)?;
     }
-    let mut encoded = Vec::new();
-    let mut encoder = encoder(&mut encoded, target.quality, None, None)?;
+    let original_len = input.len();
+    let strip_adobe = color_type == ColorType::Cmyk && header.adobe.is_none();
+    // A markerless CMYK candidate becomes shorter after its APP14 is
+    // removed. Compare its final size only after the removal.
+    let bounded = can_keep_original && !strip_adobe;
+    input.clear();
+    let mut candidate = JpegOutput {
+        bytes: input,
+        limit: if bounded { original_len } else { usize::MAX },
+    };
+    let mut encoder = encoder(&mut candidate, target.quality, None, None)?;
     for (tag, data) in markers.metadata {
         encoder.add_app_segment(tag, data)?;
     }
-    encoder.encode(&pixels, width, height, color_type)?;
-    if color_type == ColorType::Cmyk && header.adobe.is_none() {
+    let result = if color_type == ColorType::Ycbcr {
+        let (pixels, extra) = pixels.as_chunks::<3>();
+        if !extra.is_empty() || pixels.len() != usize::from(width) * usize::from(height) {
+            return Err("invalid JPEG sample dimensions".into());
+        }
+        encoder.encode_image(YcbcrRows {
+            pixels,
+            width,
+            height,
+        })
+    } else {
+        encoder.encode(&pixels, width, height, color_type)
+    };
+    // A WriteZero from this in-memory sink can only mean that the new
+    // JPEG has grown past the fully decoded, validated original.
+    if matches!(&result, Err(EncodingError::IoError(e)) if bounded && e.kind() == io::ErrorKind::WriteZero)
+    {
+        return Ok(None);
+    }
+    result?;
+    let mut encoded = candidate.bytes;
+    if strip_adobe {
         // jpeg-encoder always adds Adobe transform 0 for CMYK. Retain the
         // source's markerless representation for standalone JPEG readers.
         let mut out = Markers::default();
@@ -266,7 +370,7 @@ pub(crate) fn recompress(input: &mut [u8], size: (u32, u32), target: &Target) ->
         let segment = out.adobe.ok_or("missing encoder CMYK marker")?;
         encoded.drain(segment);
     }
-    Ok(encoded)
+    Ok((!can_keep_original || encoded.len() < original_len).then_some(encoded))
 }
 
 // Some camera JPEGs have data after EOI. Skip stuffed bytes, restarts and
@@ -355,14 +459,47 @@ mod tests {
             .encode(&[64; 24 * 32 * 3], 24, 32, ColorType::Rgb)
             .unwrap();
         bytes.extend_from_slice(b"valid trailing data");
-        assert!(recompress(&mut bytes, (24, 32), &target).is_ok());
+        assert!(recompress(bytes.clone(), (24, 32), &target, true).is_ok());
         let mut cursor = Cursor::new(&bytes);
         read_header(&mut cursor).unwrap();
         bytes.truncate(cursor.position() as usize + 1);
-        assert!(recompress(&mut bytes, (24, 32), &target).is_err());
+        assert!(recompress(bytes, (24, 32), &target, true).is_err());
         assert!(!has_end_marker(&[
             0xff, 0x00, 0xd9, 0xff, 0xe1, 0, 4, 0xff, 0xd9
         ]));
+    }
+
+    #[test]
+    fn bounded_candidate_matches_finishing_the_whole_encode() {
+        let (width, height) = (151u16, 103u16);
+        let raw: Vec<_> = (0..usize::from(width) * usize::from(height) * 3)
+            .map(|i| (i * 79 + i / 37) as u8)
+            .collect();
+        let mut kept = false;
+        let mut replaced = false;
+        for source_quality in [12, 100] {
+            let mut source = Vec::new();
+            Encoder::new(&mut source, source_quality)
+                .encode(&raw, width, height, ColorType::Rgb)
+                .unwrap();
+            let size = (u32::from(width), u32::from(height));
+            for quality in [25, 80, 97] {
+                let target = Target {
+                    width: size.0,
+                    height: size.1,
+                    quality,
+                };
+                let full = recompress(source.clone(), size, &target, false)
+                    .unwrap()
+                    .unwrap();
+                let expected = (full.len() < source.len()).then_some(full);
+                let candidate = recompress(source.clone(), size, &target, true).unwrap();
+                kept |= candidate.is_none();
+                replaced |= candidate.is_some();
+                assert_eq!(candidate, expected);
+            }
+        }
+        assert!(kept && replaced);
     }
 
     #[test]
@@ -413,7 +550,9 @@ mod tests {
                     height,
                     quality: 82,
                 };
-                let encoded = recompress(&mut source, header.display_size(), &target).unwrap();
+                let encoded = recompress(source.clone(), header.display_size(), &target, false)
+                    .unwrap()
+                    .unwrap();
                 let result = read_header(&mut Cursor::new(&encoded)).unwrap();
                 assert_eq!(result.components, header.components);
                 assert_eq!(result.display_size(), (width, height));

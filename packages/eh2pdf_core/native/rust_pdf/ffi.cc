@@ -15,9 +15,11 @@ bool valid_bytes(const uint8_t* ptr, size_t len) {
   return ptr && len <= static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max());
 }
 
-bool valid_rgba(const uint8_t* ptr, size_t len, uint32_t width, uint32_t height) {
-  return valid_bytes(ptr, len) && width && height && len % 4 == 0 &&
-         len / 4 == static_cast<uint64_t>(width) * height;
+bool valid_rgba(const uint8_t* ptr, size_t len, uint32_t width, uint32_t height, uint8_t bits) {
+  if (bits != 8 && bits != 16) return false;
+  const size_t stride = 4 * (bits / 8);
+  return valid_bytes(ptr, len) && width && height && len % stride == 0 &&
+         len / stride == static_cast<uint64_t>(width) * height;
 }
 
 // Rust receives initialized, disjoint outputs even if a caller reuses its
@@ -69,10 +71,11 @@ EH_EXPORT int32_t eh2pdf_archive_animation(
   });
 }
 
-EH_EXPORT int32_t eh2pdf_pdf_write_page_v2(
+EH_EXPORT int32_t eh2pdf_pdf_write_page_v3(
     const uint8_t* input, size_t input_size, const uint8_t* output, size_t output_size,
     const PageSpec_t* page, const Target_t* target, const uint8_t* key, size_t key_size,
-    const uint8_t* rgba, size_t rgba_size, uint32_t width, uint32_t height,
+    const uint8_t* rgba, size_t rgba_size, uint32_t width, uint32_t height, uint8_t bits,
+    const uint8_t* icc, size_t icc_size,
     Offsets_t* offsets, uint8_t* error, size_t capacity) {
   if (!page || !valid_bytes(output, output_size) ||
       (key ? key_size != 32 : key_size != 0)) return -1;
@@ -81,10 +84,12 @@ EH_EXPORT int32_t eh2pdf_pdf_write_page_v2(
   const slice_ref_uint8_t dest{output, output_size};
   return with_result(offsets, error, capacity, [&](auto* out, auto message) -> int32_t {
     if (rgba) {
-      if (input || input_size || !target || !valid_rgba(rgba, rgba_size, width, height)) return -1;
-      return engine_prepare_pixels({rgba, rgba_size}, width, height, dest, page, file_key, target, out, message);
+      if (input || input_size || !target || !valid_rgba(rgba, rgba_size, width, height, bits)) return -1;
+      if (icc ? !valid_bytes(icc, icc_size) : icc_size != 0) return -1;
+      return engine_prepare_pixels({rgba, rgba_size}, width, height, bits, {icc ? icc : &empty, icc_size},
+                                   dest, page, file_key, target, out, message);
     }
-    if (rgba_size || width || height || !valid_bytes(input, input_size)) return -1;
+    if (rgba_size || width || height || bits || icc || icc_size || !valid_bytes(input, input_size)) return -1;
     const slice_ref_uint8_t source{input, input_size};
     if (target) return engine_prepare_raster(source, dest, page, file_key, target, out, message);
     return engine_append_jpeg(source, dest, page, file_key, out, message);
@@ -100,7 +105,7 @@ EH_EXPORT int32_t eh2pdf_pdf_encode_jpeg(
   const slice_ref_uint8_t dest{output, output_size};
   return with_result(kept, error, capacity, [&](auto* result, auto message) -> int32_t {
     if (rgba) {
-      if (input || input_size || can_keep_original || !valid_rgba(rgba, rgba_size, width, height)) return -1;
+      if (input || input_size || can_keep_original || !valid_rgba(rgba, rgba_size, width, height, 8)) return -1;
       return engine_encode_pixels({rgba, rgba_size}, width, height, dest, target, message);
     }
     if (rgba_size || width || height || !input_size || !valid_bytes(input, input_size)) return -1;

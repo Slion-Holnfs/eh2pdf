@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'fixtures/grayscale_archive.dart';
+import 'fixtures/pdf_images.dart';
 
 Uint8List _png(int width, int height) {
   final image = img.Image(width: width, height: height);
@@ -97,7 +98,7 @@ void main() {
     expect(originalPages[3], (75.0, 225.0));
   });
 
-  test('灰度 PNG 转换为标准 RGB PDF 图片', () async {
+  test('灰度 PNG 保留原始分辨率和灰度颜色空间', () async {
     final zip = ZipDecoder().decodeBytes(await readGrayscaleArchive());
     final imageBytes = Uint8List.fromList(zip.files.first.content);
     final dir = await Directory.systemTemp.createTemp('pdf_gray_png_');
@@ -108,10 +109,12 @@ void main() {
 
     await PdfBuilder.build(imagePaths: [imagePath], outPath: out);
 
-    final raw =
-        latin1.decode(await File(out).readAsBytes(), allowInvalid: true);
-    expect(raw, contains('/ColorSpace/DeviceRGB'));
-    expect(raw, isNot(contains('/ColorSpace/DeviceGray')));
+    final image = pdfPageImages(File(out)).single;
+    final source = img.decodePng(imageBytes)!;
+    expect((image.width, image.height, image.bits, image.colorSpace),
+        (source.width, source.height, 8, 'DeviceGray'));
+    expect(image.mask, isNull);
+    expect(image.samples, orderedEquals(source.toUint8List()));
   });
 
   test('worker 构建持续报告图片转换进度并以 100% 结束', () async {

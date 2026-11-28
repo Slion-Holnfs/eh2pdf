@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 
-use flate2::{write::ZlibEncoder, Compression};
+use flate2::{bufread, write::ZlibEncoder, Compression};
 
 use crate::{
     cipher,
@@ -10,6 +11,19 @@ use crate::{
     jpeg::{self, Jpeg},
     Result,
 };
+
+const END_STREAM: &[u8] = b"\nendstream\nendobj\n";
+
+pub(crate) struct LosslessImage<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub components: u8,
+    pub bits: u8,
+    pub has_alpha: bool,
+    // Packed native-endian color samples, followed by straight alpha if present.
+    pub samples: &'a [u8],
+    pub icc: Option<&'a [u8]>,
+}
 
 fn open_at_end(path: &str) -> Result<(File, u64)> {
     let mut file = OpenOptions::new().write(true).open(path)?;
@@ -40,18 +54,7 @@ pub(crate) fn append_jpeg(
     }
     input.rewind()?;
     let (file, start) = open_at_end(output)?;
-    write_page(file, start, page, key, &image, input, size)
-}
-
-pub(crate) fn write_fragment(
-    fragment: &str,
-    page: &PageSpec,
-    key: &[u8],
-    jpeg: &[u8],
-    image: &Jpeg,
-) -> Result<Offsets> {
-    let file = File::create_new(fragment)?;
-    write_page(file, 0, page, key, image, jpeg, jpeg.len() as u64)
+    write_jpeg_page(file, start, page, key, &image, input, size)
 }
 
 fn stored_length(plain: u64, key: &[u8]) -> u64 {
@@ -62,42 +65,56 @@ fn stored_length(plain: u64, key: &[u8]) -> u64 {
     }
 }
 
-// AESV3 gives each stream a fresh random IV and PKCS#7 padding. The fixed
-// buffer keeps passthrough memory bounded even when an input is a large JPEG.
+// Known-size streams (including passthrough JPEGs) stop at their declared
+// length. A Flate stream produces its final length only after the last sample.
 fn write_stream(
-    mut source: impl Read,
-    length: u64,
+    source: impl Read,
+    length: Option<u64>,
     dest: &mut impl Write,
     key: &[u8],
-) -> Result<()> {
-    if key.is_empty() {
-        if io::copy(&mut source.take(length), dest)? != length {
-            return Err("image changed while writing PDF".into());
-        }
-        return Ok(());
+) -> Result<u64> {
+    let limit = length.unwrap_or(u64::MAX);
+    let mut source = source.take(limit);
+    let count = if key.is_empty() {
+        io::copy(&mut source, dest)?
+    } else {
+        write_encrypted_stream(&mut source, limit, dest, key)?
+    };
+    if length.is_some_and(|expected| count != expected) {
+        return Err("image changed while writing PDF".into());
     }
+    Ok(stored_length(count, key))
+}
+
+fn write_encrypted_stream(
+    source: &mut impl Read,
+    limit: u64,
+    dest: &mut impl Write,
+    key: &[u8],
+) -> Result<u64> {
     let mut iv = [0; 16];
     getrandom::getrandom(&mut iv)?;
     dest.write_all(&iv)?;
-    // Leave space for the final PKCS#7 block, including an aligned or empty
-    // payload. Content streams commonly contain just one drawing command.
-    let capacity = (length.min(64 * 1024) as usize / 16 * 16 + 16).min(64 * 1024);
-    let mut buffer = vec![0; capacity];
-    let mut left = length;
-    while left >= buffer.len() as u64 {
-        source.read_exact(&mut buffer)?;
+    // Reuse one block-aligned chunk. The final chunk always receives PKCS#7
+    // padding, even when the stream ended on an exact chunk boundary.
+    let chunk = (limit.min(64 * 1024) as usize / 16 * 16 + 16).min(64 * 1024);
+    let mut buffer = Vec::with_capacity(chunk + 16);
+    let mut count = 0;
+    loop {
+        buffer.clear();
+        let n = source.take(chunk as u64).read_to_end(&mut buffer)?;
+        count += n as u64;
+        if n < chunk {
+            let pad = 16 - n % 16;
+            buffer.resize(n + pad, pad as u8);
+        }
         cipher::encrypt_pdf_cbc(key, &iv, &mut buffer)?;
         dest.write_all(&buffer)?;
-        iv.copy_from_slice(&buffer[buffer.len() - 16..]);
-        left -= buffer.len() as u64;
+        if n < chunk {
+            return Ok(count);
+        }
+        iv.copy_from_slice(&buffer[chunk - 16..]);
     }
-    let tail = left as usize;
-    source.read_exact(&mut buffer[..tail])?;
-    let pad = 16 - tail % 16;
-    buffer[tail..tail + pad].fill(pad as u8);
-    cipher::encrypt_pdf_cbc(key, &iv, &mut buffer[..tail + pad])?;
-    dest.write_all(&buffer[..tail + pad])?;
-    Ok(())
 }
 
 fn compress_drawing(commands: Vec<u8>) -> io::Result<Vec<u8>> {
@@ -117,15 +134,7 @@ fn compress_drawing(commands: Vec<u8>) -> io::Result<Vec<u8>> {
     })
 }
 
-fn write_page(
-    file: File,
-    start: u64,
-    page: &PageSpec,
-    key: &[u8],
-    image: &Jpeg,
-    jpeg: impl Read,
-    size: u64,
-) -> Result<Offsets> {
+fn validate_page(page: &PageSpec, key: &[u8]) -> Result<()> {
     if !page.width.is_finite()
         || !page.height.is_finite()
         || page.width <= 0.0
@@ -136,12 +145,29 @@ fn write_page(
     if !key.is_empty() && key.len() != 32 {
         return Err("invalid AESV3 file key".into());
     }
-    let space = match image.components {
-        1 => "DeviceGray",
-        3 => "DeviceRGB",
-        4 => "DeviceCMYK",
-        _ => return Err("unsupported JPEG component count".into()),
-    };
+    Ok(())
+}
+
+fn color_space(components: u8) -> Result<(&'static str, &'static [u8; 4])> {
+    match components {
+        1 => Ok(("DeviceGray", b"GRAY")),
+        3 => Ok(("DeviceRGB", b"RGB ")),
+        4 => Ok(("DeviceCMYK", b"CMYK")),
+        _ => Err("unsupported PDF image component count".into()),
+    }
+}
+
+fn write_jpeg_page(
+    file: File,
+    start: u64,
+    page: &PageSpec,
+    key: &[u8],
+    image: &Jpeg,
+    jpeg: impl Read,
+    size: u64,
+) -> Result<Offsets> {
+    validate_page(page, key)?;
+    let (space, _) = color_space(image.components)?;
     let mut out = BufWriter::with_capacity(32 * 1024, file);
     let decode = if image.inverted_cmyk() {
         "/Decode[1 0 1 0 1 0 1 0]"
@@ -153,14 +179,192 @@ fn write_page(
         page.image, image.width, image.height, image.bits, space, decode, stored_length(size, key)
     );
     out.write_all(info.as_bytes())?;
-    write_stream(jpeg, size, &mut out, key)?;
-    const END: &[u8] = b"\nendstream\nendobj\n";
-    out.write_all(END)?;
-    let contents = start + info.len() as u64 + stored_length(size, key) + END.len() as u64;
+    let length = write_stream(jpeg, Some(size), &mut out, key)?;
+    out.write_all(END_STREAM)?;
+    let contents = start + info.len() as u64 + length + END_STREAM.len() as u64;
+    finish_page(
+        out,
+        page,
+        key,
+        image.orientation,
+        Offsets {
+            image: start,
+            contents,
+            ..Offsets::default()
+        },
+    )
+}
 
+// Split straight color/alpha and convert native u16 samples to PDF byte order
+// in small whole-pixel groups. Even a borrowed AVIF frame needs no full copy.
+struct PixelPlane<'a> {
+    groups: std::slice::Chunks<'a, u8>,
+    stride: usize,
+    channels: Range<usize>,
+    swap_u16: bool,
+    buffer: Vec<u8>,
+    consumed: usize,
+}
+
+impl<'a> PixelPlane<'a> {
+    fn new(samples: &'a [u8], stride: usize, channels: Range<usize>, swap_u16: bool) -> Self {
+        let pixels_per_group = 32 * 1024 / stride;
+        Self {
+            groups: samples.chunks(pixels_per_group * stride),
+            stride,
+            buffer: Vec::with_capacity(pixels_per_group * channels.len()),
+            consumed: 0,
+            channels,
+            swap_u16,
+        }
+    }
+}
+
+impl BufRead for PixelPlane<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.consumed == self.buffer.len() {
+            let Some(group) = self.groups.next() else {
+                return Ok(&[]);
+            };
+            self.buffer.clear();
+            self.consumed = 0;
+            if self.channels.len() == self.stride {
+                self.buffer.extend_from_slice(group);
+            } else {
+                for pixel in group.chunks_exact(self.stride) {
+                    self.buffer.extend_from_slice(&pixel[self.channels.clone()]);
+                }
+            }
+            if self.swap_u16 {
+                for sample in self.buffer.as_chunks_mut::<2>().0 {
+                    sample.swap(0, 1);
+                }
+            }
+        }
+        Ok(&self.buffer[self.consumed..])
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.consumed += count;
+    }
+}
+
+impl Read for PixelPlane<'_> {
+    fn read(&mut self, dest: &mut [u8]) -> io::Result<usize> {
+        let count = self.fill_buf()?.read(dest)?;
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+fn write_flate_stream(
+    out: &mut BufWriter<File>,
+    offset: u64,
+    object: u32,
+    dictionary: &str,
+    source: impl BufRead,
+    key: &[u8],
+) -> Result<u64> {
+    let header = format!("{object} 0 obj\n<<{dictionary}/Filter/FlateDecode/Length ");
+    out.write_all(header.as_bytes())?;
+    // Reserve enough decimal digits for a u64. Patching the seekable fragment
+    // lets Flate and AES write directly to disk without buffering a whole page.
+    const STREAM_START: &[u8] = b"                    >>\nstream\n";
+    out.write_all(STREAM_START)?;
+    let stream = bufread::ZlibEncoder::new(source, Compression::fast());
+    let length = write_stream(stream, None, out, key)?;
+    out.write_all(END_STREAM)?;
+    let slot = offset + header.len() as u64;
+    let end = slot + STREAM_START.len() as u64 + length + END_STREAM.len() as u64;
+    out.seek(SeekFrom::Start(slot))?;
+    write!(out, "{length}")?;
+    out.seek(SeekFrom::Start(end))?;
+    Ok(end)
+}
+
+pub(crate) fn write_lossless_fragment(
+    fragment: &str,
+    page: &PageSpec,
+    key: &[u8],
+    image: &LosslessImage<'_>,
+) -> Result<Offsets> {
+    validate_page(page, key)?;
+    let (device, signature) = color_space(image.components)?;
+    let pixels = u64::from(image.width) * u64::from(image.height);
+    let sample_bytes = usize::from(image.bits / 8);
+    let color_bytes = usize::from(image.components) * sample_bytes;
+    let stride = color_bytes + usize::from(image.has_alpha) * sample_bytes;
+    if pixels == 0
+        || !matches!(image.bits, 8 | 16)
+        || pixels.checked_mul(stride as u64) != Some(image.samples.len() as u64)
+    {
+        return Err("invalid lossless PDF sample buffer".into());
+    }
+    // A missing soft mask means fully opaque. Both bytes of an opaque 16-bit
+    // alpha sample are 0xff, independent of the color component values.
+    let has_transparency = image.has_alpha
+        && image
+            .samples
+            .chunks_exact(stride)
+            .any(|pixel| pixel[color_bytes..].iter().any(|&byte| byte != 0xff));
+    // Some decoders convert a source profile's color space (e.g. CMYK TIFF
+    // into RGB samples). Only reference a profile that describes these samples.
+    let profile = image.icc.filter(|icc| icc.get(16..20) == Some(signature));
+    if (has_transparency && page.mask == 0) || (profile.is_some() && page.profile == 0) {
+        return Err("missing PDF image resource object number".into());
+    }
+    let space = if profile.is_some() {
+        format!("[/ICCBased {} 0 R]", page.profile)
+    } else {
+        format!("/{device}")
+    };
+    let geometry = format!(
+        "/Type/XObject/Subtype/Image/Width {}/Height {}/BitsPerComponent {}",
+        image.width, image.height, image.bits
+    );
+    let mut color = format!("{geometry}/ColorSpace{space}");
+    if has_transparency {
+        color.push_str(&format!("/SMask {} 0 R", page.mask));
+    }
+    let mut out = BufWriter::with_capacity(32 * 1024, File::create_new(fragment)?);
+    let mut offsets = Offsets::default();
+    let swap_u16 = cfg!(target_endian = "little") && image.bits == 16;
+    let plane = |channels| PixelPlane::new(image.samples, stride, channels, swap_u16);
+    let mut next = if image.has_alpha || swap_u16 {
+        write_flate_stream(&mut out, 0, page.image, &color, plane(0..color_bytes), key)?
+    } else {
+        write_flate_stream(&mut out, 0, page.image, &color, image.samples, key)?
+    };
+    if has_transparency {
+        offsets.mask = next;
+        next = write_flate_stream(
+            &mut out,
+            next,
+            page.mask,
+            &format!("{geometry}/ColorSpace/DeviceGray"),
+            plane(color_bytes..stride),
+            key,
+        )?;
+    }
+    if let Some(icc) = profile {
+        offsets.profile = next;
+        let dictionary = format!("/N {}/Alternate/{device}", image.components);
+        next = write_flate_stream(&mut out, next, page.profile, &dictionary, icc, key)?;
+    }
+    offsets.contents = next;
+    finish_page(out, page, key, 1, offsets)
+}
+
+fn finish_page(
+    mut out: BufWriter<File>,
+    page: &PageSpec,
+    key: &[u8],
+    orientation: u8,
+    mut offsets: Offsets,
+) -> Result<Offsets> {
     let w = page.width;
     let h = page.height;
-    let matrix = match image.orientation {
+    let matrix = match orientation {
         2 => [-w, 0., 0., h, w, 0.],
         3 => [-w, 0., 0., -h, w, h],
         4 => [w, 0., 0., -h, 0., h],
@@ -185,22 +389,18 @@ fn write_page(
         stored_length(count, key)
     );
     out.write_all(info.as_bytes())?;
-    write_stream(commands.as_slice(), count, &mut out, key)?;
-    out.write_all(END)?;
-    let page_offset = contents + info.len() as u64 + stored_length(count, key) + END.len() as u64;
+    let length = write_stream(commands.as_slice(), Some(count), &mut out, key)?;
+    out.write_all(END_STREAM)?;
+    offsets.page = offsets.contents + info.len() as u64 + length + END_STREAM.len() as u64;
     writeln!(out, "{} 0 obj\n<</Type/Page/Parent {} 0 R/MediaBox[0 0 {w:.5} {h:.5}]/Resources<</XObject<</I0 {} 0 R>>>>/Contents {} 0 R>>\nendobj",
         page.page, page.parent, page.image, page.contents)?;
     out.flush()?;
-    Ok(Offsets {
-        image: start,
-        contents,
-        page: page_offset,
-    })
+    Ok(offsets)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{compress_drawing, stored_length, write_stream};
+    use super::{compress_drawing, stored_length, write_stream, PixelPlane};
     use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
     use aes::Aes256;
     use cbc::Decryptor;
@@ -214,15 +414,48 @@ mod tests {
             0, 1, 15, 16, 17, 63, 65519, 65520, 65535, 65536, 65537, 131072,
         ] {
             let input: Vec<_> = (0..length).map(|n| (n % 251) as u8).collect();
-            let mut stream = Vec::new();
-            write_stream(input.as_slice(), length as u64, &mut stream, &key).unwrap();
-            assert_eq!(stream.len() as u64, stored_length(length as u64, &key));
-            let (iv, encrypted) = stream.split_at_mut(16);
-            let actual = Decryptor::<Aes256>::new_from_slices(&key, iv)
-                .unwrap()
-                .decrypt_padded_mut::<Pkcs7>(encrypted)
-                .unwrap();
-            assert_eq!(actual, input);
+            for declared in [Some(length as u64), None] {
+                let mut stream = Vec::new();
+                let length = write_stream(input.as_slice(), declared, &mut stream, &key).unwrap();
+                assert_eq!(length, stream.len() as u64);
+                assert_eq!(length, stored_length(input.len() as u64, &key));
+                let (iv, encrypted) = stream.split_at_mut(16);
+                let actual = Decryptor::<Aes256>::new_from_slices(&key, iv)
+                    .unwrap()
+                    .decrypt_padded_mut::<Pkcs7>(encrypted)
+                    .unwrap();
+                assert_eq!(actual, input);
+            }
+        }
+    }
+
+    #[test]
+    fn color_and_alpha_planes_preserve_partial_16_bit_pixels() {
+        let words = 0..32_812u16;
+        let native: Vec<u8> = words.clone().flat_map(u16::to_ne_bytes).collect();
+        let big_endian: Vec<u8> = words.flat_map(u16::to_be_bytes).collect();
+        for channels in [0..6, 6..8, 0..8] {
+            let expected: Vec<u8> = big_endian
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .flat_map(|pixel| &pixel[channels.clone()])
+                .copied()
+                .collect();
+            for size in [1, 7, 32771] {
+                let mut reader =
+                    PixelPlane::new(&native, 8, channels.clone(), cfg!(target_endian = "little"));
+                let mut actual = Vec::new();
+                let mut buffer = vec![0; size];
+                loop {
+                    let count = reader.read(&mut buffer).unwrap();
+                    if count == 0 {
+                        break;
+                    }
+                    actual.extend_from_slice(&buffer[..count]);
+                }
+                assert_eq!(actual, expected);
+            }
         }
     }
 

@@ -7,6 +7,8 @@ import 'package:eh2pdf_core/pdf/native_pdf.dart' as native;
 import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
 
+import 'fixtures/pdf_images.dart';
+
 Uint8List _jpeg(int w, int h, int red) {
   final image = img.Image(width: w, height: h);
   img.fill(image, color: img.ColorRgb8(red, 80, 80));
@@ -41,7 +43,7 @@ void main() {
     expect(() => native.probePdfImage(''), throwsFormatException);
     expect(native.probePdfBytes(Uint8List(0)).kind, native.PdfImageKind.other);
     const page = native.PdfImageObject(
-      (parent: 1, page: 2, image: 3, contents: 4),
+      (parent: 1, page: 2, image: 3, contents: 4, mask: 5, profile: 6),
       8,
       6,
       false,
@@ -49,18 +51,14 @@ void main() {
     );
     final output = '${dir.path}/page';
     expect(
-      () => page.writePixels(output, Uint8List(4), 2, 2, (
-        width: 2,
-        height: 2,
-        quality: 90,
-      )),
+      () => page.writePixels(output, Uint8List(4), 2, 2, (width: 2, height: 2)),
       throwsArgumentError,
     );
     expect(
       () => page.write(
         output,
         input: input.path,
-        target: (width: 0x100000001, height: 6, quality: 90),
+        target: (width: 0x100000001, height: 6),
       ),
       throwsArgumentError,
     );
@@ -68,7 +66,7 @@ void main() {
   });
 
   test(
-    'mixed passthrough and normalized JPEG pages keep input and progress order',
+    'mixed JPEG and PNG pages keep source pixels and normalized page order',
     () async {
       final dir = await Directory.systemTemp.createTemp('pdf_mixed_order_');
       addTearDown(() => dir.delete(recursive: true));
@@ -79,8 +77,10 @@ void main() {
       final progress = <int>[];
       for (var i = 0; i < 12; i++) {
         final small = i == 0 || i == 8;
-        originals.add(_jpeg(small ? 24 : 32, small ? 36 : 48, 15 + i * 15));
-        final file = File('${dir.path}/$i.jpg')
+        final isPng = i == 0 || i == 7;
+        final encode = isPng ? _png : _jpeg;
+        originals.add(encode(small ? 24 : 32, small ? 36 : 48, 15 + i * 15));
+        final file = File('${dir.path}/$i.${isPng ? 'png' : 'jpg'}')
           ..writeAsBytesSync(originals.last);
         paths.add(file.path);
       }
@@ -94,30 +94,28 @@ void main() {
         },
       );
       expect(progress, List.generate(paths.length, (i) => i + 1));
-      final bytes = await out.readAsBytes();
-      final images = RegExp(r'/Filter/DCTDecode/Length (\d+)>>\nstream\n')
-          .allMatches(latin1.decode(bytes))
-          .toList();
+      expect(_mediaBoxes(out.path), List.filled(paths.length, (24.0, 36.0)));
+      final images = pdfPageImages(out);
       expect(images, hasLength(paths.length));
       for (var i = 0; i < images.length; i++) {
-        final start = images[i].end;
-        final image = Uint8List.sublistView(
-          bytes,
-          start,
-          start + int.parse(images[i][1]!),
-        );
-        if (i != 0 && i != 8) expect(image, originals[i]);
-        final decoded = img.decodeJpg(image)!;
-        expect((decoded.width, decoded.height), (32, 48));
-        expect(decoded.getPixel(12, 12).r, closeTo(15 + i * 15, 3));
+        final page = images[i];
+        final small = i == 0 || i == 8;
+        expect((page.width, page.height), small ? (24, 36) : (32, 48));
+        if (i == 0 || i == 7) {
+          expectPdfPixels(page, img.decodePng(originals[i])!);
+        } else {
+          expect(page.filter, 'DCTDecode');
+          expect(page.bytes, originals[i]);
+        }
       }
     },
   );
 
-  test('灰度及带透明度的灰度 PNG 保持原亮度并嵌入三分量 RGB JPEG', () async {
+  test('灰度 PNG 的亮度和透明度逐像素保留', () async {
     final dir = await Directory.systemTemp.createTemp('pdf_gray_');
     addTearDown(() => dir.delete(recursive: true));
     final paths = <String>[];
+    final sources = <img.Image>[];
     for (final channels in [1, 2]) {
       final image = img.Image(width: 48, height: 32, numChannels: channels);
       for (final pixel in image) {
@@ -127,27 +125,17 @@ void main() {
       final input = File('${dir.path}/gray$channels.png');
       await input.writeAsBytes(img.encodePng(image));
       paths.add(input.path);
+      sources.add(image);
     }
     final output = await PdfBuilder.build(
       imagePaths: paths,
       outPath: '${dir.path}/gray.pdf',
       normalizeImageSize: false,
     );
-    final bytes = await output.readAsBytes();
-    final images = RegExp(
-      r'/ColorSpace/DeviceRGB\s+/Filter/DCTDecode/Length (\d+)>>\nstream\n',
-    ).allMatches(latin1.decode(bytes)).toList();
+    final images = pdfPageImages(output);
     expect(images, hasLength(paths.length));
-    for (final image in images) {
-      final end = image.end + int.parse(image.group(1)!);
-      final encoded = Uint8List.sublistView(bytes, image.end, end);
-      final decoder = img.JpegDecoder()..startDecode(encoded);
-      expect(decoder.info!.numComponents, 3);
-      final jpeg = img.decodeJpg(encoded)!;
-      for (final (x, expected) in [(6, 32), (38, 224)]) {
-        final pixel = jpeg.getPixel(x, 12);
-        expect([pixel.r, pixel.g, pixel.b], everyElement(closeTo(expected, 2)));
-      }
+    for (var i = 0; i < images.length; i++) {
+      expectPdfPixels(images[i], sources[i]);
     }
   });
 
@@ -164,7 +152,9 @@ void main() {
           normalizeImageSize: false);
       final pdf = latin1.decode(await out.readAsBytes());
       expect(_mediaBoxes(out.path), [(8250.0, 16.5)]);
-      expect(pdf, matches(RegExp(r'/Width\s*10000\b')));
+      final image = pdfPageImages(out).single;
+      expect((image.width, image.height), (10000, 20));
+      expect(image.samples, hasLength(10000 * 20 * 3));
       final offset = int.parse(
           RegExp(r'startxref\s+(\d+)\s+%%EOF').firstMatch(pdf)!.group(1)!);
       final lines = pdf.substring(offset).split('\n');
@@ -200,7 +190,10 @@ void main() {
       () => native.readAvifPage(Uint8List(3), decode: true),
       throwsFormatException,
     );
-    expect(owned.getPixel(4, 2).g, closeTo(119, 5));
+    final swatch = owned.getPixel(4, 2);
+    expect(swatch.r, closeTo(35, 5));
+    expect(swatch.g, closeTo(119, 5));
+    expect(swatch.b, closeTo(154, 5));
     final dir = await Directory.systemTemp.createTemp('pdf_avif_');
     addTearDown(() => dir.delete(recursive: true));
     final page = File('${dir.path}/page.avif')..writeAsBytesSync(bytes);
@@ -210,15 +203,15 @@ void main() {
       normalizeImageSize: false,
     );
     expect(_mediaBoxes(pdf.path), [(6.0, 3.75)]);
-    final contents = await pdf.readAsBytes();
-    final jpegStart = latin1.decode(contents).indexOf('\u00ff\u00d8\u00ff');
-    expect(jpegStart, isNonNegative);
-    final decoded = img.decodeJpg(Uint8List.sublistView(contents, jpegStart))!;
-    expect((decoded.width, decoded.height), (8, 5));
-    final pixel = decoded.getPixel(4, 2);
-    expect(pixel.r, closeTo(35, 5));
-    expect(pixel.g, closeTo(119, 5));
-    expect(pixel.b, closeTo(154, 5));
+    final fullDepth = native
+        .readAvifPage(bytes, decode: true, preserveDepth: true)
+        .image!;
+    expect(fullDepth.bitsPerChannel, 16);
+    expectPdfPixels(pdfPageImages(pdf).single, fullDepth);
+    final pixel = fullDepth.getPixel(4, 2);
+    for (var c = 0; c < 3; c++) {
+      expect(pixel[c] / 257, closeTo(swatch[c], 1));
+    }
   });
 
   test('超大图片页面限制在查看器兼容尺寸并保持比例', () {
@@ -259,8 +252,9 @@ void main() {
       } catch (_) {}
     });
     final path = '${dir.path}/001.jpg';
+    final jpeg = _jpeg(100, 150, 120);
     final padded = BytesBuilder(copy: false)
-      ..add(_jpeg(100, 150, 120))
+      ..add(jpeg)
       // JPEG 允许 EOI 后有尾随数据；借此低内存覆盖“大体积需重编码”路径。
       ..add(Uint8List(maxPdfEmbeddedImageBytes + 1));
     File(path).writeAsBytesSync(padded.takeBytes());
@@ -271,7 +265,14 @@ void main() {
     final output = await File(out).readAsBytes();
     expect(output, isNotEmpty);
     expect(output.length, lessThan(maxPdfEmbeddedImageBytes));
-    expect(latin1.decode(output, allowInvalid: true), contains('/DCTDecode'));
+    final page = pdfPageImages(File(out)).single;
+    expect((page.width, page.height, page.filter), (100, 150, 'FlateDecode'));
+    final samples = page.samples;
+    final expected = img.decodeJpg(jpeg)!.getPixel(0, 0);
+    // JPEG decoders can differ by one rounding unit.
+    for (var c = 0; c < 3; c++) {
+      expect(samples[c], closeTo(expected[c], 1));
+    }
     final boxes = _mediaBoxes(out);
     expect(boxes.single.$1, closeTo(75, 0.5));
     expect(boxes.single.$2, closeTo(112.5, 0.5));
@@ -313,7 +314,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  test('非 JPEG(PNG)走转码分支:DCTDecode 直嵌 + 页序保持', () async {
+  test('PNG 页面保留精确像素和输入页序', () async {
     final dir = await Directory.systemTemp.createTemp('eh2pdf_test_png');
     // 宽度 100/300/200 px → 75/225/150pt,页序必须与输入一致
     final widths = [100, 300, 200];
@@ -337,10 +338,11 @@ void main() {
       pool.dispose();
     }
 
-    final bytes = File(out).readAsBytesSync();
-    expect(bytes.length, greaterThan(0));
-    // PNG 已被转码为 JPEG 直嵌(而非解码成原始位图嵌入)
-    expect(latin1.decode(bytes, allowInvalid: true), contains('/DCTDecode'));
+    final pages = pdfPageImages(File(out));
+    expect(pages, hasLength(widths.length));
+    for (var i = 0; i < pages.length; i++) {
+      expectPdfPixels(pages[i], img.decodePng(File(paths[i]).readAsBytesSync())!);
+    }
 
     final boxes = _mediaBoxes(out);
     expect(boxes.length, widths.length);

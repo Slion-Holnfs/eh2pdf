@@ -8,6 +8,8 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:test/test.dart';
 
+import 'fixtures/pdf_images.dart';
+
 Uint8List _png(int w, int h, [int red = 10]) {
   final image = img.Image(width: w, height: h);
   img.fill(image, color: img.ColorRgb8(red, 90, 200));
@@ -210,31 +212,28 @@ void main() {
           objects[ref[1]]!,
       ];
       final imageRefs = RegExp(r'/I\d+\s+(\d+) 0 R');
+      (double, double) pageSize(String page) {
+        final box = RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)')
+            .firstMatch(page)!;
+        return (double.parse(box[1]!), double.parse(box[2]!));
+      }
       if (withCover) {
         final cover = pages.removeAt(0);
         expect(imageRefs.hasMatch(cover), isFalse);
-        final box = RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)')
-            .firstMatch(cover)!;
-        expect((double.parse(box[1]!), double.parse(box[2]!)),
-            normalize ? (9.0, 13.5) : (13.5, 9.0));
+        expect(pageSize(cover), normalize ? (9.0, 13.5) : (13.5, 9.0));
       }
-      final sizes = <(int, int)>[];
-      final reds = <num>[];
-      for (final page in pages) {
-        final image = objects[imageRefs.allMatches(page).single[1]]!;
-        int field(String name) =>
-            int.parse(RegExp('/$name\\s+(\\d+)').firstMatch(image)![1]!);
-        final length = field('Length');
-        final start = image.indexOf('stream\n') + 'stream\n'.length;
-        final stream = latin1.encode(image.substring(start, start + length));
-        final jpeg = img.decodeJpg(stream)!;
-        expect((jpeg.width, jpeg.height), (field('Width'), field('Height')));
-        sizes.add((jpeg.width, jpeg.height));
-        reds.add(jpeg.getPixel(0, 0).r);
+      expect(pages.map(pageSize), [
+        normalize ? (9.0, 6.0) : (13.5, 9.0),
+        (9.0, 13.5),
+        (9.0, 13.5),
+      ]);
+      final images = pdfPageImages(file);
+      expect(images, hasLength(pages.length));
+      final inputs = [first, second, third];
+      for (var i = 0; i < pages.length; i++) {
+        expect(imageRefs.allMatches(pages[i]), hasLength(1));
+        expectPdfPixels(images[i], img.decodePng(inputs[i].readAsBytesSync())!);
       }
-      expect(sizes, [normalize ? (12, 8) : (18, 12), (12, 18), (12, 18)]);
-      expect(reds, [closeTo(25, 2), closeTo(130, 2), closeTo(230, 2)]);
-      expect(RegExp(r'/DCTDecode\b').allMatches(raw), hasLength(3));
       expect(raw, isNot(contains('/URI')));
     }
   });

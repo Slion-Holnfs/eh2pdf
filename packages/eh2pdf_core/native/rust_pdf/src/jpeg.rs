@@ -19,18 +19,6 @@ pub(crate) struct Jpeg {
 }
 
 impl Jpeg {
-    pub fn rgb(width: u32, height: u32) -> Self {
-        Self {
-            width,
-            height,
-            components: 3,
-            bits: 8,
-            orientation: 1,
-            adobe: None,
-            dct: true,
-        }
-    }
-
     pub fn can_embed(&self) -> bool {
         self.dct && self.bits == 8 && matches!(self.components, 1 | 3 | 4)
     }

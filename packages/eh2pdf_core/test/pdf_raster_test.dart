@@ -1,10 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
+
+import 'fixtures/pdf_images.dart';
 
 final _colors = [
   img.ColorRgb8(230, 20, 20),
@@ -29,7 +30,7 @@ void _corners(img.Image rendered, List<int> colors) {
 
 void main() {
   test(
-    'pass through all eight EXIF orientations and bake a normalized page once',
+    'preserve EXIF JPEGs on normalized pages and bake orientation when compressing',
     () async {
       final dir = await Directory.systemTemp.createTemp('pdf-orientation-');
       addTearDown(() => dir.delete(recursive: true));
@@ -59,12 +60,16 @@ void main() {
         imagePaths: [anchor.path, anchor.path, inputs[5].path],
         outPath: '${dir.path}/scaled.pdf',
       );
-      final jpegStart = latin1
-          .decode(await normalized.readAsBytes())
-          .lastIndexOf('\u00ff\u00d8\u00ff');
-      final scaled = img.decodeJpg(
-        Uint8List.sublistView(await normalized.readAsBytes(), jpegStart),
-      )!;
+      final original = pdfPageImages(normalized).last;
+      expect(original.filter, 'DCTDecode');
+      expect((original.width, original.height), (40, 24));
+      expect(original.bytes, await inputs[5].readAsBytes());
+      final compressed = await PdfBuilder.build(
+        imagePaths: [anchor.path, anchor.path, inputs[5].path],
+        outPath: '${dir.path}/compressed.pdf',
+        compressImages: true,
+      );
+      final scaled = img.decodeJpg(pdfPageImages(compressed).last.bytes)!;
       expect((scaled.width, scaled.height), (48, 80));
       expect(scaled.exif.imageIfd.orientation ?? 1, 1);
       _corners(scaled, [2, 0, 3, 1]);
@@ -79,6 +84,20 @@ void main() {
           '${dir.path}/rendered',
         ]);
         expect(render.exitCode, 0, reason: render.stderr.toString());
+        final renderNormalized = await Process.run('pdftoppm', [
+          '-r',
+          '96',
+          '-png',
+          '-f',
+          '3',
+          '-l',
+          '3',
+          '-singlefile',
+          normalized.path,
+          '${dir.path}/normalized',
+        ]);
+        expect(renderNormalized.exitCode, 0,
+            reason: renderNormalized.stderr.toString());
       } on ProcessException {
         return;
       }
@@ -99,6 +118,11 @@ void main() {
         expect((rendered.width, rendered.height), i < 4 ? (40, 24) : (24, 40));
         _corners(rendered, corners[i]);
       }
+      final displayed = img.decodePng(
+        await File('${dir.path}/normalized.png').readAsBytes(),
+      )!;
+      expect((displayed.width, displayed.height), (48, 80));
+      _corners(displayed, corners[5]);
     },
   );
 
@@ -115,11 +139,9 @@ void main() {
       imagePaths: [input.path],
       outPath: '${dir.path}/output.pdf',
     );
-    final contents = await pdf.readAsBytes();
-    final start = latin1.decode(contents).indexOf('\u00ff\u00d8\u00ff');
-    final image = img.decodeJpg(Uint8List.sublistView(contents, start))!;
-    expect((image.width, image.height), (5, 8));
-    _expectColor(image.getPixel(2, 3), img.ColorRgb8(99, 144, 177));
+    final expected = img.Image(width: 5, height: 8);
+    img.fill(expected, color: img.ColorRgb8(99, 144, 177));
+    expectPdfPixels(pdfPageImages(pdf).single, expected);
   });
 
   test('palette TIFF accepted by the original decoder still exports', () async {
@@ -139,14 +161,10 @@ void main() {
       imagePaths: [input.path],
       outPath: '${dir.path}/page.pdf',
     );
-    final contents = await pdf.readAsBytes();
-    final start = latin1.decode(contents).indexOf('\u00ff\u00d8\u00ff');
-    final encoded = img.decodeJpg(Uint8List.sublistView(contents, start))!;
     final expected = img
         .decodeTiff(bytes)!
         .convert(format: img.Format.uint8, numChannels: 3);
-    _expectColor(encoded.getPixel(2, 2), expected.getPixel(2, 2));
-    _expectColor(encoded.getPixel(6, 2), expected.getPixel(6, 2));
+    expectPdfPixels(pdfPageImages(pdf).single, expected);
   });
 
   test('animated WebP embeds the first subframe on its full canvas', () async {
@@ -162,12 +180,9 @@ void main() {
       imagePaths: [input.path],
       outPath: '${dir.path}/page.pdf',
     );
-    final contents = await pdf.readAsBytes();
-    final start = latin1.decode(contents).indexOf('\u00ff\u00d8\u00ff');
-    final page = img.decodeJpg(Uint8List.sublistView(contents, start))!;
-    expect((page.width, page.height), (16, 12));
     final first = img.decodeWebP(bytes)!;
-    _expectColor(page.getPixel(3, 5), first.getPixel(3, 5));
-    _expectColor(page.getPixel(12, 5), first.getPixel(12, 5));
+    expect((first.width, first.height), (16, 12));
+    // The VP8X header declares an opaque canvas.
+    expectPdfPixels(pdfPageImages(pdf).single, first.convert(numChannels: 3));
   });
 }

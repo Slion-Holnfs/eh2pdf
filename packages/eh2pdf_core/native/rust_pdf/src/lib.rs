@@ -4,6 +4,7 @@ mod animation;
 mod cipher;
 mod ffi;
 mod jpeg;
+mod lossless;
 mod page;
 mod raster;
 

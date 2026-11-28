@@ -40,7 +40,7 @@ part 'page_workers.dart';
 const double maxPdfPagePoints = 14000;
 
 /// 查看器解码超大 JPEG 时常以纯红页/红叉代替内容。超过任一阈值时，
-/// 在封装 worker 内转为常规 RGB JPEG，并按像素上限等比缩小。
+/// 在封装 worker 内解码，超过像素上限时等比缩小。
 const int maxPdfEmbeddedImageBytes = 16 * 1024 * 1024;
 const int maxPdfRasterPixels = 32 * 1000 * 1000;
 const int maxPdfRasterEdge = 10000;
@@ -116,7 +116,7 @@ typedef _PreparedPdfPage = ({
 
 typedef _EncodedJpeg = ({String jpeg, String? archiveExtension});
 
-typedef ImagePixelSize = ({int width, int height});
+typedef ImagePixelSize = PdfRasterSize;
 
 /// 画廊尺寸规范化计划。基准尺寸采用首次出现的众数，确保并列时结果稳定。
 class GallerySizePlan {
@@ -187,15 +187,17 @@ Future<PdfObjectOffsets> _submitRaster(
   String fragment,
   PdfImageKind kind,
   PdfImageObject page,
-  PdfRasterTarget target,
+  PdfRasterSize target,
 ) => run(
   () => _decodeRaster(
     input,
     kind,
     target,
+    lossless: true,
     native: () => page.write(fragment, input: input, target: target),
     avif: (bytes) => writeAvifPdfPage(bytes, page, fragment, target),
-    pixels: (rgba, w, h) => page.writePixels(fragment, rgba, w, h, target),
+    pixels: (rgba, w, h, bits, icc) =>
+        page.writePixels(fragment, rgba, w, h, target, bits: bits, icc: icc),
   ),
 );
 
@@ -214,15 +216,15 @@ Future<_EncodedJpeg> _submitJpeg(
   final jpeg = await _decodeRaster(
     input,
     kind,
-    target,
-    resizeBeforeCopy: false,
+    (width: target.width, height: target.height),
+    lossless: false,
     native: () =>
         encodePdfJpeg(input, output, target, canKeepOriginal: canKeepOriginal),
     avif: (bytes) {
       encodeAvifPdfJpeg(bytes, output, target);
       return output;
     },
-    pixels: (rgba, w, h) {
+    pixels: (rgba, w, h, _, _) {
       encodePdfPixelsJpeg(output, rgba, w, h, target);
       return output;
     },
@@ -233,11 +235,11 @@ Future<_EncodedJpeg> _submitJpeg(
 Future<T> _decodeRaster<T>(
   String input,
   PdfImageKind kind,
-  PdfRasterTarget target, {
-  bool resizeBeforeCopy = true,
+  PdfRasterSize target, {
+  required bool lossless,
   required T Function() native,
   required T Function(Uint8List) avif,
-  required T Function(Uint8List, int, int) pixels,
+  required T Function(Uint8List, int, int, int, Uint8List?) pixels,
 }) async {
   if (kind == PdfImageKind.avif) {
     return avif(await File(input).readAsBytes());
@@ -260,24 +262,60 @@ Future<T> _decodeRaster<T>(
   var first = orientation == null || orientation == 1
       ? decoded
       : img.bakeOrientation(decoded);
-  // The JPEG encoder resizes in Rust. Bound the extra RGBA transfer for a
-  // large compatibility-only input, and retain the original PDF fallback.
-  if ((resizeBeforeCopy || first.width * first.height > maxPdfRasterPixels) &&
+  // Limit the compatibility decoder's extra RGBA transfer for oversized
+  // inputs. Other images reach Rust at their original pixel dimensions.
+  if (first.width * first.height > maxPdfRasterPixels &&
       (first.width != target.width || first.height != target.height)) {
     first = img.copyResize(
       first,
       width: target.width,
       height: target.height,
-      // Keep straight alpha attached to its sample until Rust composites it.
-      interpolation: !resizeBeforeCopy && first.hasAlpha
+      // Keep straight alpha attached to its color through the transfer.
+      interpolation: first.hasAlpha
           ? img.Interpolation.nearest
           : img.Interpolation.average,
     );
   }
+  final format = first.palette?.format ?? first.format;
+  final highDepth = lossless && img.formatSize[format]! > 1;
   final rgba = first
-      .convert(format: img.Format.uint8, numChannels: 4, noAnimation: true)
+      .convert(
+        format: highDepth ? img.Format.uint16 : img.Format.uint8,
+        numChannels: 4,
+        noAnimation: true,
+      )
       .getBytes(order: img.ChannelOrder.rgba);
-  return pixels(rgba, first.width, first.height);
+  final icc = lossless ? await _compatibilityIcc(first.iccProfile) : null;
+  return pixels(rgba, first.width, first.height, highDepth ? 16 : 8, icc);
+}
+
+Future<Uint8List?> _compatibilityIcc(img.IccProfile? profile) async {
+  if (profile == null) return null;
+  final data = profile.data;
+  if (profile.compression == img.IccProfileCompression.none) return data;
+  // The PNG compatibility decoder exposes its iCCP chunk still compressed.
+  // Bound both each inflate step and the total additional metadata allocation.
+  const limit = 16 * 1024 * 1024;
+  final chunks = Stream.fromIterable(
+    Iterable.generate(
+      (data.length + 4095) ~/ 4096,
+      (i) => Uint8List.sublistView(
+        data,
+        i * 4096,
+        math.min((i + 1) * 4096, data.length),
+      ),
+    ),
+  );
+  final profileBytes = BytesBuilder(copy: false);
+  try {
+    await for (final chunk in zlib.decoder.bind(chunks)) {
+      if (chunk.length > limit - profileBytes.length) return null;
+      profileBytes.add(chunk);
+    }
+  } on FormatException {
+    return null;
+  }
+  return profileBytes.takeBytes();
 }
 
 Future<PdfImageHeader> _readHeader(String path) async {
@@ -405,11 +443,8 @@ class PdfBuilder {
   /// [imagePaths] 按页序;[coverPage] 作为第 1 页;[meta] 写入 PDF 元数据;
   /// [pool] 提供多线程转码(缺省使用本次构建独占的有界池);[compress] 为 false 时输出
   /// 未压缩对象流(便于测试断言)。
-  /// 开启 [compressImages] 可按 [quality] 压缩正文图片。
-  ///
-  /// 默认 [compress]=false:文档主体是 DCTDecode 直嵌的 JPEG(不可再压缩),
-  /// 压缩对象流只是白白耗费 CPU——实测 JPEG 直嵌文档序列化快 ~43%,
-  /// 输出体积几乎无差别(JPEG 主导,仅结构对象差 ~1KB)。
+  /// [compressImages] 开启时按 [quality] 编码 JPEG。关闭时直接嵌入兼容的
+  /// JPEG，其余页面使用无损像素流，尺寸规范化只改变 PDF 排版。
   static Future<File> build({
     required List<String> imagePaths,
     required String outPath,
@@ -768,9 +803,9 @@ Future<File> _writePdf(
       ? null
       : [for (final path in paths) p.setExtension(p.basename(path), '.jpg')];
 
-  ImagePixelSize targetFor(ImagePixelSize original) => _applyRasterSafety(
-    plan == null ? original : normalizedGalleryImageSize(original, plan),
-  );
+  ImagePixelSize pageSizeFor(ImagePixelSize original) => plan == null
+      ? original
+      : _applyRasterSafety(normalizedGalleryImageSize(original, plan));
 
   bool canEmbed(PdfImageHeader header, ImagePixelSize target) =>
       header.kind == PdfImageKind.jpeg &&
@@ -781,7 +816,7 @@ Future<File> _writePdf(
         height: header.size.height,
       );
 
-  Future<_PreparedPdfPage> prepare(int index, PdfObjectIds ids) async {
+  Future<_PreparedPdfPage> prepare(int index, GalleryPdfWriter writer) async {
     final path = paths[index];
     final header = headers != null
         ? headers[index]
@@ -789,14 +824,18 @@ Future<File> _writePdf(
         ? await _readHeader(path)
         : await _submitHeader(run, path);
     final original = header.size;
-    final target = targetFor(original);
-    final pageSize = plan == null ? original : target;
+    final pageSize = pageSizeFor(original);
+    // The PDF placement matrix handles layout independently of sample density.
+    final target = compressImages && plan != null
+        ? pageSize
+        : _applyRasterSafety(original);
     final format = imagePageFormatForDimensions(
       pageSize.width,
       pageSize.height,
     );
+    final needsLosslessRaster = !compressImages && !canEmbed(header, target);
     final object = PdfImageObject(
-      ids,
+      writer.reservePage(losslessRaster: needsLosslessRaster),
       format.width,
       format.height,
       compress,
@@ -840,7 +879,7 @@ Future<File> _writePdf(
         offsets: null,
       );
     }
-    if (canEmbed(header, target)) {
+    if (!needsLosslessRaster) {
       return (file: path, object: object, format: format, offsets: null);
     }
     final fragment = p.join(staging.path, '$index.part');
@@ -850,7 +889,7 @@ Future<File> _writePdf(
       fragment,
       header.kind,
       object,
-      (width: target.width, height: target.height, quality: quality),
+      target,
     );
     return (file: fragment, object: object, format: format, offsets: offsets);
   }
@@ -868,15 +907,14 @@ Future<File> _writePdf(
         final header = headers?[index];
         if (!compressImages &&
             header != null &&
-            canEmbed(header, targetFor(header.size))) {
+            canEmbed(header, header.size)) {
           continue;
         }
-        final page = prepare(index, writer.reservePage());
+        final page = prepare(index, writer);
         page.ignore();
         pending[index] = page;
       }
-      final page = await (pending.remove(done) ??
-          prepare(done, writer.reservePage()));
+      final page = await (pending.remove(done) ?? prepare(done, writer));
       if (done == 0) firstPageFormat = page.format;
       final position = inPackWorker
           ? _appendPrepared(page, temp.path)

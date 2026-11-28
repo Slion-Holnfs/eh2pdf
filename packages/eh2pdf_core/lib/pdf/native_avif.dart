@@ -10,11 +10,18 @@ final class _AvifPage extends Struct {
   @Size()
   external int length;
   external Pointer<Uint8> pixels;
+  @Uint32()
+  external int bits;
+  external Pointer<Uint8> icc;
+  @Size()
+  external int iccLength;
 }
+
+enum _AvifDecode { probe, rgba8, nativeDepth }
 
 @Native<Int Function(Pointer<Uint8>, Size, Pointer<_AvifPage>, Int)>(
   assetId: _avifAsset,
-  symbol: 'eh2pdf_avif_page_v2',
+  symbol: 'eh2pdf_avif_page_v3',
 )
 external int _avifPage(
   Pointer<Uint8> bytes,
@@ -25,14 +32,14 @@ external int _avifPage(
 
 @Native<Pointer<_AvifPage> Function()>(
   assetId: _avifAsset,
-  symbol: 'eh2pdf_avif_output_new_v2',
+  symbol: 'eh2pdf_avif_output_new_v3',
   isLeaf: true,
 )
 external Pointer<_AvifPage> _newAvifOutput();
 
 @Native<Void Function(Pointer<Void>)>(
   assetId: _avifAsset,
-  symbol: 'eh2pdf_avif_output_free_v2',
+  symbol: 'eh2pdf_avif_output_free_v3',
 )
 external void _freeAvifOutput(Pointer<Void> output);
 
@@ -58,14 +65,14 @@ final class _AvifOutput implements Finalizable {
 // allocation. Its pixel address cannot leave this library.
 T _withAvifPage<T>(
   Uint8List bytes,
-  bool decode,
+  _AvifDecode mode,
   T Function(Arena, _AvifPage) consume,
 ) => _withPdfArena((arena) {
   final (input, size) = _nativeBytes(arena, bytes);
-  final owner = decode ? _AvifOutput() : null;
+  final owner = mode == _AvifDecode.probe ? null : _AvifOutput();
   try {
     final output = owner?.slot ?? arena<_AvifPage>();
-    final result = _avifPage(input, size, output, decode ? 1 : 0);
+    final result = _avifPage(input, size, output, mode.index);
     if (result != 0) {
       throw FormatException('AVIF decoding failed (libavif $result)');
     }
@@ -79,10 +86,10 @@ PdfObjectOffsets writeAvifPdfPage(
   Uint8List bytes,
   PdfImageObject page,
   String fragment,
-  PdfRasterTarget target,
+  PdfRasterSize target,
 ) => _withAvifPage(
   bytes,
-  true,
+  _AvifDecode.nativeDepth,
   (arena, image) => page._write(
     arena,
     fragment,
@@ -90,6 +97,8 @@ PdfObjectOffsets writeAvifPdfPage(
     rgba: (image.pixels, image.length),
     rawWidth: image.width,
     rawHeight: image.height,
+    bits: image.bits,
+    icc: (image.icc, image.iccLength),
   ),
 );
 
@@ -97,7 +106,7 @@ void encodeAvifPdfJpeg(
   Uint8List bytes,
   String output,
   PdfRasterTarget target,
-) => _withAvifPage(bytes, true, (arena, image) {
+) => _withAvifPage(bytes, _AvifDecode.rgba8, (arena, image) {
   _encodePdfJpeg(
     arena,
     output,
@@ -111,9 +120,12 @@ void encodeAvifPdfJpeg(
 ({int width, int height, img.Image? image}) readAvifPage(
   Uint8List bytes, {
   bool decode = false,
+  bool preserveDepth = false,
 }) => _withAvifPage(
   bytes,
-  decode,
+  decode
+      ? (preserveDepth ? _AvifDecode.nativeDepth : _AvifDecode.rgba8)
+      : _AvifDecode.probe,
   (_, image) => (
     width: image.width,
     height: image.height,
@@ -121,6 +133,7 @@ void encodeAvifPdfJpeg(
         ? img.Image.fromBytes(
             width: image.width,
             height: image.height,
+            format: image.bits == 16 ? img.Format.uint16 : img.Format.uint8,
             bytes: image.pixels.asTypedList(image.length).buffer,
             numChannels: 4,
             order: img.ChannelOrder.rgba,

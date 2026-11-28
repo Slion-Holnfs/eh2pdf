@@ -19,8 +19,22 @@ typedef PdfImageHeader = ({
   PdfImageKind kind,
 });
 
-typedef PdfObjectIds = ({int parent, int page, int image, int contents});
-typedef PdfObjectOffsets = ({int image, int contents, int page});
+typedef PdfObjectIds = ({
+  int parent,
+  int page,
+  int image,
+  int contents,
+  int mask,
+  int profile,
+});
+typedef PdfObjectOffsets = ({
+  int image,
+  int contents,
+  int page,
+  int mask,
+  int profile,
+});
+typedef PdfRasterSize = ({int width, int height});
 typedef PdfRasterTarget = ({int width, int height, int quality});
 
 final class _ImageInfo extends Struct {
@@ -47,6 +61,10 @@ final class _PageSpec extends Struct {
   external int image;
   @Uint32()
   external int contents;
+  @Uint32()
+  external int mask;
+  @Uint32()
+  external int profile;
   @Bool()
   external bool compress;
 }
@@ -67,6 +85,10 @@ final class _Offsets extends Struct {
   external int contents;
   @Uint64()
   external int page;
+  @Uint64()
+  external int mask;
+  @Uint64()
+  external int profile;
 }
 
 @Native<
@@ -117,11 +139,14 @@ external int _probeBytes(
     Size,
     Uint32,
     Uint32,
+    Uint8,
+    Pointer<Uint8>,
+    Size,
     Pointer<_Offsets>,
     Pointer<Uint8>,
     Size,
   )
->(assetId: _asset, symbol: 'eh2pdf_pdf_write_page_v2')
+>(assetId: _asset, symbol: 'eh2pdf_pdf_write_page_v3')
 external int _writePage(
   Pointer<Uint8> input,
   int inputLength,
@@ -135,6 +160,9 @@ external int _writePage(
   int rgbaLength,
   int width,
   int height,
+  int bits,
+  Pointer<Uint8> icc,
+  int iccLength,
   Pointer<_Offsets> offsets,
   Pointer<Uint8> error,
   int capacity,
@@ -269,28 +297,36 @@ PdfImageHeader probePdfBytes(Uint8List bytes) =>
       return _probeBytes(input, length, out, error, _errorCapacity);
     });
 
-Pointer<_Target> _nativeTarget(Arena arena, PdfRasterTarget target) {
-  if (target.width <= 0 ||
-      target.height <= 0 ||
-      target.width > 10000 ||
-      target.height > 10000 ||
-      target.width * target.height > 32010000) {
+Pointer<_Target> _nativeTarget(
+  Arena arena,
+  int width,
+  int height, {
+  int? quality,
+}) {
+  if (width <= 0 ||
+      height <= 0 ||
+      width > 10000 ||
+      height > 10000 ||
+      width * height > 32010000) {
     throw ArgumentError('Invalid PDF raster dimensions');
   }
   final native = arena<_Target>();
   native.ref
-    ..width = target.width
-    ..height = target.height
-    ..quality = target.quality.clamp(1, 100);
+    ..width = width
+    ..height = height
+    ..quality = quality?.clamp(1, 100) ?? 0;
   return native;
 }
 
-void _checkRgba(int length, int width, int height) {
+void _checkRgba(int length, int width, int height, int bits) {
+  final bytesPerPixel = bits == 16 ? 8 : 4;
+  final pixels = length ~/ bytesPerPixel;
   if (width <= 0 ||
       height <= 0 ||
-      length % 4 != 0 ||
-      length ~/ 4 ~/ width != height ||
-      length ~/ 4 % width != 0 ||
+      (bits != 8 && bits != 16) ||
+      length % bytesPerPixel != 0 ||
+      pixels ~/ width != height ||
+      pixels % width != 0 ||
       width > 0xffffffff ||
       height > 0xffffffff) {
     throw ArgumentError('RGBA dimensions do not match the pixel buffer');
@@ -319,7 +355,12 @@ bool _encodePdfJpeg(
       source.$2,
       dest.$1,
       dest.$2,
-      _nativeTarget(arena, target),
+      _nativeTarget(
+        arena,
+        target.width,
+        target.height,
+        quality: target.quality,
+      ),
       rgba?.$1 ?? nullptr,
       rgba?.$2 ?? 0,
       width,
@@ -357,7 +398,7 @@ void encodePdfPixelsJpeg(
   int height,
   PdfRasterTarget target,
 ) {
-  _checkRgba(rgba.length, width, height);
+  _checkRgba(rgba.length, width, height, 8);
   _withPdfArena((arena) {
     _encodePdfJpeg(
       arena,
@@ -388,7 +429,7 @@ class PdfImageObject {
   PdfObjectOffsets write(
     String output, {
     required String input,
-    PdfRasterTarget? target,
+    PdfRasterSize? target,
   }) => _withPdfArena(
     (arena) => _write(arena, output, input: input, target: target),
   );
@@ -398,9 +439,11 @@ class PdfImageObject {
     Uint8List rgba,
     int width,
     int height,
-    PdfRasterTarget target,
-  ) {
-    _checkRgba(rgba.length, width, height);
+    PdfRasterSize target, {
+    int bits = 8,
+    Uint8List? icc,
+  }) {
+    _checkRgba(rgba.length, width, height, bits);
     return _withPdfArena(
       (arena) => _write(
         arena,
@@ -409,6 +452,8 @@ class PdfImageObject {
         rgba: _nativeBytes(arena, rgba),
         rawWidth: width,
         rawHeight: height,
+        bits: bits,
+        icc: icc == null ? null : _nativeBytes(arena, icc),
       ),
     );
   }
@@ -417,10 +462,12 @@ class PdfImageObject {
     Arena arena,
     String output, {
     String? input,
-    PdfRasterTarget? target,
+    PdfRasterSize? target,
     (Pointer<Uint8>, int)? rgba,
     int rawWidth = 0,
     int rawHeight = 0,
+    int bits = 0,
+    (Pointer<Uint8>, int)? icc,
   }) {
     final spec = arena<_PageSpec>();
     spec.ref
@@ -430,10 +477,12 @@ class PdfImageObject {
       ..page = ids.page
       ..image = ids.image
       ..contents = ids.contents
+      ..mask = ids.mask
+      ..profile = ids.profile
       ..compress = compress;
     final nativeTarget = target == null
         ? nullptr.cast<_Target>()
-        : _nativeTarget(arena, target);
+        : _nativeTarget(arena, target.width, target.height);
     var nativeKey = nullptr.cast<Uint8>();
     if (key case final key?) {
       if (key.length != 32) throw ArgumentError('Invalid PDF file key length');
@@ -460,6 +509,9 @@ class PdfImageObject {
         rgba?.$2 ?? 0,
         rawWidth,
         rawHeight,
+        bits,
+        icc?.$1 ?? nullptr,
+        icc?.$2 ?? 0,
         out,
         error,
         _errorCapacity,
@@ -470,6 +522,8 @@ class PdfImageObject {
       image: out.ref.image,
       contents: out.ref.contents,
       page: out.ref.page,
+      mask: out.ref.mask,
+      profile: out.ref.profile,
     );
   }
 }

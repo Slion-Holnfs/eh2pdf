@@ -111,6 +111,12 @@ typedef struct PageSpec {
     uint32_t contents;
 
     /** <No documentation available> */
+    uint32_t mask;
+
+    /** <No documentation available> */
+    uint32_t profile;
+
+    /** <No documentation available> */
     bool compress;
 } PageSpec_t;
 
@@ -124,6 +130,12 @@ typedef struct Offsets {
 
     /** <No documentation available> */
     uint64_t page;
+
+    /** <No documentation available> */
+    uint64_t mask;
+
+    /** <No documentation available> */
+    uint64_t profile;
 } Offsets_t;
 
 /** <No documentation available> */
@@ -228,6 +240,8 @@ engine_prepare_pixels (
     slice_ref_uint8_t rgba,
     uint32_t width,
     uint32_t height,
+    uint8_t bits,
+    slice_ref_uint8_t icc,
     slice_ref_uint8_t fragment,
     PageSpec_t const * page,
     slice_ref_uint8_t key,

@@ -1,4 +1,4 @@
-use crate::{cipher, page, raster, Result};
+use crate::{cipher, lossless, page, raster, Result};
 use safer_ffi::prelude::*;
 use std::panic::{catch_unwind, UnwindSafe};
 use zeroize::Zeroize;
@@ -31,6 +31,8 @@ pub struct PageSpec {
     pub page: u32,
     pub image: u32,
     pub contents: u32,
+    pub mask: u32,
+    pub profile: u32,
     pub compress: bool,
 }
 
@@ -44,10 +46,13 @@ pub struct Target {
 
 #[derive_ReprC]
 #[repr(C)]
+#[derive(Default)]
 pub struct Offsets {
     pub image: u64,
     pub contents: u64,
     pub page: u64,
+    pub mask: u64,
+    pub profile: u64,
 }
 
 // Borrowed inputs and caller-owned outputs never outlive the call. A decoder
@@ -162,7 +167,7 @@ fn engine_prepare_raster(
     error: c_slice::Mut<'_, u8>,
 ) -> i32 {
     report(out, error, || {
-        raster::prepare_raster(
+        lossless::prepare_raster(
             path_bytes(input.as_slice())?,
             path_bytes(fragment.as_slice())?,
             page,
@@ -177,6 +182,8 @@ fn engine_prepare_pixels(
     rgba: c_slice::Ref<'_, u8>,
     width: u32,
     height: u32,
+    bits: u8,
+    icc: c_slice::Ref<'_, u8>,
     fragment: c_slice::Ref<'_, u8>,
     page: &PageSpec,
     key: c_slice::Ref<'_, u8>,
@@ -185,14 +192,12 @@ fn engine_prepare_pixels(
     error: c_slice::Mut<'_, u8>,
 ) -> i32 {
     report(out, error, || {
-        raster::prepare_pixels(
-            rgba.as_slice(),
-            width,
-            height,
+        lossless::Samples::rgba(rgba.as_slice(), width, height, bits)?.write(
             path_bytes(fragment.as_slice())?,
             page,
             key.as_slice(),
             target,
+            Some(icc.as_slice()),
         )
     })
 }

@@ -10,10 +10,8 @@ use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageReader, Limi
 use jpeg_encoder::{ColorType, ImageBuffer, JpegColorType, SamplingFactor};
 
 use crate::{
-    ffi::{ImageInfo, ImageKind, Offsets, PageSpec, Target},
-    jpeg::{self, Jpeg},
-    page::write_fragment,
-    Result,
+    ffi::{ImageInfo, ImageKind, Target},
+    jpeg, Result,
 };
 
 pub(crate) fn probe_image(path: &str) -> Result<ImageInfo> {
@@ -172,20 +170,40 @@ fn flatten_alpha<const N: usize>(pixels: Cow<'_, [u8]>) -> Vec<u8> {
 }
 
 impl Target {
-    pub(crate) fn jpeg_size(&self) -> Result<(u16, u16)> {
-        let width = u16::try_from(self.width)?;
-        let height = u16::try_from(self.height)?;
+    pub(crate) fn validate_size(&self) -> Result<()> {
         // The Dart raster plan rounds each edge to the nearest pixel.
-        if width == 0
-            || height == 0
-            || width > 10000
-            || height > 10000
-            || u64::from(width) * u64::from(height) > 32_010_000
+        if self.width == 0
+            || self.height == 0
+            || self.width > 10000
+            || self.height > 10000
+            || u64::from(self.width) * u64::from(self.height) > 32_010_000
         {
             return Err("invalid PDF raster dimensions".into());
         }
-        Ok((width, height))
+        Ok(())
     }
+
+    pub(crate) fn jpeg_size(&self) -> Result<(u16, u16)> {
+        self.validate_size()?;
+        Ok((u16::try_from(self.width)?, u16::try_from(self.height)?))
+    }
+}
+
+pub(crate) fn resize_box(
+    samples: &[u8],
+    width: u32,
+    height: u32,
+    pixel_type: PixelType,
+    target: &Target,
+    has_alpha: bool,
+) -> Result<Vec<u8>> {
+    let input = ImageRef::new(width, height, samples, pixel_type)?;
+    let mut output = Image::new(target.width, target.height, pixel_type);
+    let options = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(FilterType::Box))
+        .use_alpha(has_alpha);
+    Resizer::new().resize(&input, &mut output, &options)?;
+    Ok(output.into_vec())
 }
 
 impl<'a> Raster<'a> {
@@ -223,13 +241,14 @@ impl<'a> Raster<'a> {
                     }
                 }
                 pixels => {
-                    let input = ImageRef::new(self.width, self.height, pixels, self.pixel_type)?;
-                    let mut output = Image::new(target.width, target.height, self.pixel_type);
-                    let options = ResizeOptions::new()
-                        .resize_alg(ResizeAlg::Convolution(FilterType::Box))
-                        .use_alpha(false);
-                    Resizer::new().resize(&input, &mut output, &options)?;
-                    return Ok(Cow::Owned(output.into_vec()));
+                    return Ok(Cow::Owned(resize_box(
+                        pixels,
+                        self.width,
+                        self.height,
+                        self.pixel_type,
+                        target,
+                        false,
+                    )?));
                 }
             }
         }
@@ -241,20 +260,17 @@ impl<'a> Raster<'a> {
         target: &Target,
         exif: Option<&[u8]>,
         icc: Option<&[u8]>,
-        standalone: bool,
     ) -> Result<Vec<u8>> {
         let (width, height) = target.jpeg_size()?;
         self.check_length()?;
-        if standalone {
-            if self.pixel_type == PixelType::U8x2 {
-                self.pixels = Cow::Owned(flatten_alpha::<1>(self.pixels));
-                self.pixel_type = PixelType::U8;
-            } else if self.pixel_type == PixelType::U8x4
-                && self.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
-            {
-                self.pixels = Cow::Owned(flatten_alpha::<3>(self.pixels));
-                self.pixel_type = PixelType::U8x3;
-            }
+        if self.pixel_type == PixelType::U8x2 {
+            self.pixels = Cow::Owned(flatten_alpha::<1>(self.pixels));
+            self.pixel_type = PixelType::U8;
+        } else if self.pixel_type == PixelType::U8x4
+            && self.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
+        {
+            self.pixels = Cow::Owned(flatten_alpha::<3>(self.pixels));
+            self.pixel_type = PixelType::U8x3;
         }
         let pixel_type = self.pixel_type;
         let samples = self.resize(target)?;
@@ -268,11 +284,11 @@ impl<'a> Raster<'a> {
             } else {
                 b"RGB "
             };
-            !standalone || profile.get(16..20) == Some(space)
+            profile.get(16..20) == Some(space)
         });
         let mut encoder = jpeg::encoder(&mut result, target.quality, exif, icc)?;
         match pixel_type {
-            PixelType::U8 if standalone && icc.is_some() => {
+            PixelType::U8 if icc.is_some() => {
                 encoder.encode(pixels, width, height, ColorType::Luma)?
             }
             PixelType::U8 => {
@@ -308,12 +324,19 @@ pub(crate) fn resize_cmyk(
     Ok(raster.resize(target)?.into_owned())
 }
 
-fn raster_jpeg(reader: impl BufRead + Seek, target: &Target, standalone: bool) -> Result<Vec<u8>> {
+pub(crate) fn raster_decoder<'a>(
+    reader: impl BufRead + Seek + 'a,
+) -> Result<impl ImageDecoder + 'a> {
     let reader = ImageReader::new(reader).with_guessed_format()?;
     let mut decoder = reader.into_decoder()?;
     let mut limits = Limits::default();
     limits.reserve(decoder.total_bytes())?;
     decoder.set_limits(limits)?;
+    Ok(decoder)
+}
+
+fn raster_jpeg(reader: impl BufRead + Seek, target: &Target) -> Result<Vec<u8>> {
+    let mut decoder = raster_decoder(reader)?;
     let orientation = decoder.orientation()?;
     let mut exif = decoder.exif_metadata()?;
     if let Some(ref mut chunk) = exif {
@@ -327,17 +350,13 @@ fn raster_jpeg(reader: impl BufRead + Seek, target: &Target, standalone: bool) -
     let height = decoded.height();
     let (pixels, pixel_type) = match decoded {
         DynamicImage::ImageLuma8(gray) => (gray.into_raw(), PixelType::U8),
-        gray @ (DynamicImage::ImageLumaA8(_) | DynamicImage::ImageLumaA16(_)) if standalone => {
+        gray @ (DynamicImage::ImageLumaA8(_) | DynamicImage::ImageLumaA16(_)) => {
             (gray.into_luma_alpha8().into_raw(), PixelType::U8x2)
         }
-        gray @ (DynamicImage::ImageLumaA8(_)
-        | DynamicImage::ImageLuma16(_)
-        | DynamicImage::ImageLumaA16(_)) => (gray.into_luma8().into_raw(), PixelType::U8),
+        gray @ DynamicImage::ImageLuma16(_) => (gray.into_luma8().into_raw(), PixelType::U8),
         DynamicImage::ImageRgb8(rgb) => (rgb.into_raw(), PixelType::U8x3),
         DynamicImage::ImageRgba8(rgba) => (rgba.into_raw(), PixelType::U8x4),
-        other if standalone && other.color().has_alpha() => {
-            (other.into_rgba8().into_raw(), PixelType::U8x4)
-        }
+        other if other.color().has_alpha() => (other.into_rgba8().into_raw(), PixelType::U8x4),
         other => (other.into_rgb8().into_raw(), PixelType::U8x3),
     };
     Raster {
@@ -346,59 +365,17 @@ fn raster_jpeg(reader: impl BufRead + Seek, target: &Target, standalone: bool) -
         height,
         pixel_type,
     }
-    .encode(target, exif.as_deref(), icc.as_deref(), standalone)
+    .encode(target, exif.as_deref(), icc.as_deref())
 }
 
-pub(crate) fn prepare_raster(
-    input: &str,
-    fragment: &str,
-    page: &PageSpec,
-    key: &[u8],
-    target: &Target,
-) -> Result<Offsets> {
-    let jpeg = raster_jpeg(BufReader::new(File::open(input)?), target, false)?;
-    write_fragment(
-        fragment,
-        page,
-        key,
-        &jpeg,
-        &Jpeg::rgb(target.width, target.height),
-    )
-}
-
-pub(crate) fn prepare_pixels(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    fragment: &str,
-    page: &PageSpec,
-    key: &[u8],
-    target: &Target,
-) -> Result<Offsets> {
-    let jpeg = rgba_jpeg(rgba, width, height, target, false)?;
-    write_fragment(
-        fragment,
-        page,
-        key,
-        &jpeg,
-        &Jpeg::rgb(target.width, target.height),
-    )
-}
-
-fn rgba_jpeg(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    target: &Target,
-    standalone: bool,
-) -> Result<Vec<u8>> {
+fn rgba_jpeg(rgba: &[u8], width: u32, height: u32, target: &Target) -> Result<Vec<u8>> {
     Raster {
         pixels: Cow::Borrowed(rgba),
         width,
         height,
         pixel_type: PixelType::U8x4,
     }
-    .encode(target, None, None, standalone)
+    .encode(target, None, None)
 }
 
 pub(crate) fn encode_pixels(
@@ -408,7 +385,7 @@ pub(crate) fn encode_pixels(
     output: &str,
     target: &Target,
 ) -> Result<()> {
-    let jpeg = rgba_jpeg(rgba, width, height, target, true)?;
+    let jpeg = rgba_jpeg(rgba, width, height, target)?;
     File::create_new(output)?.write_all(&jpeg)?;
     Ok(())
 }
@@ -447,7 +424,7 @@ pub(crate) fn encode_file(
             return Ok(false);
         }
     }
-    let jpeg = raster_jpeg(source, target, true)?;
+    let jpeg = raster_jpeg(source, target)?;
     File::create_new(output)?.write_all(&jpeg)?;
     Ok(false)
 }
@@ -478,9 +455,9 @@ mod tests {
             let mut png = Cursor::new(Vec::new());
             image.write_to(&mut png, ImageFormat::Png).unwrap();
             png.rewind().unwrap();
-            raster_jpeg(png, &target, true).unwrap()
+            raster_jpeg(png, &target).unwrap()
         };
-        let borrowed = rgba_jpeg(rgba.as_raw(), 24, 16, &target, true).unwrap();
+        let borrowed = rgba_jpeg(rgba.as_raw(), 24, 16, &target).unwrap();
         let owned = jpeg_from_png(DynamicImage::ImageRgba8(rgba));
         assert_eq!(borrowed, owned);
         for (jpeg, expected) in [
@@ -513,7 +490,6 @@ mod tests {
                 height: 1,
                 quality: 100,
             },
-            true,
         )
         .unwrap();
         let rgb = image::load_from_memory(&jpeg).unwrap().to_rgb8();
@@ -540,7 +516,7 @@ mod tests {
             height: 8,
             pixel_type: PixelType::U8,
         }
-        .encode(&target, None, Some(&profile), true)
+        .encode(&target, None, Some(&profile))
         .unwrap();
         assert_eq!(
             jpeg::read_header(&mut Cursor::new(&color))

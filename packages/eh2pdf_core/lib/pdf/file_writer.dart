@@ -32,13 +32,15 @@ class GalleryPdfWriter {
   final File output;
   final _offsets = <int, int>{};
 
-  PdfObjectIds reservePage() {
+  PdfObjectIds reservePage({required bool losslessRaster}) {
     final pdf = doc.document;
     return (
       parent: pdf.pdfPageList.objser,
       page: pdf.genSerial(),
       image: pdf.genSerial(),
       contents: pdf.genSerial(),
+      mask: losslessRaster ? pdf.genSerial() : 0,
+      profile: losslessRaster ? pdf.genSerial() : 0,
     );
   }
 
@@ -54,6 +56,8 @@ class GalleryPdfWriter {
     _offsets[ids.page] = base + offsets.page;
     _offsets[ids.image] = base + offsets.image;
     _offsets[ids.contents] = base + offsets.contents;
+    if (offsets.mask != 0) _offsets[ids.mask] = base + offsets.mask;
+    if (offsets.profile != 0) _offsets[ids.profile] = base + offsets.profile;
   }
 
   void finish(pw.Page? cover) {

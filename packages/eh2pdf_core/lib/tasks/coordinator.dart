@@ -94,6 +94,7 @@ class ConvertOptions {
     this.outputDir,
     this.accountName,
     this.galleryProfileId,
+    this.galleryBook,
     this.imageSize = 'resample',
   });
 
@@ -125,8 +126,9 @@ class ConvertOptions {
   // Present only for gallery jobs explicitly submitted through the official JS source.
   // Credentials are resolved from this profile at execution and never enter jobs.json.
   final String? galleryProfileId;
-  ConvertOptions forGalleryProfile(String id) =>
-      ConvertOptions.fromJson({...toJson(), 'gallery_profile': id});
+  final BookMetadata? galleryBook;
+  ConvertOptions forGalleryProfile(String id, {BookMetadata? book}) =>
+      ConvertOptions.fromJson({...toJson(), 'gallery_profile': id, 'gallery_book': book?.toJson()});
 
   /// 直下图片尺寸:resample(默认,1280x 重采样,与 JHenTai 默认行为一致)
   /// | original(原图,GP/高峰画廊自动降级重采样)。
@@ -145,6 +147,7 @@ class ConvertOptions {
         'output_dir': outputDir,
         'account_name': accountName,
         if (galleryProfileId != null) 'gallery_profile': galleryProfileId,
+        if (galleryBook != null) 'gallery_book': galleryBook!.toJson(),
         'image_size': imageSize,
       };
 
@@ -161,6 +164,7 @@ class ConvertOptions {
         outputDir: json['output_dir'] as String?,
         accountName: json['account_name'] as String?,
         galleryProfileId: json['gallery_profile'] as String?,
+        galleryBook: json['gallery_book'] is Map ? BookMetadata.fromJson(json['gallery_book']) : null,
         imageSize: json['image_size'] as String? ?? 'resample',
       );
 }
@@ -1243,7 +1247,8 @@ class Coordinator {
         _emit(t);
         final rawMeta = await client.metadata(t.parsed!);
         // 标题语言偏好(移植自 JHenTai preferJapaneseTitle,默认日语原版)
-        meta = rawMeta.withDisplayTitle(config.settings.preferJapaneseTitle);
+        final enriched = t.options.galleryBook?.mergeIntoGallery(rawMeta) ?? rawMeta;
+        meta = enriched.withDisplayTitle(config.settings.preferJapaneseTitle);
         t.meta = meta;
         t._needsMetadataRefresh = false;
         t.pageTotal = meta.filecount ?? 0;
@@ -1255,12 +1260,12 @@ class Coordinator {
         // 1.5 画廊页:封面(确认窗口展示)+ My Tags 样式(高亮);
         // 失败静默,均非必需。
         String? coverUrl;
-        var tagStyles = <String, GalleryTagStyle>{};
+        final tagStyles = {...?t.options.galleryBook?.tagStyles};
         try {
           final coverHtml =
               await client.galleryPageHtml(t.parsed!, meta.token, page: 0);
           coverUrl = EhClient.extractCoverUrl(coverHtml);
-          tagStyles = EhClient.extractTagStyles(coverHtml);
+          tagStyles.addAll(EhClient.extractTagStyles(coverHtml));
         } catch (_) {}
 
         // 1.6 「我的标签」配置(移植 JHenTai my_tags_setting,按账号缓存):

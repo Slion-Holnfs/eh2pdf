@@ -248,7 +248,7 @@ class AppState extends ChangeNotifier {
       if (inputs.urls.isEmpty || inputs.errors.isNotEmpty) {
         throw const FormatException('无效的画廊标识');
       }
-      return submitGalleryBatch(source, inputs.urls, options);
+      return submitGalleryBatch(source, inputs.urls, options, book: metadata);
     }
     await CoordinatorHost.instance.submitSource(
       SourceRequest(
@@ -276,8 +276,9 @@ class AppState extends ChangeNotifier {
   Future<void> submitGalleryBatch(
     VeneraSource source,
     List<String> urls,
-    ConvertOptions options,
-  ) async {
+    ConvertOptions options, {
+    BookMetadata? book,
+  }) async {
     if (!source.isEhGallery) throw UnsupportedError('该图源不支持画廊任务');
     if (urls.isEmpty) return;
     final parsed = parseEhGalleryInputs(urls.join('\n'));
@@ -287,7 +288,7 @@ class AppState extends ChangeNotifier {
     await CoordinatorHost.instance.ready;
     CoordinatorHost.instance.submitBatch(
       parsed.urls,
-      options.forGalleryProfile(source.profileId),
+      options.forGalleryProfile(source.profileId, book: parsed.urls.length == 1 ? book : null),
     );
   }
 

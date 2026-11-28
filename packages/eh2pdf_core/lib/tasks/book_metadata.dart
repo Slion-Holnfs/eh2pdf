@@ -24,6 +24,27 @@ class BookMetadata {
   final Map<String, GalleryTagStyle> tagStyles;
   final bool thumbnailHook;
 
+  GalleryMeta mergeIntoGallery(GalleryMeta gallery) => GalleryMeta(
+        gid: gallery.gid,
+        token: gallery.token,
+        site: gallery.site,
+        sourceUrl: gallery.sourceUrl,
+        sourceName: gallery.sourceName,
+        title: gallery.title,
+        titleJpn: (gallery.titleJpn ?? '').isEmpty ? japaneseTitle : gallery.titleJpn,
+        thumbUrl: gallery.thumbUrl ?? cover,
+        category: gallery.category,
+        uploader: gallery.uploader ?? uploader,
+        posted: gallery.posted,
+        filecount: gallery.filecount ?? pageCount,
+        filesize: gallery.filesize,
+        rating: gallery.rating ?? rating,
+        authors: {...gallery.authors, ...authors}.toList(),
+        tags: {...gallery.tags, ...tags}.toList(),
+        tagNames: {...tagNames, ...gallery.tagNames},
+        comicInfo: gallery.comicInfo,
+      );
+
   BookMetadata withPageCount(int count) => BookMetadata(
         pageCount: count,
         japaneseTitle: japaneseTitle,

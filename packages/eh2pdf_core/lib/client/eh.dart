@@ -933,8 +933,9 @@ class EhClient {
       final idx = href.indexOf('/tag/');
       if (idx < 0) continue;
       try {
-        final tag =
-            Uri.decodeComponent(href.substring(idx + 5)).replaceAll('_', ' ');
+        // The gallery emits form-encoded tag paths (space as +, literal + as %2B).
+        final path = href.substring(idx + 5).split(RegExp(r'[?#]')).first;
+        final tag = Uri.decodeQueryComponent(path).replaceAll('_', ' ');
         if (tag.isNotEmpty) tags.add(tag);
       } on FormatException {
         continue;

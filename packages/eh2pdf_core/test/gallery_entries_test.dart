@@ -28,6 +28,16 @@ const _gldFixture = '''
 void main() {
   final client = EhClient(session: EhSession(), limiter: RateLimiter());
 
+  test('gallery tag links distinguish spaces from encoded literal plus signs', () {
+    final gallery = parseUrl('https://e-hentai.org/g/42/0123456789/')!;
+    final result = client.parseGalleryPage('''
+      <div id="taglist"><div id="td_other:ai_generated">
+      <a href="/tag/other:ai+generated">AI generated</a></div>
+      <a href="/tag/other:A%2BB?from=gallery">A+B</a></div>
+    ''', gallery, gallery.token);
+    expect(result.tags, ['other:ai generated', 'other:A+B']);
+  });
+
   test('itg 列表:标题/分类/页数/链接解析', () {
     final entries = client.parseGalleryEntries(_itgFixture, EhSite.ehentai);
     expect(entries.length, 2);

@@ -9,6 +9,24 @@ import 'package:test/test.dart';
 
 void main() {
   useTestVault();
+  test('gallery queue persists selected tags and merges them with fresh gallery data', () {
+    const selection = BookMetadata(
+      tags: ['artist:Smith', 'category:Maps'],
+      tagNames: {'category:Maps': '地图'},
+      japaneseTitle: '図録☆',
+      pageCount: 2,
+    );
+    final options = const ConvertOptions().forGalleryProfile('sample', book: selection);
+    final restored = ConvertOptions.fromJson(jsonDecode(jsonEncode(options.toJson())));
+    const fetched = GalleryMeta(gid: 12, token: '1234567890', site: EhSite.ehentai,
+      title: 'Atlas', rating: 4, filecount: 3, tags: ['artist:Smith', 'other:survey']);
+    final meta = restored.galleryBook!.mergeIntoGallery(fetched).withDisplayTitle(true);
+    expect(meta.tags, ['artist:Smith', 'other:survey', 'category:Maps']);
+    expect(meta.tagNames['category:Maps'], '地图');
+    expect([meta.title, meta.filecount, meta.rating, meta.gid], ['図録☆', 3, 4.0, 12]);
+    expect(options.forGalleryProfile('next').galleryBook, isNull);
+    expect(ConvertOptions.fromJson({}).galleryBook, isNull);
+  });
   test('搜索结果标题使用 gdata 日语原题，缺失时保留列表标题', () {
     const entries = [
       GalleryEntry(

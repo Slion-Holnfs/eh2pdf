@@ -148,17 +148,25 @@ void main() {
           socket.destroy();
         }
       });
-      final adapter = _adapter();
-      Future<void> read() async {
-        final response = await adapter.fetch(
-          RequestOptions(path: 'http://127.0.0.1:${server.port}/'),
-          null,
-          null,
-        );
-        await response.stream.drain<void>();
-      }
-
-      await expectLater(read(), throwsA(isA<DioException>()));
+      final response = await _adapter().fetch(
+        RequestOptions(path: 'http://127.0.0.1:${server.port}/'),
+        null,
+        null,
+      );
+      expect(response.statusCode, HttpStatus.ok);
+      expect(response.contentLength, 8);
+      final bytes = <int>[];
+      await expectLater(
+        response.stream.forEach(bytes.addAll),
+        throwsA(
+          isA<DioException>().having(
+            (error) => error.type,
+            'type',
+            DioExceptionType.connectionError,
+          ),
+        ),
+      );
+      expect(ascii.decode(bytes), 'short');
     },
   );
 

@@ -126,6 +126,8 @@ void main() {
       expect(find.byKey(const ValueKey('galleryUrlInput')), findsNothing);
       expect(find.byKey(const ValueKey('ehKeysButton')), findsNothing);
       expect(find.text('导出 CBZ'), findsOneWidget);
+      final infoPage = find.widgetWithText(FilterChip, '添加作品信息页');
+      expect(tester.widget<FilterChip>(infoPage).tooltip, contains('PDF 正文'));
       if (size.width >= 1200) {
         expect(find.byType(NavigationRail), findsOneWidget);
         expect(find.text('任务队列'), findsOneWidget);

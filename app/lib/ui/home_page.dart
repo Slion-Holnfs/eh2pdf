@@ -1179,7 +1179,8 @@ class _HomePageState extends State<HomePage> {
                   onSelected: (v) => update(options.copyWith(cbz: v)),
                 ),
                 FilterChip(
-                  label: const Text('保留封面'),
+                  label: const Text('添加作品信息页'),
+                  tooltip: '在 PDF 正文前添加信息页，显示作品标题、作者、标签等信息',
                   selected: options.cover,
                   onSelected: (v) => update(options.copyWith(cover: v)),
                 ),

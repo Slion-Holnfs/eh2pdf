@@ -50,6 +50,9 @@ void main() {
     expect(parsePageNumber('001.jpg', expectCount: 20), 1);
     expect(parsePageNumber('01_hash.jpg', expectCount: 20), 1);
     expect(parsePageNumber('image_12.jpg', expectCount: 20), 12);
+    expect(parsePageNumber('0042.jpg', galleryId: 42, expectCount: 384), 42);
+    expect(parsePageNumber('image_42.jpg', galleryId: 42, expectCount: 384), 42);
+    expect(parsePageNumber('42-3-title.jpg', galleryId: 42, expectCount: 384), 3);
     expect(
       parsePageNumber(
         '1185166-10-title.jpg',

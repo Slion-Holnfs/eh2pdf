@@ -53,6 +53,9 @@ int? parsePageNumber(
       (expectCount == null || value <= expectCount);
 
   final first = values.first;
+  // A lone page number can coincide with the gallery ID (e.g. page 0042
+  // of gallery 42). Only disambiguate an ID prefix when another number exists.
+  if (values.length == 1) return pageLike(first) ? first : null;
   if (pageLike(first) && matches.first.start == 0 && first != galleryId) {
     return first;
   }

@@ -7,12 +7,12 @@ import 'package:pdf/src/pdf/format/dict.dart';
 import 'package:pdf/src/pdf/format/num.dart';
 import 'package:pdf/src/pdf/format/object_base.dart';
 import 'package:pdf/src/pdf/format/string.dart';
-import 'package:pointycastle/export.dart' as pc;
 
+import 'native_cipher.dart';
 import 'passwords.dart';
 
 // ISO 32000-2, Standard Security Handler revision 6 (algorithms 2.B, 8–10).
-// Crypto primitives come from crypto/PointyCastle. Only strings and streams
+// Hashes use package:crypto and AES uses RustCrypto. Only strings and streams
 // use the per-file key; the security dictionary and trailer IDs remain clear.
 class GalleryPdfEncryption extends PdfEncryption {
   GalleryPdfEncryption(PdfDocument doc, String password) : super(doc) {
@@ -34,8 +34,8 @@ class GalleryPdfEncryption extends PdfEncryption {
       0x62,
       ..._random(4)
     ]);
-    final aes = pc.AESEngine()..init(true, pc.KeyParameter(_key));
-    aes.processBlock(perms, 0, perms, 0);
+    // A single block with a zero CBC IV is the ECB block required for /Perms.
+    encryptPdfBlocks(_key, Uint8List(16), perms);
     PdfString binary(Uint8List v) => PdfString(v, encrypted: false);
     params.values.addAll({
       '/Filter': const PdfName('/Standard'),
@@ -64,13 +64,16 @@ class GalleryPdfEncryption extends PdfEncryption {
   static Uint8List _random(int n) =>
       Uint8List.fromList(List.generate(n, (_) => _rng.nextInt(256)));
   final _key = _random(32);
+  Uint8List get fileEncryptionKey => _key.asUnmodifiableView();
 
   (Uint8List, Uint8List) _entry(Uint8List password, List<int> userKey) {
     final validation = _random(8), wrapping = _random(8);
     final entry = Uint8List.fromList(
         [..._hash(password, validation, userKey), ...validation, ...wrapping]);
     final key = _hash(password, wrapping, userKey);
-    return (entry, _cbc(key, Uint8List(16), _key));
+    final wrapped = Uint8List.fromList(_key);
+    encryptPdfBlocks(key, Uint8List(16), wrapped);
+    return (entry, wrapped);
   }
 
   static Uint8List _hash(
@@ -83,24 +86,14 @@ class GalleryPdfEncryption extends PdfEncryption {
       for (var pos = 0; pos < block.length; pos += part.length) {
         block.setRange(pos, pos + part.length, part);
       }
-      final encrypted = _cbc(Uint8List.fromList(key.sublist(0, 16)),
+      encryptPdfBlocks(Uint8List.fromList(key.sublist(0, 16)),
           Uint8List.fromList(key.sublist(16, 32)), block);
-      final which = encrypted.take(16).fold<int>(0, (a, b) => a + b) % 3;
-      key = [sha256, sha384, sha512][which].convert(encrypted).bytes;
-      last = encrypted.last;
+      final which = block.take(16).fold<int>(0, (a, b) => a + b) % 3;
+      key = [sha256, sha384, sha512][which].convert(block).bytes;
+      last = block.last;
       round++;
     } while (round < 64 || last > round - 32);
     return Uint8List.fromList(key.take(32).toList());
-  }
-
-  static Uint8List _cbc(Uint8List key, Uint8List iv, Uint8List input) {
-    final cipher = pc.CBCBlockCipher(pc.AESEngine())
-      ..init(true, pc.ParametersWithIV(pc.KeyParameter(key), iv));
-    final out = Uint8List(input.length);
-    for (var i = 0; i < input.length; i += 16) {
-      cipher.processBlock(input, i, out, i);
-    }
-    return out;
   }
 
   @override
@@ -110,11 +103,7 @@ class GalleryPdfEncryption extends PdfEncryption {
       ..setAll(0, iv)
       ..setAll(16, input);
     out.fillRange(16 + input.length, out.length, pad);
-    final cipher = pc.CBCBlockCipher(pc.AESEngine())
-      ..init(true, pc.ParametersWithIV(pc.KeyParameter(_key), iv));
-    for (var i = 16; i < out.length; i += 16) {
-      cipher.processBlock(out, i, out, i);
-    }
+    encryptPdfBlocks(_key, iv, Uint8List.sublistView(out, 16));
     return out;
   }
 }

@@ -1,8 +1,9 @@
 import 'dart:ffi';
 import 'dart:typed_data';
 
-import 'package:ffi/ffi.dart';
 import 'package:image/image.dart' as img;
+
+import 'native_pdf.dart';
 
 const _asset = 'package:eh2pdf_core/eh2pdf_avif';
 
@@ -16,16 +17,32 @@ external int _page(
   Pointer<Pointer<Uint8>> pixels,
 );
 
-@Native<Void Function(Pointer<Uint8>)>(
+@Native<Void Function(Pointer<Void>)>(
   assetId: _asset,
   symbol: 'eh2pdf_avif_free',
 )
-external void _release(Pointer<Uint8> pixels);
+external void _release(Pointer<Void> pixels);
 
-({int width, int height, img.Image? image}) readAvifPage(
-  Uint8List bytes, {
-  bool decode = false,
-}) => using((arena) {
+final class _AvifPixels implements Finalizable {
+  _AvifPixels(this.pointer, int size) {
+    _finalizer.attach(this, pointer.cast(), detach: this, externalSize: size);
+  }
+  final Pointer<Uint8> pointer;
+  static final _finalizer = NativeFinalizer(
+    Native.addressOf<NativeFunction<Void Function(Pointer<Void>)>>(_release),
+  );
+
+  void close() {
+    _finalizer.detach(this);
+    _release(pointer.cast());
+  }
+}
+
+T withAvifPage<T>(
+  Uint8List bytes,
+  bool decode,
+  T Function(int, int, Pointer<Uint8>) consume,
+) => withPdfArena((arena) {
   final input = arena<Uint8>(bytes.length);
   input.asTypedList(bytes.length).setAll(0, bytes);
   final dimensions = arena<Uint32>(2);
@@ -36,18 +53,32 @@ external void _release(Pointer<Uint8> pixels);
   if (result != 0)
     throw FormatException('AVIF decoding failed (libavif $result)');
   final width = dimensions[0], height = dimensions[1];
-  if (!decode) return (width: width, height: height, image: null);
+  if (!decode) return consume(width, height, nullptr);
+  final pixels = _AvifPixels(output.value, width * height * 4);
   try {
-    final pixels = output.value.asTypedList(width * height * 4);
-    final image = img.Image.fromBytes(
-      width: width,
-      height: height,
-      bytes: pixels.buffer,
-      numChannels: 4,
-      order: img.ChannelOrder.rgba,
-    );
-    return (width: width, height: height, image: image);
+    return consume(width, height, pixels.pointer);
   } finally {
-    _release(output.value);
+    pixels.close();
   }
 });
+
+({int width, int height, img.Image? image}) readAvifPage(
+  Uint8List bytes, {
+  bool decode = false,
+}) => withAvifPage(
+  bytes,
+  decode,
+  (width, height, pixels) => (
+    width: width,
+    height: height,
+    image: decode
+        ? img.Image.fromBytes(
+            width: width,
+            height: height,
+            bytes: pixels.asTypedList(width * height * 4).buffer,
+            numChannels: 4,
+            order: img.ChannelOrder.rgba,
+          )
+        : null,
+  ),
+);

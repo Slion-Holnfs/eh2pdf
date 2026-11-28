@@ -14,6 +14,12 @@ EH_EXPORT int32_t eh2pdf_pdf_probe(const char* input, ImageInfo_t* info,
   return engine_probe_image(input, info, {error, capacity});
 }
 
+EH_EXPORT int32_t eh2pdf_pdf_probe_bytes(const uint8_t* input, size_t length, ImageInfo_t* info,
+                                         uint8_t* error, size_t capacity) {
+  if (!input || !info || !error) return -1;
+  return engine_probe_bytes({input, length}, info, {error, capacity});
+}
+
 EH_EXPORT int32_t eh2pdf_pdf_write_page(
     const char* input, const char* output, const PageSpec_t* page,
     const Target_t* target, const uint8_t* key, const uint8_t* rgba,

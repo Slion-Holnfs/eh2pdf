@@ -1,14 +1,12 @@
 /// PDF 组装：封面页（可选）+ 图片页。
 /// 默认以画廊众数尺寸为基准等比例规范化；页面方向始终跟随原图。
-/// 普通 JPEG 直嵌(DCTDecode,不重压缩);非 JPEG 与超大图经 isolate 转 JPEG。
-///
-/// 性能要点:读文件与转码以有界窗口流水线并发提交,转码在 isolate 池中
-/// 真并行执行(此前循环内逐张 await,多线程池被退化成串行,是大型画廊
-/// 组装慢的主因);页序严格保持 [PdfBuilder.build] 的 imagePaths 顺序。
+/// Rust 直接嵌入普通 JPEG。工作线程并行转码其他页面，按 imagePaths
+/// 的顺序写入暂存文件，最后与封面共用同一棵页面树。
 library;
 
 import 'dart:async';
 import 'dart:collection';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -34,6 +32,7 @@ import 'cover.dart';
 import 'file_writer.dart';
 import 'encryption.dart';
 import 'fonts.dart';
+import 'native_pdf.dart';
 
 export 'concurrency.dart';
 
@@ -67,10 +66,25 @@ double _pdfRasterScale(int width, int height) {
 
 /// 读取图片显示尺寸(像素,含 EXIF 方向校正;JPEG 只读头部不解码像素)。
 (int, int) imageDimensions(Uint8List bytes) {
-  if (detectImageExt(bytes) == 'avif') {
+  final type = detectImageExt(bytes);
+  if (type == 'avif') {
     final page = readAvifPage(bytes);
     return (page.width, page.height);
   }
+  // These formats can carry EXIF orientation. Use the same header decoder
+  // as the file-based gallery size plan; ordinary JPEGs need no data copy.
+  if (type == 'tiff' || type == 'webp' || type == 'png') {
+    try {
+      final size = probePdfBytes(bytes).size;
+      return (size.width, size.height);
+    } on UnsupportedPdfRaster {
+      // The public image API also accepts variants outside the native codecs.
+    }
+  }
+  return _compatibilityDimensions(bytes);
+}
+
+(int, int) _compatibilityDimensions(Uint8List bytes) {
   final image = pw.MemoryImage(bytes);
   return (image.width!, image.height!);
 }
@@ -96,55 +110,12 @@ PdfPageFormat imagePageFormatForDimensions(int width, int height) {
   return PdfPageFormat(rawWidth * scale, rawHeight * scale);
 }
 
-// 同一 isolate 内一次只执行一个转码，复用 Huffman/量化查找表。
-final _jpegEncoder = img.JpegEncoder();
-
-/// 顶层函数(供 isolate 执行):解码任意图片 → JPEG 字节。
-Future<TransferableTypedData> _convertToJpeg(
-  String path,
-  int quality,
-  ImagePixelSize target,
-) async {
-  final bytes = await File(path).readAsBytes();
-  // A PDF page uses the first frame. Other formats (including animated WebP)
-  // may need the decoder to composite a partial frame onto the full canvas.
-  final decoded = switch (detectImageExt(bytes)) {
-    'avif' => readAvifPage(bytes, decode: true).image,
-    'gif' => img.decodeGif(bytes, frame: 0),
-    'png' => img.decodePng(bytes, frame: 0),
-    _ => img.decodeImage(bytes),
-  };
-  if (decoded == null) throw StateError('图片解码失败');
-  final orientation = decoded.exif.imageIfd.orientation;
-  var normalized = orientation == null || orientation == 1
-      ? decoded
-      : img.bakeOrientation(decoded);
-  final (:width, :height) = target;
-  if (normalized.width != width || normalized.height != height) {
-    normalized = img.copyResize(
-      normalized,
-      width: width,
-      height: height,
-      interpolation: img.Interpolation.average,
-    );
-  }
-  // 灰度/索引 PNG 直接交给部分 PDF 查看器时会显示红页。
-  // 固定转为无调色板的 8-bit RGB，且不改变方向或宽高比。
-  if (normalized.format != img.Format.uint8 ||
-      normalized.numChannels != 3 ||
-      normalized.hasPalette ||
-      normalized.numFrames > 1) {
-    normalized = normalized.convert(
-      format: img.Format.uint8,
-      numChannels: 3,
-      noAnimation: true,
-    );
-  }
-  _jpegEncoder.setQuality(quality);
-  return TransferableTypedData.fromList([_jpegEncoder.encode(normalized)]);
-}
-
-typedef _PreparedPdfPage = ({Uint8List bytes, PdfPageFormat pageFormat});
+typedef _PreparedPdfPage = ({
+  String file,
+  PdfImageObject object,
+  PdfPageFormat format,
+  PdfObjectOffsets? offsets,
+});
 
 typedef ImagePixelSize = ({int width, int height});
 
@@ -210,75 +181,123 @@ ImagePixelSize normalizedGalleryImageSize(
   );
 }
 
-// 单独作用域确保任务闭包只捕获可发送值。
-Future<Uint8List> _submitTranscode(
-    _RunPageJob run, String path, int quality, ImagePixelSize target) async {
-  final result = await run(() => _convertToJpeg(path, quality, target));
-  return result.materialize().asUint8List();
-}
+// Each submitted closure captures only data that can cross isolate boundaries.
+Future<PdfObjectOffsets> _submitRaster(
+  _RunPageJob run,
+  String input,
+  String fragment,
+  PdfImageKind kind,
+  PdfImageObject page,
+  PdfRasterTarget target,
+) => run(() => _prepareRaster(input, fragment, kind, page, target));
 
-typedef _ImageHeader = ({ImagePixelSize size, bool jpeg});
-
-Future<_ImageHeader> _readHeader(String path) async {
-  final input = await File(path).open();
-  try {
-    final header = await input.read(8192);
-    if (header.length >= 24 &&
-        header[0] == 137 &&
-        header[1] == 80 &&
-        header[2] == 78 &&
-        header[3] == 71) {
-      final data = ByteData.sublistView(header);
-      return (
-        size: (width: data.getUint32(16), height: data.getUint32(20)),
-        jpeg: false
-      );
-    }
-    if (header.length >= 10 &&
-        (header[0] == 0x47 && header[1] == 0x49 && header[2] == 0x46) &&
-        (header[3] == 0x38 &&
-            (header[4] == 0x39 || header[4] == 0x37) &&
-            header[5] == 0x61)) {
-      final data = ByteData.sublistView(header);
-      return (
-        size: (
-          width: data.getUint16(6, Endian.little),
-          height: data.getUint16(8, Endian.little)
-        ),
-        jpeg: false
-      );
-    }
-    // JPEG 校验器在看到帧头和扫描头后即可识别。长 EXIF/ICC 头走完整读取。
-    if (isJpeg(header) && img.JpegDecoder().isValidFile(header)) {
-      final info = PdfJpegInfo(header);
-      return (
-        size: info.orientation.index < 4
-            ? (width: info.width!, height: info.height)
-            : (width: info.height, height: info.width!),
-        jpeg: true
-      );
-    }
-    final length = await input.length();
-    if (length <= header.length) {
-      final (width, height) = imageDimensions(header);
-      return (size: (width: width, height: height), jpeg: isJpeg(header));
-    }
-    await input.setPosition(0);
-    final (width, height) = imageDimensions(await input.read(length));
-    return (size: (width: width, height: height), jpeg: isJpeg(header));
-  } finally {
-    await input.close();
+Future<PdfObjectOffsets> _prepareRaster(
+  String input,
+  String fragment,
+  PdfImageKind kind,
+  PdfImageObject page,
+  PdfRasterTarget target,
+) async {
+  if (kind == PdfImageKind.avif) {
+    return withAvifPage(
+      await File(input).readAsBytes(),
+      true,
+      (width, height, pixels) => page.write(
+        fragment,
+        target: target,
+        rgba: pixels,
+        rawWidth: width,
+        rawHeight: height,
+      ),
+    );
   }
+  if (kind != PdfImageKind.other) {
+    try {
+      return page.write(fragment, input: input, target: target);
+    } on UnsupportedPdfRaster {
+      // Continue with the compatibility decoder only for unsupported variants.
+    }
+  }
+  final source = await File(input).readAsBytes();
+  final decoded = switch (detectImageExt(source)) {
+    'gif' => img.decodeGif(source, frame: 0),
+    'png' => img.decodePng(source, frame: 0),
+    _ => img.decodeImage(source),
+  };
+  if (decoded == null) throw StateError('图片解码失败');
+  final orientation = decoded.exif.imageIfd.orientation;
+  var first = orientation == null || orientation == 1
+      ? decoded
+      : img.bakeOrientation(decoded);
+  // Only the compatibility decoder needs a Dart pixel buffer. Resize it
+  // before transferring its first frame to keep the additional copy small.
+  if (first.width != target.width || first.height != target.height) {
+    first = img.copyResize(
+      first,
+      width: target.width,
+      height: target.height,
+      interpolation: img.Interpolation.average,
+    );
+  }
+  final rgba = first
+      .convert(format: img.Format.uint8, numChannels: 4, noAnimation: true)
+      .getBytes(order: img.ChannelOrder.rgba);
+  return withPdfArena((arena) {
+    final pixels = arena<Uint8>(rgba.length);
+    pixels.asTypedList(rgba.length).setAll(0, rgba);
+    return page.write(
+      fragment,
+      target: target,
+      rgba: pixels,
+      rawWidth: first.width,
+      rawHeight: first.height,
+    );
+  });
 }
 
-Future<List<_ImageHeader>?> _scanImageSizes(
-    List<String> paths, bool normalize, int maxTotalInputBytes) async {
+Future<PdfImageHeader> _readHeader(String path) async {
+  var kind = PdfImageKind.other;
+  try {
+    final info = probePdfImage(path);
+    kind = info.kind;
+    if (kind != PdfImageKind.avif && kind != PdfImageKind.other) return info;
+  } on UnsupportedPdfRaster {
+    // Retry the original format detector for variants unsupported by Rust.
+  }
+  final bytes = await File(path).readAsBytes();
+  final (width, height) = kind == PdfImageKind.avif
+      ? imageDimensions(bytes)
+      : _compatibilityDimensions(bytes);
+  return (
+    size: (width: width, height: height),
+    kind: kind,
+    bytes: bytes.length,
+  );
+}
+
+Future<PdfImageHeader> _submitHeader(_RunPageJob run, String path) =>
+    run(() => _readHeader(path));
+
+Future<List<PdfImageHeader>?> _submitScan(
+  _RunPageJob run,
+  List<String> paths,
+  bool normalize,
+  int maxBytes,
+) => run(() => _scanImageSizes(paths, normalize, maxBytes));
+
+Future<List<PdfImageHeader>?> _scanImageSizes(
+  List<String> paths,
+  bool normalize,
+  int maxTotalInputBytes,
+) async {
   // 在解码图片头、启动 CBZ 或分配转码内存之前检查整库大小。
   var bytes = 0;
   for (var i = 0; i < paths.length; i += 16) {
-    final lengths = await Future.wait(paths
-        .getRange(i, math.min(i + 16, paths.length))
-        .map((path) => File(path).length()));
+    final lengths = await Future.wait(
+      paths
+          .getRange(i, math.min(i + 16, paths.length))
+          .map((path) => File(path).length()),
+    );
     for (final length in lengths) {
       bytes += length;
     }
@@ -287,10 +306,13 @@ Future<List<_ImageHeader>?> _scanImageSizes(
     }
   }
   if (!normalize || paths.isEmpty) return null;
-  final sizes = <_ImageHeader>[];
+  final sizes = <PdfImageHeader>[];
   for (var i = 0; i < paths.length; i += 8) {
-    sizes.addAll(await Future.wait(
-        paths.getRange(i, math.min(i + 8, paths.length)).map(_readHeader)));
+    sizes.addAll(
+      await Future.wait(
+        paths.getRange(i, math.min(i + 8, paths.length)).map(_readHeader),
+      ),
+    );
   }
   return sizes;
 }
@@ -361,21 +383,33 @@ class PdfBuilder {
     void Function(int done, int total)? onProgress,
     int maxTotalInputBytes = 2 << 30, // 2GB:整库输入护栏
   }) async {
-    final sizes = await _scanImageSizes(
-        imagePaths, normalizeImageSize, maxTotalInputBytes);
     final transcoder =
         pool ?? IsolatePool(size: PdfConcurrency.current.pageWindow);
     try {
+      final sizes = imagePaths.isEmpty
+          ? null
+          : await _submitScan(
+              transcoder.run,
+              imagePaths,
+              normalizeImageSize,
+              maxTotalInputBytes,
+            );
       return await _writePdf(
-          imagePaths, outPath, sizes, transcoder.run, quality,
-          password: password,
-          coverPage: coverPage,
-          meta: meta,
-          compress: compress,
-          window: PdfConcurrency.current.mobile
-              ? math.min(PdfConcurrency.current.pageWindow, transcoder.size)
-              : math.min(transcoder.size * 2, 8),
-          onProgress: onProgress);
+        imagePaths,
+        outPath,
+        sizes,
+        transcoder.run,
+        quality,
+        inPackWorker: false,
+        password: password,
+        coverPage: coverPage,
+        meta: meta,
+        compress: compress,
+        window: PdfConcurrency.current.mobile
+            ? math.min(PdfConcurrency.current.pageWindow, transcoder.size)
+            : math.min(transcoder.size * 2, 8),
+        onProgress: onProgress,
+      );
     } finally {
       if (pool == null) transcoder.dispose();
     }
@@ -612,91 +646,143 @@ Future<File> _packWorker(
   return File(o.outPath);
 }
 
-Future<File> _writePdf(List<String> paths, String outPath,
-    List<_ImageHeader>? headers, _RunPageJob run, int quality,
-    {required int window,
-    String? password,
-    pw.Page? coverPage,
-    pw.Page Function(PdfPageFormat)? buildCover,
-    GalleryMeta? meta,
-    bool compress = false,
-    void Function(int, int)? onProgress}) async {
+({PdfObjectOffsets offsets, int base}) _appendPrepared(
+  _PreparedPdfPage page,
+  String output,
+) {
+  final offsets = page.offsets;
+  if (offsets == null) {
+    return (offsets: page.object.write(output, input: page.file), base: 0);
+  }
+  final base = appendPdfFragment(page.file, output);
+  File(page.file).deleteSync();
+  return (offsets: offsets, base: base);
+}
+
+Future<({PdfObjectOffsets offsets, int base})> _submitAppend(
+  _RunPageJob run,
+  _PreparedPdfPage page,
+  String output,
+) => run(() async => _appendPrepared(page, output));
+
+Future<File> _writePdf(
+  List<String> paths,
+  String outPath,
+  List<PdfImageHeader>? headers,
+  _RunPageJob run,
+  int quality, {
+  required int window,
+  bool inPackWorker = true,
+  String? password,
+  pw.Page? coverPage,
+  pw.Page Function(PdfPageFormat)? buildCover,
+  GalleryMeta? meta,
+  bool compress = false,
+  void Function(int, int)? onProgress,
+}) async {
   final plan = headers == null
       ? null
       : gallerySizePlan(headers.map((header) => header.size));
   final doc = pw.Document(
-      title: meta?.title,
-      author: meta?.uploader,
-      subject: meta == null || meta.tags.isEmpty ? null : meta.tags.join(', '),
-      creator: 'eh2pdf',
-      compress: compress);
-  if (password != null)
-    doc.document.encryption = GalleryPdfEncryption(doc.document, password);
+    title: meta?.title,
+    author: meta?.uploader,
+    subject: meta == null || meta.tags.isEmpty ? null : meta.tags.join(', '),
+    creator: 'eh2pdf',
+    compress: compress,
+  );
+  final encryption = password == null
+      ? null
+      : GalleryPdfEncryption(doc.document, password);
+  doc.document.encryption = encryption;
   if (coverPage != null) doc.addPage(coverPage);
-
-  Future<_PreparedPdfPage> prepare(int index) async {
-    final path = paths[index];
-    final header = headers == null ? await _readHeader(path) : headers[index];
-    final original = header.size;
-    final target = _applyRasterSafety(
-        plan == null ? original : normalizedGalleryImageSize(original, plan));
-    final pageSize = plan == null ? original : target;
-    final format =
-        imagePageFormatForDimensions(pageSize.width, pageSize.height);
-    if (header.jpeg && original == target) {
-      final raw = await File(path).readAsBytes();
-      if (!shouldNormalizePdfImage(
-          byteLength: raw.length,
-          width: original.width,
-          height: original.height)) {
-        return (bytes: raw, pageFormat: format);
-      }
-    }
-    return (
-      bytes: await _submitTranscode(run, path, quality, target),
-      pageFormat: format
-    );
-  }
-
   final out = File(outPath);
   await out.parent.create(recursive: true);
   final staging = await out.parent.createTemp('.eh2pdf-pdf-');
   final pending = Queue<Future<_PreparedPdfPage>>();
-  try {
-    final temp = File('${staging.path}/output.pdf');
-    final file = await temp.open(mode: FileMode.write);
-    try {
-      final writer = GalleryPdfWriter(doc, file);
-      var firstPageFormat = PdfPageFormat.a4;
-      var next = 0;
-      for (var done = 0; done < paths.length; done++) {
-        while (next < paths.length && pending.length < window) {
-          final page = prepare(next++);
-          page.ignore(); // 后页可先失败；按页序 await 时仍会收到原始错误。
-          pending.add(page);
-        }
-        final page = await pending.removeFirst();
-        if (done == 0) firstPageFormat = page.pageFormat;
-        writer.addImage(page.bytes, page.pageFormat);
-        onProgress?.call(done + 1, paths.length);
-      }
-      if (buildCover != null) {
-        final base = plan == null ? null : _applyRasterSafety(plan.base);
-        coverPage = buildCover(base == null
-            ? firstPageFormat
-            : imagePageFormatForDimensions(base.width, base.height));
-        doc.addPage(coverPage, index: 0);
-      }
-      writer.finish(coverPage);
-      await file.flush();
-    } finally {
-      await file.close();
+
+  Future<_PreparedPdfPage> prepare(int index, PdfObjectIds ids) async {
+    final path = paths[index];
+    final header = headers != null
+        ? headers[index]
+        : inPackWorker
+        ? await _readHeader(path)
+        : await _submitHeader(run, path);
+    final original = header.size;
+    final target = _applyRasterSafety(
+      plan == null ? original : normalizedGalleryImageSize(original, plan),
+    );
+    final pageSize = plan == null ? original : target;
+    final format = imagePageFormatForDimensions(
+      pageSize.width,
+      pageSize.height,
+    );
+    final object = PdfImageObject(
+      ids,
+      format.width,
+      format.height,
+      compress,
+      encryption?.fileEncryptionKey,
+    );
+    if (header.kind == PdfImageKind.jpeg &&
+        original == target &&
+        !shouldNormalizePdfImage(
+          byteLength: header.bytes,
+          width: original.width,
+          height: original.height,
+        )) {
+      return (file: path, object: object, format: format, offsets: null);
     }
+    final fragment = p.join(staging.path, '$index.part');
+    final offsets = await _submitRaster(
+      run,
+      path,
+      fragment,
+      header.kind,
+      object,
+      (width: target.width, height: target.height, quality: quality),
+    );
+    return (file: fragment, object: object, format: format, offsets: offsets);
+  }
+
+  try {
+    final temp = File(p.join(staging.path, 'output.pdf'));
+    final writer = GalleryPdfWriter(doc, temp);
+    var firstPageFormat = PdfPageFormat.a4;
+    var next = 0;
+    for (var done = 0; done < paths.length; done++) {
+      while (next < paths.length && pending.length < window) {
+        final page = prepare(next++, writer.reservePage());
+        page.ignore(); // A later page may fail before it is consumed in order.
+        pending.add(page);
+      }
+      final page = await pending.removeFirst();
+      if (done == 0) firstPageFormat = page.format;
+      final position = inPackWorker
+          ? _appendPrepared(page, temp.path)
+          : await _submitAppend(run, page, temp.path);
+      writer.addPage(
+        page.object.ids,
+        page.format,
+        position.offsets,
+        position.base,
+      );
+      onProgress?.call(done + 1, paths.length);
+    }
+    if (buildCover != null) {
+      final base = plan == null ? null : _applyRasterSafety(plan.base);
+      coverPage = buildCover(
+        base == null
+            ? firstPageFormat
+            : imagePageFormatForDimensions(base.width, base.height),
+      );
+      doc.addPage(coverPage, index: 0);
+    }
+    writer.finish(coverPage);
     return await temp.rename(out.path);
   } finally {
     await Future.wait([
       for (final page in pending)
-        page.then<void>((_) {}, onError: (Object _) {})
+        page.then<void>((_) {}, onError: (Object _) {}),
     ]);
     await staging.delete(recursive: true);
   }

@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Cursor, Seek};
 
 use fast_image_resize::{
     images::{Image, ImageRef},
@@ -16,13 +16,21 @@ use crate::{
 };
 
 pub(crate) fn probe_image(path: &str) -> Result<ImageInfo> {
-    let mut input = BufReader::new(File::open(path)?);
-    let bytes = input.get_ref().metadata()?.len();
+    let input = File::open(path)?;
+    let bytes = input.metadata()?.len();
+    probe(BufReader::new(input), bytes)
+}
+
+pub(crate) fn probe_bytes(bytes: &[u8]) -> Result<ImageInfo> {
+    probe(Cursor::new(bytes), bytes.len() as u64)
+}
+
+fn probe(mut input: impl BufRead + Seek, bytes: u64) -> Result<ImageInfo> {
     let signature = input.fill_buf()?;
     let (kind, width, height) = if signature.starts_with(&[0xff, 0xd8]) {
         let jpeg = jpeg::read_header(&mut input)?;
         let (w, h) = jpeg.display_size();
-        let kind = if jpeg.bits == 8 && matches!(jpeg.components, 1 | 3 | 4) {
+        let kind = if jpeg.can_embed() {
             ImageKind::Jpeg
         } else {
             ImageKind::Raster

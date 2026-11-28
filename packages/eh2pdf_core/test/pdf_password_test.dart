@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:eh2pdf_core/pdf/native_cipher.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -10,6 +13,25 @@ import 'vault_fixture.dart';
 
 void main() {
   useTestVault();
+  test('PDF AES preserves CBC chaining across pinned buffer boundaries', () {
+    // OpenSSL enc -aes-{128,256}-cbc -nopad on the same input.
+    const digests = {
+      16: 'e204b947b60f94e849ff03e92cfe30faadca375b92e052d976c79de78fc2e75d',
+      32: 'de99433e4d7d149dc46a9213541c4bc5c947be475c20eba11fff8e33faac1c97',
+    };
+    for (final entry in digests.entries) {
+      final key = Uint8List.fromList(List.generate(entry.key, (i) => i));
+      final iv = Uint8List.fromList(List.generate(16, (i) => i + 16));
+      final buffer = Uint8List(2 + 2 * 65536 + 16);
+      final data = Uint8List.sublistView(buffer, 1, buffer.length - 1);
+      for (var i = 0; i < data.length; i++) {
+        data[i] = i * 37 + (i >> 8);
+      }
+      encryptPdfBlocks(key, iv, data);
+      expect(sha256.convert(data).toString(), entry.value);
+      expect([buffer.first, buffer.last], [0, 0]);
+    }
+  });
   test(
       'default off and last password and named favorites are stored encrypted only on request',
       () {

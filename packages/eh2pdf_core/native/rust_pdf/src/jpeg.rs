@@ -11,6 +11,7 @@ pub(crate) struct Jpeg {
     pub bits: u8,
     pub orientation: u8,
     pub inverted_cmyk: bool,
+    dct: bool,
 }
 
 impl Jpeg {
@@ -22,7 +23,12 @@ impl Jpeg {
             bits: 8,
             orientation: 1,
             inverted_cmyk: false,
+            dct: true,
         }
+    }
+
+    pub fn can_embed(&self) -> bool {
+        self.dct && self.bits == 8 && matches!(self.components, 1 | 3 | 4)
     }
 
     pub fn display_size(&self) -> (u32, u32) {
@@ -76,7 +82,13 @@ pub(crate) fn read_header(input: &mut (impl Read + Seek)) -> Result<Jpeg> {
                 if w == 0 || h == 0 {
                     return Err("invalid JPEG dimensions".into());
                 }
-                frame = Some((u32::from(w), u32::from(h), start[5], start[0]));
+                frame = Some((
+                    u32::from(w),
+                    u32::from(h),
+                    start[5],
+                    start[0],
+                    matches!(tag, 0xc0..=0xc2),
+                ));
                 input.seek_relative(i64::from(size) - 6)?;
             }
             0xe1 | 0xee => {
@@ -99,13 +111,14 @@ pub(crate) fn read_header(input: &mut (impl Read + Seek)) -> Result<Jpeg> {
             }
         }
     }
-    let (width, height, components, bits) = frame.ok_or("missing JPEG frame header")?;
+    let (width, height, components, bits, dct) = frame.ok_or("missing JPEG frame header")?;
     Ok(Jpeg {
         width,
         height,
         components,
         bits,
         orientation,
+        dct,
         inverted_cmyk: components == 4 && adobe != Some(0),
     })
 }

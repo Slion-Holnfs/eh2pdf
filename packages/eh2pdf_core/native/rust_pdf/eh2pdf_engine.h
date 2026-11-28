@@ -216,6 +216,13 @@ typedef struct ImageInfo {
 
 /** <No documentation available> */
 int32_t
+engine_probe_bytes (
+    slice_ref_uint8_t bytes,
+    ImageInfo_t * out,
+    slice_mut_uint8_t error);
+
+/** <No documentation available> */
+int32_t
 engine_probe_image (
     char const * path,
     ImageInfo_t * out,

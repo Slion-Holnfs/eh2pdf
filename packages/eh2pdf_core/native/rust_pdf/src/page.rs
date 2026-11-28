@@ -34,6 +34,9 @@ pub(crate) fn append_jpeg(
     let mut input = BufReader::new(File::open(input)?);
     let size = input.get_ref().metadata()?.len();
     let image = jpeg::read_header(&mut input)?;
+    if !image.can_embed() {
+        return Err("JPEG must be transcoded before embedding".into());
+    }
     input.rewind()?;
     let (file, start) = open_at_end(output)?;
     write_page(file, start, page, key, &image, input, size)

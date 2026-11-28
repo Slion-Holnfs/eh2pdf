@@ -1,6 +1,6 @@
 use crate::{cipher, page, raster, Result};
 use safer_ffi::prelude::*;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, UnwindSafe};
 
 #[derive_ReprC]
 #[repr(u8)]
@@ -54,15 +54,27 @@ pub struct Offsets {
 fn report<T>(
     out: &mut T,
     error: c_slice::Mut<'_, u8>,
-    operation: impl FnOnce() -> Result<T>,
+    operation: impl FnOnce() -> Result<T> + UnwindSafe,
 ) -> i32 {
-    let message = match catch_unwind(AssertUnwindSafe(operation)) {
+    let (code, message) = match catch_unwind(operation) {
         Ok(Ok(value)) => {
             *out = value;
             return 0;
         }
-        Ok(Err(err)) => err.to_string(),
-        Err(_) => "panic while processing PDF page".to_owned(),
+        Ok(Err(err)) => {
+            // Keep formats/variants previously decoded by the Dart image
+            // package available. Memory and dimension limits are terminal.
+            let code = if matches!(
+                err.downcast_ref::<image::ImageError>(),
+                Some(image::ImageError::Unsupported(_))
+            ) {
+                -2
+            } else {
+                -1
+            };
+            (code, err.to_string())
+        }
+        Err(_) => (-1, "panic while processing PDF page".to_owned()),
     };
     let error = error.as_slice();
     if !error.is_empty() {
@@ -70,7 +82,7 @@ fn report<T>(
         error[..n].copy_from_slice(&message.as_bytes()[..n]);
         error[n] = 0;
     }
-    -1
+    code
 }
 
 #[ffi_export]
@@ -80,6 +92,15 @@ fn engine_probe_image(
     error: c_slice::Mut<'_, u8>,
 ) -> i32 {
     report(out, error, || raster::probe_image(path.to_str()))
+}
+
+#[ffi_export]
+fn engine_probe_bytes(
+    bytes: c_slice::Ref<'_, u8>,
+    out: &mut ImageInfo,
+    error: c_slice::Mut<'_, u8>,
+) -> i32 {
+    report(out, error, || raster::probe_bytes(bytes.as_slice()))
 }
 
 #[ffi_export]
@@ -176,4 +197,20 @@ fn generate_header() {
         .unwrap()
         .generate()
         .unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn allocation_limits_do_not_trigger_another_decoder() {
+    use image::error::{LimitError, LimitErrorKind};
+    for cause in [
+        LimitErrorKind::DimensionError,
+        LimitErrorKind::InsufficientMemory,
+    ] {
+        let mut error = [0u8; 128];
+        let status = report(&mut 0u32, error.as_mut_slice().into(), || {
+            Err(image::ImageError::Limits(LimitError::from_kind(cause)).into())
+        });
+        assert_eq!(status, -1);
+    }
 }

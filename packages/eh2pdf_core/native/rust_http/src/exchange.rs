@@ -1,0 +1,266 @@
+use crate::transport::{BoxError, RequestBody, Transport};
+use crate::wire::{Event, RequestSpec};
+use crate::{lock, response, Callbacks};
+use bytes::Bytes;
+use futures_util::stream;
+use http::{header, Request};
+use http_body::Frame;
+use http_body_util::{BodyExt, Empty, StreamBody};
+use std::future::Future;
+use std::io;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot, watch, Notify};
+
+pub(crate) const CHUNK: usize = 64 * 1024;
+type Result<T> = std::result::Result<T, Event>;
+
+pub(crate) struct Timeouts {
+    connect: Option<Duration>,
+    send: Option<Duration>,
+    read: Option<Duration>,
+}
+
+impl Timeouts {
+    pub(crate) fn new(connect: i64, send: i64, read: i64) -> Self {
+        fn duration(us: i64) -> Option<Duration> {
+            (us > 0).then(|| Duration::from_micros(us as u64))
+        }
+        Self {
+            connect: duration(connect),
+            send: duration(send),
+            read: duration(read),
+        }
+    }
+}
+
+pub(crate) async fn timed<T>(
+    limit: Option<Duration>,
+    error: Event,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, work).await.map_err(|_| error)?,
+        None => work.await,
+    }
+}
+
+pub(crate) struct Exchange {
+    port: i64,
+    callbacks: Mutex<Option<Callbacks>>,
+    demand: Notify,
+    upload: OnceLock<mpsc::Sender<Bytes>>,
+    stopped: watch::Sender<Option<Event>>,
+}
+
+impl Exchange {
+    pub(crate) fn new(port: i64, callbacks: Callbacks) -> Self {
+        Self {
+            port,
+            callbacks: Mutex::new(Some(callbacks)),
+            demand: Notify::new(),
+            upload: OnceLock::new(),
+            stopped: watch::channel(None).0,
+        }
+    }
+
+    pub(crate) fn post(&self, kind: Event, data: &[u8]) -> Result<()> {
+        let mut attached = lock(&self.callbacks);
+        let sent = attached
+            .as_ref()
+            .is_some_and(|callback| callback.send(self.port, kind, data));
+        if !sent || kind.terminal() {
+            attached.take();
+        }
+        if sent {
+            Ok(())
+        } else {
+            Err(Event::Cancelled)
+        }
+    }
+
+    // Called from the finalizer or after Dart receives the terminal event.
+    // This waits only for a synchronous port copy, never for a socket or task.
+    pub(crate) fn detach(&self) {
+        lock(&self.callbacks).take();
+    }
+
+    pub(crate) fn stop(&self, reason: Event) {
+        self.stopped.send_if_modified(|current| {
+            if current.is_some() {
+                return false;
+            }
+            *current = Some(reason);
+            true
+        });
+    }
+
+    pub(crate) fn stop_reason(&self) -> Option<Event> {
+        *self.stopped.borrow()
+    }
+
+    pub(crate) async fn cancelled(&self) -> Event {
+        let mut rx = self.stopped.subscribe();
+        loop {
+            if let Some(reason) = *rx.borrow_and_update() {
+                return reason;
+            }
+            if rx.changed().await.is_err() {
+                return Event::Cancelled;
+            }
+        }
+    }
+
+    pub(crate) fn read(&self) {
+        self.demand.notify_one();
+    }
+
+    pub(crate) async fn requested(&self) {
+        self.demand.notified().await;
+    }
+
+    pub(crate) fn supply(&self, data: &[u8], valid: bool) {
+        if !valid || data.len() > CHUNK {
+            self.stop(Event::RequestError);
+        } else if let Some(tx) = self.upload.get() {
+            if let Ok(permit) = tx.try_reserve() {
+                permit.send(Bytes::copy_from_slice(data));
+            }
+        }
+    }
+
+    pub(crate) async fn serve(
+        self: &Arc<Self>,
+        transport: &Transport,
+        spec: RequestSpec,
+        limits: Timeouts,
+    ) -> Result<()> {
+        let connection = timed(
+            limits.connect,
+            Event::ConnectTimeout,
+            transport.connect(
+                &spec.url,
+                spec.headers.get(header::PROXY_AUTHORIZATION),
+                spec.persistent,
+            ),
+        )
+        .await?;
+        let head_only = spec.method == http::Method::HEAD;
+        let mut request = Request::builder()
+            .method(spec.method)
+            .uri(spec.url.as_str());
+        *request.headers_mut().ok_or(Event::RequestError)? = spec.headers;
+        let mut written = None;
+        let mut body = Empty::<Bytes>::new()
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        if spec.has_body {
+            let (tx, rx) = mpsc::channel(1);
+            self.upload.set(tx).map_err(|_| Event::RequestError)?;
+            let (complete, end) = oneshot::channel();
+            let mut upload = Upload {
+                exchange: self.clone(),
+                chunks: rx,
+                remaining: spec.length,
+                complete: Some(complete),
+            };
+            if spec.length == Some(0) {
+                // Hyper never polls an explicitly empty body. Check it only
+                // after proxy negotiation and TLS have actually succeeded.
+                timed(limits.send, Event::SendTimeout, upload.require_eof()).await?;
+            } else {
+                body = upload.into_body();
+                written = Some(end);
+            }
+        }
+        let request = request.body(body).map_err(|_| Event::RequestError)?;
+        let send = connection.send(request, spec.spellings);
+        tokio::pin!(send);
+        let early = if let Some(written) = written {
+            timed(limits.send, Event::SendTimeout, async {
+                tokio::select! {
+                    result = &mut send => result.map(Some),
+                    _ = written => Ok(None),
+                }
+            })
+            .await?
+        } else {
+            None
+        };
+        let response = match early {
+            Some(response) => response,
+            None => timed(limits.read, Event::ReceiveTimeout, send).await?,
+        };
+        response::deliver(self, response, head_only, limits.read).await
+    }
+}
+
+struct Upload {
+    exchange: Arc<Exchange>,
+    chunks: mpsc::Receiver<Bytes>,
+    remaining: Option<u64>,
+    complete: Option<oneshot::Sender<()>>,
+}
+
+impl Upload {
+    async fn read(&mut self) -> Result<Bytes> {
+        self.exchange.post(Event::Upload, &[])?;
+        tokio::select! {
+            biased;
+            error = self.exchange.cancelled() => Err(error),
+            data = self.chunks.recv() => data.ok_or(Event::Cancelled),
+        }
+    }
+
+    async fn require_eof(&mut self) -> Result<()> {
+        if !self.read().await?.is_empty() {
+            return Err(Event::RequestError);
+        }
+        Ok(())
+    }
+
+    fn written(&mut self) {
+        if let Some(notify) = self.complete.take() {
+            let _ = notify.send(());
+        }
+    }
+
+    async fn next(&mut self) -> Result<Option<Frame<Bytes>>> {
+        if self.complete.is_none() {
+            return Ok(None);
+        }
+        let bytes = self.read().await?;
+        if bytes.is_empty() {
+            if self.remaining.is_some_and(|n| n != 0) {
+                return Err(Event::RequestError);
+            }
+            self.written();
+            return Ok(None);
+        }
+        if let Some(left) = &mut self.remaining {
+            *left = left
+                .checked_sub(bytes.len() as u64)
+                .ok_or(Event::RequestError)?;
+            if *left == 0 {
+                // An HTTP encoder may stop polling at Content-Length. Verify
+                // the caller's EOF before handing its final frame to Hyper.
+                self.require_eof().await?;
+                self.written();
+            }
+        }
+        Ok(Some(Frame::data(bytes)))
+    }
+
+    fn into_body(self) -> RequestBody {
+        let frames = stream::try_unfold(self, |mut upload| async move {
+            match upload.next().await {
+                Ok(frame) => Ok(frame.map(|frame| (frame, upload))),
+                Err(error) => {
+                    upload.exchange.stop(error);
+                    Err(BoxError::from(io::Error::other("upload interrupted")))
+                }
+            }
+        });
+        StreamBody::new(frames).boxed_unsync()
+    }
+}

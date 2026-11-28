@@ -1,5 +1,6 @@
 .dart_tool/
 build/
+/packages/eh2pdf_core/native/rust_pdf/target/
 .packages
 *.part
 .idea/

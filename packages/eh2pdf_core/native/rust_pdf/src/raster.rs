@@ -1,0 +1,191 @@
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+
+use fast_image_resize::{
+    images::{Image, ImageRef},
+    FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+};
+use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageReader, Limits};
+use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+
+use crate::{
+    ffi::{ImageInfo, ImageKind, Offsets, PageSpec, Target},
+    jpeg::{self, Jpeg},
+    page::write_fragment,
+    Result,
+};
+
+pub(crate) fn probe_image(path: &str) -> Result<ImageInfo> {
+    let mut input = BufReader::new(File::open(path)?);
+    let bytes = input.get_ref().metadata()?.len();
+    let signature = input.fill_buf()?;
+    let (kind, width, height) = if signature.starts_with(&[0xff, 0xd8]) {
+        let jpeg = jpeg::read_header(&mut input)?;
+        let (w, h) = jpeg.display_size();
+        let kind = if jpeg.bits == 8 && matches!(jpeg.components, 1 | 3 | 4) {
+            ImageKind::Jpeg
+        } else {
+            ImageKind::Raster
+        };
+        (kind, w, h)
+    } else if signature.get(4..8) == Some(b"ftyp")
+        && matches!(
+            signature.get(8..12),
+            Some(b"avif" | b"avis" | b"heic" | b"heix")
+        )
+    {
+        (ImageKind::Avif, 0, 0) // The existing bundled libavif decoder handles these.
+    } else {
+        let reader = ImageReader::new(input).with_guessed_format()?;
+        if reader
+            .format()
+            .is_some_and(|format| format.reading_enabled())
+        {
+            let mut decoder = reader.into_decoder()?;
+            let (w, h) = decoder.dimensions();
+            if decoder.orientation()?.to_exif() >= 5 {
+                (ImageKind::Raster, h, w)
+            } else {
+                (ImageKind::Raster, w, h)
+            }
+        } else {
+            // Less common formats supported by the public Dart image API.
+            (ImageKind::Other, 0, 0)
+        }
+    };
+    Ok(ImageInfo {
+        bytes,
+        width,
+        height,
+        kind,
+    })
+}
+
+struct Raster<'a> {
+    pixels: &'a [u8],
+    width: u32,
+    height: u32,
+    pixel_type: PixelType,
+}
+
+impl Raster<'_> {
+    fn encode(&self, target: &Target, exif: Option<&[u8]>, icc: Option<&[u8]>) -> Result<Vec<u8>> {
+        let width = u16::try_from(target.width)?;
+        let height = u16::try_from(target.height)?;
+        if width == 0
+            || height == 0
+            || width > 10000
+            || height > 10000
+            || u64::from(width) * u64::from(height) > 32_010_000
+        {
+            // The Dart raster plan rounds each edge to the nearest pixel.
+            return Err("invalid PDF raster dimensions".into());
+        }
+        let input_len = u64::from(self.width) * u64::from(self.height);
+        if input_len.checked_mul(self.pixel_type.size() as u64) != Some(self.pixels.len() as u64) {
+            return Err("invalid pixel buffer dimensions".into());
+        }
+        let resized;
+        let pixels = if self.width == target.width && self.height == target.height {
+            self.pixels
+        } else {
+            let input = ImageRef::new(self.width, self.height, self.pixels, self.pixel_type)?;
+            let mut output = Image::new(target.width, target.height, self.pixel_type);
+            // Box resampling averages covered source pixels. Alpha is discarded
+            // for RGB JPEGs, as it is for an unscaled page.
+            let options = ResizeOptions::new()
+                .resize_alg(ResizeAlg::Convolution(FilterType::Box))
+                .use_alpha(false);
+            Resizer::new().resize(&input, &mut output, &options)?;
+            resized = output;
+            resized.buffer()
+        };
+        let mut result = Vec::new();
+        let mut encoder = Encoder::new(&mut result, target.quality.clamp(1, 100));
+        encoder.set_sampling_factor(SamplingFactor::R_4_4_4);
+        if let Some(icc) = icc {
+            encoder.add_icc_profile(icc)?;
+        }
+        if let Some(exif) = exif.filter(|chunk| chunk.len() <= 65527) {
+            let mut app1 = b"Exif\0\0".to_vec();
+            app1.extend_from_slice(exif);
+            encoder.add_app_segment(1, app1)?;
+        }
+        let color = if self.pixel_type == PixelType::U8x4 {
+            ColorType::Rgba
+        } else {
+            ColorType::Rgb
+        };
+        encoder.encode(pixels, width, height, color)?;
+        Ok(result)
+    }
+}
+
+pub(crate) fn prepare_raster(
+    input: &str,
+    fragment: &str,
+    page: &PageSpec,
+    key: &[u8],
+    target: &Target,
+) -> Result<Offsets> {
+    let reader = ImageReader::new(BufReader::new(File::open(input)?)).with_guessed_format()?;
+    let mut decoder = reader.into_decoder()?;
+    let mut limits = Limits::default();
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation()?;
+    let mut exif = decoder.exif_metadata()?;
+    if let Some(ref mut chunk) = exif {
+        let _ = Orientation::remove_from_exif_chunk(chunk);
+    }
+    let icc = decoder.icc_profile()?;
+    // ImageDecoder reads the first composited canvas for animated inputs.
+    let mut decoded = DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    let width = decoded.width();
+    let height = decoded.height();
+    let (pixels, pixel_type) = match decoded {
+        DynamicImage::ImageRgb8(rgb) => (rgb.into_raw(), PixelType::U8x3),
+        DynamicImage::ImageRgba8(rgba) => (rgba.into_raw(), PixelType::U8x4),
+        other => (other.into_rgb8().into_raw(), PixelType::U8x3),
+    };
+    let jpeg = Raster {
+        pixels: &pixels,
+        width,
+        height,
+        pixel_type,
+    }
+    .encode(target, exif.as_deref(), icc.as_deref())?;
+    write_fragment(
+        fragment,
+        page,
+        key,
+        &jpeg,
+        &Jpeg::rgb(target.width, target.height),
+    )
+}
+
+pub(crate) fn prepare_pixels(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    fragment: &str,
+    page: &PageSpec,
+    key: &[u8],
+    target: &Target,
+) -> Result<Offsets> {
+    let jpeg = Raster {
+        pixels: rgba,
+        width,
+        height,
+        pixel_type: PixelType::U8x4,
+    }
+    .encode(target, None, None)?;
+    write_fragment(
+        fragment,
+        page,
+        key,
+        &jpeg,
+        &Jpeg::rgb(target.width, target.height),
+    )
+}

@@ -1,0 +1,10 @@
+#![forbid(unsafe_code)]
+
+mod cipher;
+mod ffi;
+mod jpeg;
+mod page;
+mod raster;
+
+type Error = Box<dyn std::error::Error>;
+type Result<T> = std::result::Result<T, Error>;

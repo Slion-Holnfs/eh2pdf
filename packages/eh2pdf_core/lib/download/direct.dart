@@ -15,6 +15,7 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:path/path.dart' as p;
 
 import '../client/eh.dart';
+import '../client/request_cancellation.dart';
 import '../client/retry.dart';
 import '../diagnostics.dart';
 import '../exceptions.dart';
@@ -271,8 +272,11 @@ class DirectDownloader {
         if (candUri == null || !isAllowedImageUri(candUri)) {
           throw StateError('图片 URL 不在 HTTPS 图片服务白名单内: ${cand.url}');
         }
-        await _downloadWithResume(candUri, part, client.session.headers(),
-            onChunk: onChunk);
+        await withRequestCancellation(
+          cancelToken,
+          (token) => _downloadWithResume(candUri, part, client.session.headers(),
+              requestToken: token, onChunk: onChunk),
+        );
         final partFile = File(part);
         final input = await partFile.open();
         final Uint8List header;
@@ -393,7 +397,7 @@ class DirectDownloader {
   /// 仅在服务器确认 206 时追加；服务器忽略 Range 返回 200 时安全重写。
   Future<void> _downloadWithResume(
       Uri initial, String part, Map<String, String> baseHeaders,
-      {void Function(int bytes)? onChunk}) async {
+      {CancelToken? requestToken, void Function(int bytes)? onChunk}) async {
     var current = initial;
     var offset = File(part).existsSync() ? File(part).lengthSync() : 0;
     var restarted = false;
@@ -414,7 +418,7 @@ class DirectDownloader {
           validateStatus: (s) =>
               s != null && ((s >= 200 && s < 400) || s == 416),
         ),
-        cancelToken: cancelToken,
+        cancelToken: requestToken,
       );
       final status = response.statusCode ?? 0;
       if (status >= 300 && status < 400) {

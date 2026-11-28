@@ -21,6 +21,7 @@ import 'fronting.dart';
 import 'limiter.dart';
 import 'mytags.dart';
 import 'retry.dart';
+import 'request_cancellation.dart';
 import 'session.dart';
 import 'adaptive_source.dart';
 import 'source_dio.dart';
@@ -438,24 +439,30 @@ class EhClient {
     }
   }
 
+  Future<Response<dynamic>> _postApi(EhSite site, Map<String, dynamic> data) =>
+      withRequestCancellation(
+        cancelToken,
+        (token) => _dio.post(
+          session.apiUri(site).toString(),
+          data: data,
+          cancelToken: token,
+          options: _opts(type: ResponseType.plain),
+        ),
+      );
+
   /// gtoken:由 /s/ 图页链接换回画廊 token。
   Future<String> resolveGalleryToken(ParsedUrl u) async {
     if (!u.isImagePage) return u.token;
     final resp = await retry(
       () async {
         await limiter.acquire();
-        return _dio.post(
-          session.apiUri(u.site).toString(),
-          data: {
-            'method': 'gtoken',
-            // 官方格式:[gid, page_token, page_num](gid 在前)
-            'pagelist': [
-              [u.gid, u.token, u.pageNum ?? 1],
-            ],
-          },
-          cancelToken: cancelToken,
-          options: _opts(type: ResponseType.plain),
-        );
+        return _postApi(u.site, {
+          'method': 'gtoken',
+          // 官方格式:[gid, page_token, page_num](gid 在前)
+          'pagelist': [
+            [u.gid, u.token, u.pageNum ?? 1],
+          ],
+        });
       },
       maxAttempts: retryAttempts.clamp(1, 10),
       retryIf: isTransientError,
@@ -483,18 +490,13 @@ class EhClient {
     final resp = await retry(
       () async {
         await limiter.acquire();
-        return _dio.post(
-          session.apiUri(site).toString(),
-          data: {
-            'method': 'gdata',
-            'gidlist': [
-              [gid, token],
-            ],
-            'namespace': 1,
-          },
-          cancelToken: cancelToken,
-          options: _opts(type: ResponseType.plain),
-        );
+        return _postApi(site, {
+          'method': 'gdata',
+          'gidlist': [
+            [gid, token],
+          ],
+          'namespace': 1,
+        });
       },
       maxAttempts: retryAttempts.clamp(1, 10),
       retryIf: isTransientError,
@@ -528,18 +530,13 @@ class EhClient {
       final resp = await retry(
         () async {
           await limiter.acquire();
-          return _dio.post(
-            session.apiUri(site).toString(),
-            data: {
-              'method': 'gdata',
-              'gidlist': [
-                for (final e in batch) [e.gid, e.token]
-              ],
-              'namespace': 1,
-            },
-            cancelToken: cancelToken,
-            options: _opts(type: ResponseType.plain),
-          );
+          return _postApi(site, {
+            'method': 'gdata',
+            'gidlist': [
+              for (final e in batch) [e.gid, e.token]
+            ],
+            'namespace': 1,
+          });
         },
         maxAttempts: retryAttempts.clamp(1, 10),
         retryIf: isTransientError,
@@ -592,10 +589,13 @@ class EhClient {
       await limiter.acquire();
       final Response resp;
       try {
-        resp = await _dio.get(
-          current,
-          cancelToken: cancelToken,
-          options: _opts(type: ResponseType.plain),
+        resp = await withRequestCancellation(
+          cancelToken,
+          (token) => _dio.get(
+            current,
+            cancelToken: token,
+            options: _opts(type: ResponseType.plain),
+          ),
         );
       } on DioException catch (e) {
         final converted = convertHttpError(e);

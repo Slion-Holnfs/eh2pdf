@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' show IsolateNameServer;
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart'
@@ -33,6 +34,12 @@ part 'venera_gallery_metadata.dart';
 part 'venera_page_counts.dart';
 part 'venera_host.dart';
 part 'venera_runtime.dart';
+
+typedef VeneraSettingDialog = Future<int?> Function(
+  String title,
+  String content,
+  List<Map<String, String>> actions,
+);
 
 class VeneraSource {
   const VeneraSource(
@@ -108,10 +115,11 @@ class VeneraBook extends BookMetadata {
 }
 
 class VeneraDetails extends VeneraBook {
-  const VeneraDetails(super.id, super.title, this.chapters);
-  VeneraDetails._(String id, String title, this.chapters, BookMetadata data)
+  const VeneraDetails(super.id, super.title, this.chapters, {this.encounterUrl});
+  VeneraDetails._(String id, String title, this.chapters, BookMetadata data, this.encounterUrl)
     : super.fromMetadata(id, title, data, preferJapanese: false);
   final List<VeneraBook> chapters;
+  final Uri? encounterUrl;
 
   VeneraDetails withFallback(VeneraBook? book) {
     if (book == null) return this;
@@ -160,6 +168,7 @@ class VeneraDetails extends VeneraBook {
         },
         thumbnailHook: thumbnailHook || book.thumbnailHook,
       ),
+      encounterUrl,
     );
   }
 }
@@ -449,6 +458,35 @@ class VeneraLibrary {
   const VeneraLibrary();
   static const instance = VeneraLibrary();
   static const guestProfileId = '\u0000guest';
+  static const _noticePort = 'eh2pdf.venera.dailyNotices';
+  static final _notices = _listenToDailyNotices();
+  Stream<({VeneraSource source, String message})> get dailyNotices => _notices;
+
+  static Stream<({VeneraSource source, String message})>
+  _listenToDailyNotices() {
+    late final StreamController<({VeneraSource source, String message})>
+    controller;
+    ReceivePort? port;
+    controller = StreamController.broadcast(
+      onListen: () {
+        final listener = port = ReceivePort();
+        IsolateNameServer.registerPortWithName(listener.sendPort, _noticePort);
+        listener.listen(
+          (event) =>
+              controller.add(event as ({VeneraSource source, String message})),
+        );
+      },
+      onCancel: () {
+        if (IsolateNameServer.lookupPortByName(_noticePort) == port?.sendPort) {
+          IsolateNameServer.removePortNameMapping(_noticePort);
+        }
+        port?.close();
+        port = null;
+      },
+    );
+    return controller.stream;
+  }
+
   Directory get _dir => Directory(p.join(Config.dataDirPath, 'venera'));
   Future<List<String>> repositories() async => _repositories();
   List<String> _repositories() {
@@ -726,6 +764,7 @@ class VeneraLibrary {
       japanese != null && japanese.isNotEmpty ? japanese : r[1],
       _books(r[2]),
       metadata,
+      r[4] is String ? Uri.tryParse(r[4] as String) : null,
     );
   }
 
@@ -751,6 +790,16 @@ class VeneraLibrary {
   Future<void> saveSettings(VeneraSource s, Map<String, dynamic> values) async {
     final generation = _accountGeneration(_dir, s);
     final fields = await settings(s);
+    _validateSettings(fields, values);
+    if (_accountGeneration(_dir, s) != generation) {
+      throw StateError('图源账号状态已改变');
+    }
+    final file = _settingsFile(_profile(_dir, s));
+    final previous = (_read(file) as Map?)?.cast<String, dynamic>() ?? {};
+    _write(file, {...previous, ...values});
+  }
+
+  static void _validateSettings(Map fields, Map<String, dynamic> values) {
     for (final e in values.entries) {
       final definition = fields[e.key];
       final valid =
@@ -766,13 +815,45 @@ class VeneraLibrary {
             _ => false,
           };
       if (!valid) throw FormatException('图源未提供该设置或选项：${e.key}');
+      final pattern = definition['validator'];
+      if (definition['type'] == 'input' &&
+          e.value != definition['value'] &&
+          pattern is String &&
+          !RegExp(pattern).hasMatch(e.value as String)) {
+        throw FormatException('输入格式不符合要求：${definition['title']}');
+      }
     }
+  }
+
+  Future<void> runSettingAction(
+    VeneraSource s,
+    String key, {
+    Map<String, dynamic> values = const {},
+    required void Function(String) onMessage,
+    required VeneraSettingDialog onDialog,
+    CancelToken? cancel,
+  }) async {
+    final generation = _accountGeneration(_dir, s);
+    final fields =
+        await _runSource(_dir.path, s, 'settings', [], cancel: cancel) as Map;
+    if (fields[key]?['type'] != 'callback') {
+      throw FormatException('图源未提供该操作：$key');
+    }
+    _validateSettings(fields, values);
     if (_accountGeneration(_dir, s) != generation) {
       throw StateError('图源账号状态已改变');
     }
-    final file = _settingsFile(_profile(_dir, s));
-    final previous = (_read(file) as Map?)?.cast<String, dynamic>() ?? {};
-    _write(file, {...previous, ...values});
+    if (cancel?.cancelError case final error?) throw error;
+    await _runSource(
+      _dir.path,
+      s,
+      'settingAction',
+      [key],
+      cancel: cancel,
+      taskSettings: values,
+      onMessage: onMessage,
+      onDialog: onDialog,
+    );
   }
 
   Future<List<String>> loginFields(VeneraSource s) async =>
@@ -989,6 +1070,8 @@ Future<dynamic> _runSource(
   Map<String, Object?> taskSettings = const {},
   void Function(int, int)? progress,
   void Function(int)? onBytes,
+  void Function(String)? onMessage,
+  VeneraSettingDialog? onDialog,
 }) async {
   final scope = 'venera/${s.key}';
   final timer = Stopwatch()..start();
@@ -1004,6 +1087,8 @@ Future<dynamic> _runSource(
       taskSettings: taskSettings,
       progress: progress,
       onBytes: onBytes,
+      onMessage: onMessage,
+      onDialog: onDialog,
     );
     Diagnostics.log('debug', scope, '$op · 完成 ${timer.elapsedMilliseconds} ms');
     if ((op == 'probeSource' || op == 'probeAccount') &&
@@ -1057,7 +1142,18 @@ bool _privateOperation(String op) => const {
   'fields',
   'logout',
   'probeAccount',
+  'settingAction',
 }.contains(op);
+
+String _dailyGate(Directory session) => 'eh2pdf.daily.${_hash(session.path)}';
+final _sourceLaunchId = const Uuid().v4();
+
+void _releaseDaily(Directory session, SendPort? owner) {
+  final gate = _dailyGate(session);
+  if (owner != null && IsolateNameServer.lookupPortByName(gate) == owner) {
+    IsolateNameServer.removePortNameMapping(gate);
+  }
+}
 
 Future<dynamic> _invokeSource(
   String root,
@@ -1069,6 +1165,8 @@ Future<dynamic> _invokeSource(
   Map<String, Object?> taskSettings = const {},
   void Function(int, int)? progress,
   void Function(int)? onBytes,
+  void Function(String)? onMessage,
+  VeneraSettingDialog? onDialog,
 }) async {
   final base = Directory(root);
   final generation = _accountGeneration(base, s, allowDisabled: op == 'logout');
@@ -1078,6 +1176,7 @@ Future<dynamic> _invokeSource(
   Timer? timer, deadline;
   SendPort? control;
   Object? interrupted;
+  var openDialogs = 0;
   void abort(Object error) {
     if (result.isCompleted || interrupted != null) return;
     interrupted = error;
@@ -1089,7 +1188,33 @@ Future<dynamic> _invokeSource(
 
   void heartbeat() {
     timer?.cancel();
-    timer = Timer(idle, () => abort(TimeoutException('图源响应超时')));
+    if (openDialogs == 0 && !result.isCompleted && interrupted == null) {
+      timer = Timer(idle, () => abort(TimeoutException('图源响应超时')));
+    }
+  }
+
+  Future<void> choose(List event) async {
+    final reply = event[4] as SendPort;
+    openDialogs++;
+    heartbeat();
+    try {
+      final index = interrupted == null
+          ? await onDialog?.call(
+              event[1],
+              event[2],
+              (event[3] as List)
+                  .map((a) => Map<String, String>.from(a as Map))
+                  .toList(),
+            )
+          : null;
+      reply.send(interrupted == null ? index : null);
+    } catch (e) {
+      abort(e);
+      reply.send(null);
+    } finally {
+      openDialogs--;
+      heartbeat();
+    }
   }
 
   final sub = port.listen((event) {
@@ -1110,6 +1235,28 @@ Future<dynamic> _invokeSource(
         if (interrupted == null) onBytes?.call(event[1]);
       case 'heartbeat':
         break;
+      case 'dailyFinished':
+        _releaseDaily(sessionDir, control);
+      case 'dailyNotice':
+        try {
+          if (interrupted == null &&
+              _accountGeneration(base, s) == generation &&
+              _activeSession(_profileLocation(base, s)).path ==
+                  sessionDir.path) {
+            IsolateNameServer.lookupPortByName(VeneraLibrary._noticePort)
+                ?.send((source: s, message: event[1] as String));
+          }
+        } on StateError {
+          // The profile was removed or disabled while its daily request was in flight.
+        }
+      case 'settingMessage':
+        try {
+          if (interrupted == null) onMessage?.call(event[1] as String);
+        } catch (e) {
+          abort(e);
+        }
+      case 'settingDialog':
+        unawaited(choose(event));
       case 'diagnostic':
         final data = event[1] as Map;
         if (Diagnostics.accepts?.call(data['level'] as String) != false) {
@@ -1175,6 +1322,7 @@ Future<dynamic> _invokeSource(
         CredentialVault.isolateKey,
         onBytes != null,
         Diagnostics.sink != null,
+        _sourceLaunchId,
       ],
       onError: port.sendPort,
       onExit: port.sendPort,
@@ -1193,6 +1341,7 @@ Future<dynamic> _invokeSource(
     await sub.cancel();
     port.close();
     worker?.kill(priority: Isolate.immediate);
+    _releaseDaily(sessionDir, control);
   }
 }
 
@@ -1215,11 +1364,34 @@ Future<void> _sourceWorker(List request) async {
     allowDisabled: request[2] == 'logout',
   );
   runtime.host.operation = request[2] as String;
+  runtime.host.launchId = request[13] as String;
   final control = ReceivePort();
+  final interrupted = Completer<void>();
+  runtime.host.claimDaily = () => IsolateNameServer.registerPortWithName(
+    control.sendPort,
+    _dailyGate(runtime.host.dir),
+  );
+  runtime.host.onDailyFinished = () => port.send(['dailyFinished', null]);
+  runtime.host.onDailyNotice = (message) => port.send(['dailyNotice', message]);
+  if (request[2] == 'settingAction') {
+    runtime.host.onSettingMessage = (message) =>
+        port.send(['settingMessage', message]);
+    runtime.host.onSettingDialog = (title, content, actions) async {
+      final reply = ReceivePort();
+      try {
+        port.send(['settingDialog', title, content, actions, reply.sendPort]);
+        return await Future.any<int?>([
+          reply.first.then((choice) => choice as int?),
+          interrupted.future.then((_) => null),
+        ]);
+      } finally {
+        reply.close();
+      }
+    };
+  }
   if (request[2] == 'pageCount') {
     runtime.host.onCountProgress = () => port.send(['heartbeat', null]);
   }
-  final interrupted = Completer<void>();
   control.listen((_) {
     runtime.host.stop();
     if (!interrupted.isCompleted) interrupted.complete();
@@ -1287,7 +1459,7 @@ Future<void> _sourceWorker(List request) async {
     response = [
       'result',
       await Future.any([
-        run(),
+        run().whenComplete(runtime.finishDailyWork),
         interrupted.future.then((_) => throw StateError('已取消')),
       ]),
     ];

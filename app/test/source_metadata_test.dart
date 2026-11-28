@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,6 +18,9 @@ void main() {
   late HttpServer server;
   late String root;
   final received = <String, List<String>>{};
+  final dailyAccounts = <String?>[];
+  var signResult = 0;
+  Completer<void>? dailyStarted, finishDaily;
 
   void cache(String url, String version, String js) {
     final scripts = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
@@ -43,6 +47,8 @@ void main() {
     <div id="taglist"><div id="td_artist:Ada_Lin" class="gt tup" style="color:#123456;background-color:#aabbcc"><a href="/tag/artist:Ada_Lin">Ada Lin</a></div>
     ${galleryTags.map((t) => '<div id="td_$t"><a href="/tag/$t">$t</a></div>').join()}</div>
   ''';
+  String? encounterHref;
+  var newsChallenge = false;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('source-preview-');
@@ -50,6 +56,11 @@ void main() {
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     root = 'http://127.0.0.1:${server.port}';
     received.clear();
+    dailyAccounts.clear();
+    encounterHref = null;
+    newsChallenge = false;
+    signResult = 0;
+    dailyStarted = finishDaily = null;
     server.listen((req) async {
       final path = req.uri.path;
       (received[path] ??= []).add(req.headers.value('cookie') ?? '');
@@ -80,6 +91,11 @@ void main() {
         );
       } else if (path.startsWith('/g/42/')) {
         res.write(galleryHtml);
+        if (encounterHref != null) {
+          res.write(
+            '<div id="eventpane"><div><a href="$encounterHref">event</a></div></div>',
+          );
+        }
       } else if (path.startsWith('/g/43/')) {
         res.write('<title>Login required</title><p>Please sign in</p>');
       } else if (path.startsWith('/g/44/')) {
@@ -101,6 +117,23 @@ void main() {
         } else {
           res.add(plain);
         }
+      } else if (path == '/daily-submit') {
+        dailyAccounts.add(req.headers.value('authorization'));
+        if (dailyStarted?.isCompleted == false) dailyStarted!.complete();
+        await finishDaily?.future;
+        res.write(jsonEncode({'errno': signResult, 'msg': '签到完成'}));
+      } else if (path == '/daily-record') {
+        res.write('{"daily_id":12}');
+      } else if (path == '/daily-search') {
+        res.write('{"data":{"list":[]}}');
+      } else if (path == '/dawn-news') {
+        res.write(
+          newsChallenge ? '<title>Just a moment</title>' : '<div id="newsouter"></div><div id="eventpane"><div><p>Dawn</p><p>Fixture dawn reward</p></div></div>',
+        );
+      } else if (path == '/mirror-list') {
+        res.write(
+          '<a href="https://first.example.test">1</a><a href="https://second.example.test">2</a>',
+        );
       } else if (path == '/private') {
         if (!req.cookies.any((c) => c.name == 'user' && c.value == 'A')) {
           res.statusCode = 401;
@@ -629,6 +662,222 @@ void main() {
 
   final officialScripts =
       Platform.environment['EH2PDF_VENERA_TEST_LOGIN_SOURCES'];
+
+  VeneraSource withOfficialScript(String id, String transport) {
+    final url = Uri.parse(defaultVeneraIndex).resolve('$id.js').toString();
+    final script = File(p.join(officialScripts!, '$id.js')).readAsStringSync();
+    cache(url, 'daily-fixture', '$script\n$transport');
+    return VeneraSource(id, id, 'daily-fixture', url);
+  }
+
+  test('official Zaimanhua waits for check-in, retries a business error and isolates concurrent accounts', () async {
+    final s = withOfficialScript('zaimanhua', '''
+      const send = Network.sendRequest.bind(Network);
+      Network.sendRequest = (method,url,...rest) => send(method,
+        url.endsWith('/task/sign_in') ? '$root/daily-submit' : '$root/daily-search',...rest);
+      const init = Zaimanhua.prototype.init;
+      Zaimanhua.prototype.init = function(){
+        init.call(this); this.account.login = name=>this.saveData('token',name);
+      };
+    ''');
+    final a = s, b = s.withProfile('B');
+    await library.addProfile(s, 'B');
+    await library.saveSettings(a, {'signTask': true});
+    await library.search(a, 'guest', 1);
+    expect(dailyAccounts, isEmpty);
+    await library.login(a, ['A', 'fixture']);
+    await library.login(b, ['B', 'fixture']);
+    await library.saveSettings(b, {'signTask': false});
+    await library.search(b, 'disabled', 1);
+    expect(dailyAccounts, isEmpty);
+    await library.testSource(a);
+    expect(dailyAccounts, isEmpty);
+    signResult = 7;
+    await library.search(a, 'denied', 1);
+    expect(dailyAccounts, ['Bearer A']);
+    signResult = 0;
+    dailyStarted = Completer<void>();
+    finishDaily = Completer<void>();
+    addTearDown(() {
+      if (!finishDaily!.isCompleted) finishDaily!.complete();
+    });
+    final first = library.search(a, 'first', 1);
+    await dailyStarted!.future.timeout(const Duration(seconds: 5));
+    await library.search(a, 'second', 1);
+    expect(dailyAccounts, ['Bearer A', 'Bearer A']);
+    await library.saveSettings(b, {'signTask': true});
+    final other = library.search(b, 'separate', 1);
+    finishDaily!.complete();
+    await Future.wait([first, other]);
+    await library.search(a, 'again', 1);
+    await library.search(b, 'again', 1);
+    expect(dailyAccounts, ['Bearer A', 'Bearer A', 'Bearer B']);
+  }, skip: sdk == null || officialScripts == null);
+
+  test(
+    'official JM manual and automatic check-in share the account date',
+    () async {
+      final s = withOfficialScript('jm', '''
+      JM.prototype.init = function(){
+        this.account.login = name => this.saveData('uid',name);
+        this.search = {load:()=>{this.getApiHeaders(1); return {comics:[],maxPage:1};}};
+      };
+      JM.prototype.get = async function(){this.getApiHeaders(1); return (await Network.get('$root/daily-record')).body;};
+      JM.prototype.post = async function(){this.getApiHeaders(1); return (await Network.post('$root/daily-submit')).body;};
+    ''');
+      final fields = await library.sourceSettings(s);
+      expect(fields['dailyCheckInTask']['title'], '每日自动签到');
+      expect(fields['dailyCheckIn']['buttonText'], '签到');
+      final messages = <String>[];
+      Future<void> manual() => library.runSettingAction(
+        s,
+        'dailyCheckIn',
+        onMessage: messages.add,
+        onDialog: (_, _, _) async => null,
+      );
+      await expectLater(manual(), throwsStateError);
+      expect(dailyAccounts, isEmpty);
+      await library.login(s, ['A', 'fixture']);
+      await library.search(s, 'disabled', 1);
+      expect(dailyAccounts, isEmpty);
+      await manual();
+      expect(messages.last, '签到完成');
+      await library.saveSettings(s, {'dailyCheckInTask': true});
+      await library.search(s, 'already', 1);
+      await expectLater(manual(), throwsStateError);
+      expect(dailyAccounts, hasLength(1));
+      await library.logout(s);
+      await library.login(s, ['new', 'fixture']);
+      await library.search(s, 'auto', 1);
+      expect(dailyAccounts, hasLength(2));
+    },
+    skip: sdk == null || officialScripts == null,
+  );
+
+  test('official EH dawn event completes after a result and uses its UTC day stamp', () async {
+    final s = withOfficialScript('ehentai', '''
+      Ehentai.prototype.init = function(){
+        this.account.login=()=>true;
+        this.search={load:()=>{this.checkEHEvent();return {comics:[],maxPage:1};}};
+      };
+      const get = Network.get.bind(Network);
+      Network.get = (url,headers)=>get('$root/dawn-news',headers);
+    ''');
+    final messages = <String>[];
+    final subscription = library.dailyNotices.listen((notice) {
+      expect(notice.source.profileId, s.profileId);
+      messages.add(notice.message);
+    });
+    addTearDown(subscription.cancel);
+    await library.search(s, 'guest', 1);
+    await library.login(s, ['fixture', 'fixture']);
+    await library.search(s, 'disabled', 1);
+    expect(received['/dawn-news'], isNull);
+    await library.saveSettings(s, {'ehevent': true});
+    newsChallenge = true;
+    await library.search(s, 'challenge', 1);
+    expect(messages, isEmpty);
+    newsChallenge = false;
+    await library.search(s, 'a', 1);
+    await library.search(s, 'b', 1);
+    expect(received['/dawn-news'], hasLength(2));
+    expect(messages, ['Fixture dawn reward']);
+  }, skip: sdk == null || officialScripts == null);
+
+  test(
+    'official WNACG mirror choices survive worker restart only after Apply',
+    () async {
+      final s = withOfficialScript('wnacg', '''
+      const request = Network.fetchBytes.bind(Network);
+      Network.fetchBytes = (method,url,...args)=>request(method,'$root/mirror-list',...args);
+    ''');
+      await library.saveSettings(s, {'refreshDomainsOnStart': false});
+      Future<List> options() async =>
+          (await library.sourceSettings(s))['domainSelection']['options']
+              as List;
+      Future<void> refresh(int choice) => library.runSettingAction(
+        s,
+        'refreshDomains',
+        onMessage: (_) {},
+        onDialog: (_, _, actions) async {
+          expect(actions, hasLength(2));
+          return choice;
+        },
+      );
+      expect(await options(), hasLength(1));
+      await refresh(0);
+      expect(await options(), hasLength(1));
+      await refresh(1);
+      expect((await options()).last['text'], 'second.example.test');
+      await library.saveSettings(s, {'domainSelection': '2'});
+      expect(
+        Uri.parse(await library.webLoginUrl(s)).host,
+        'second.example.test',
+      );
+      expect(received['/mirror-list'], hasLength(2));
+      final b = s.withProfile('B');
+      await library.addProfile(s, 'B');
+      expect(
+        (await library.settings(b))['domainSelection']['options'],
+        hasLength(1),
+      );
+      expect(
+        (await library.sourceSettings(b))['domainSelection']['options'],
+        hasLength(3),
+      );
+      await library.sourceSettings(b);
+      expect(received['/mirror-list'], hasLength(3));
+    },
+    skip: sdk == null || officialScripts == null,
+  );
+
+  test('official EH encounter appears only for a permitted gallery event and a signed-in opted-in account', () async {
+    await Config(settings: AppSettings(globalProxy: root)).save();
+    final s = withOfficialScript('ehentai', '''
+      const get = Network.get.bind(Network);
+      Network.get = (url,headers)=>get(url.replace(/^https:/,'http:'),headers);
+      Ehentai.prototype.init = function(){this.account.login=()=>true;};
+    ''');
+    Future<VeneraDetails> read() => library.detailsById(s, '42/0123456789');
+    encounterHref = 'https://hentaiverse.org/?s=Battle';
+    await library.saveSettings(s, {'hvevent': true});
+    expect((await read()).encounterUrl, isNull);
+    await library.login(s, ['fixture', 'fixture']);
+    final details = await read();
+    expect(
+      details
+          .withFallback(const VeneraBook('42', 'book'))
+          .encounterUrl
+          .toString(),
+      encounterHref,
+    );
+    encounterHref = 'https://hentaiverse.org.other.example/?s=Battle';
+    expect((await read()).encounterUrl, isNull);
+    encounterHref = 'https://alt.hentaiverse.org/';
+    await library.saveSettings(s, {'hvevent': false});
+    expect((await read()).encounterUrl, isNull);
+  }, skip: sdk == null || officialScripts == null);
+
+  test('Happy uses its original-image switch on home and keeps reader-only comment settings out of this app', () async {
+    final s = withOfficialScript('happy', '');
+    final quality = (await library.capabilities(s)).quality!;
+    expect(quality.key, 'originalImage');
+    expect(quality.options.map((o) => o.value), [false, true]);
+    await library.saveSettings(s, {'originalImage': true});
+    expect((await library.capabilities(s)).quality!.value, true);
+    expect(
+      (await library.sourceSettings(s)).keys,
+      unorderedEquals(['cacheTTL', 'wipeCache']),
+    );
+    final messages = <String>[];
+    await library.runSettingAction(
+      s,
+      'wipeCache',
+      onDialog: (_, _, _) async => null,
+      onMessage: messages.add,
+    );
+    expect(messages, ['已清除全部缓存']);
+  }, skip: sdk == null || officialScripts == null);
   for (final key in ['hitomi', 'jcomic']) {
     test('$key downloads every page in the reader in a fresh worker', () async {
       final url = Uri.parse(defaultVeneraIndex).resolve('$key.js').toString();

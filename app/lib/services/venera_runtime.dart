@@ -31,6 +31,7 @@ class _Runtime {
   final Directory root;
   final VeneraSource source;
   final _Host host;
+  bool _hasDailyWork = false;
   late final vm = FlutterQjs(
     timeout: 5000,
     memoryLimit: 96 << 20,
@@ -99,7 +100,7 @@ class _Runtime {
     if (name == null) throw const FormatException('未找到 ComicSource 类');
     vm.evaluate(
       'const officialGallery = ${source.isEhGallery}, officialPicacg = ${source.isOfficialPicacg}, '
-      'publicFavoriteFolders = ${source.hasPublicFavoriteFolders};\n$_bridge\n;void 0;',
+      'publicFavoriteFolders = ${source.hasPublicFavoriteFolders}, officialHappy = ${source._official('happy')};\n$_bridge\n;void 0;',
     );
     vm.evaluate(
       '(() => {\n${scripts.last}\n;globalThis.__source = new $name();})(); void 0;',
@@ -127,6 +128,26 @@ class _Runtime {
         'preserveListCounts(__source,"num_pages"); preserveHcomicCounts(__source); void 0;',
       );
     }
+    final daily = source._official('jm')
+        ? 'dailyCheckIn'
+        : source._official('zaimanhua')
+        ? 'signTask'
+        : source.isEhGallery
+        ? 'checkEHEvent'
+        : null;
+    if (daily != null) {
+      _hasDailyWork =
+          vm.evaluate(
+            'installDailyTask(__source, ${jsonEncode(daily)}, ${jsonEncode(host.operation)})',
+          ) ==
+          true;
+    }
+    if (source.isOfficialWnacg || source._official('jm')) {
+      vm.evaluate(
+        'restoreMirrorSettings(__source, ${source.isOfficialWnacg}, '
+        '${jsonEncode(host.launchId)}); void 0;',
+      );
+    }
     final catalog = Uri.parse(defaultVeneraIndex);
     final scriptUrl = veneraFetchUrl(source.scriptUrl);
     if (source.key == 'nhentai' &&
@@ -144,6 +165,10 @@ class _Runtime {
     );
     if (host.folderReadFailure case final failure?) throw failure;
     return json == null ? null : jsonDecode(json);
+  }
+
+  Future<void> finishDailyWork() async {
+    if (_hasDailyWork && !host.stopped) await vm.evaluate('dailyWork');
   }
 
   Future<List<String>> download(
@@ -251,6 +276,121 @@ class _Runtime {
 const _bridge = r'''
 const sdkFetchBytes = Network.fetchBytes, sdkSendMessage = globalThis.sendMessage;
 let wnacgBrowser = false;
+
+// Prime keeps one instance alive. Here search, details and download may each
+// run in their own isolate, even concurrently for the same signed-in account.
+let dailyWork;
+let prepareMirrorSettings;
+function installDailyTask(source, name, operation) {
+  const original = source[name];
+  if (typeof original !== 'function') return false;
+  const setting = {dailyCheckIn:'dailyCheckInTask', signTask:'signTask', checkEHEvent:'ehevent'}[name];
+  const automatic = ['search','favorites','favoriteFolders','details','pages','download','pageCount','archives','archiveUrl'].includes(operation);
+  if (name === 'signTask') {
+    // This source records the date on HTTP 200 before checking its business
+    // result. Reject that one response before it can suppress a later retry.
+    const post = Network.post;
+    Network.post = async function(url, ...args) {
+      const response = await post.call(this, url, ...args);
+      if (url === 'https://i.zaimanhua.com/lpi/v1/task/sign_in' &&
+          (response.status !== 200 || ![0,'0'].includes(JSON.parse(response.body).errno))) {
+        throw Error('签到未获图源确认');
+      }
+      return response;
+    };
+  } else if (name === 'checkEHEvent') {
+    // A challenge can be returned as HTTP 200. Only a news/event document
+    // may advance the source's UTC day stamp.
+    const get = Network.get;
+    Network.get = async function(url,...args) {
+      const response = await get.call(this,url,...args);
+      if (url === 'https://e-hentai.org/news.php') {
+        if (response.status !== 200) throw Error('黎明事件请求失败');
+        const doc = new HtmlDocument(response.body);
+        try {
+          if (!doc.querySelector('#newsouter, #eventpane')) throw Error('站点未返回新闻页');
+        } finally { doc.dispose(); }
+      }
+      return response;
+    };
+  }
+  let attempted = false;
+  let messages;
+  const showMessage = UI.showMessage;
+  UI.showMessage = message => {
+    if (messages) messages.push(settingText(source,message));
+    else showMessage(message);
+  };
+  source[name] = function(...args) {
+    const manual = name === 'dailyCheckIn' && args[0] !== true && operation === 'settingAction';
+    if (!manual && (!automatic || !this.isLogged || !this.loadSetting(setting))) return;
+    if (attempted || !sdkSendMessage({method:'claim_daily'})) {
+      if (manual) throw Error('此账号的签到正在进行中');
+      return;
+    }
+    attempted = true;
+    if (!manual) messages = [];
+    const work = Promise.resolve().then(() => original.apply(this,args));
+    dailyWork = work.then(() => {
+      for (const message of messages ?? []) sdkSendMessage({method:'daily_notice',message});
+    }, () => {
+      if (!manual) sdkSendMessage({method:'daily_failure'});
+    }).finally(() => { messages = null; sdkSendMessage({method:'daily_finished'}); });
+    return manual ? work : dailyWork;
+  };
+  return true;
+}
+
+function restoreMirrorSettings(source, wnacg, launch) {
+  const update = wnacg ? 'overwriteDomains' : 'overwriteApiDomains';
+  const refresh = wnacg ? 'refreshDomains' : 'refreshApiDomains';
+  if (typeof source[update] !== 'function' || typeof source[refresh] !== 'function') return;
+  const originalUpdate = source[update].bind(source), originalRefresh = source[refresh].bind(source);
+  if (!wnacg) {
+    // JM's logout passes mirror hostnames to the SDK's URL-based cookie API.
+    const clear = Network.deleteCookies.bind(Network);
+    Network.deleteCookies = url => clear(/^[a-z0-9.-]+$/i.test(url) ? 'https://'+url+'/' : url);
+  }
+  const key = '_eh2pdf_mirrors_v1';
+  const saved = source.loadData(key);
+  const domains = saved?.domains ?? source.constructor.fallbackServers;
+  if (Array.isArray(domains) && domains.length) originalUpdate(domains);
+  source[update] = function(domains) {
+    originalUpdate(domains);
+    if (domains?.length) this.saveData(key,{domains,launch});
+  };
+  source[refresh] = function(manual) {
+    if (!manual && this.loadData(key)?.launch === launch) return;
+    return originalRefresh(manual);
+  };
+  prepareMirrorSettings = async () => {
+    if (wnacg && !saved?.domains?.length && source.loadSetting('refreshDomainsOnStart')) {
+      await source[refresh](false);
+    }
+  };
+  if (!wnacg && typeof source.refreshImgUrl === 'function' && typeof source.overwriteImgUrl === 'function') {
+    const stream = source.loadSetting('imageStream');
+    const imageKey = '_eh2pdf_jm_image_' + stream;
+    const image = source.loadData(imageKey);
+    const apply = source.overwriteImgUrl.bind(source), fetch = source.refreshImgUrl.bind(source);
+    if (image?.url) apply(image.url);
+    source.overwriteImgUrl = url => { apply(url); if (url) source.saveData(imageKey,{url,launch}); };
+    let pending;
+    source.refreshImgUrl = manual => {
+      if (!manual && image?.launch === launch) return;
+      pending = Promise.resolve(fetch(manual));
+      pending.catch(() => {}); // init() below owns the source's detached promise.
+      return pending;
+    };
+    const init = source.init?.bind(source);
+    source.init = async () => {
+      await init?.();
+      // The source has a fallback CDN. A failed discovery must not prevent a
+      // search or download from using a cached (or built-in) endpoint.
+      if (pending) await pending.catch(() => {});
+    };
+  }
+}
 
 // Older official scripts POST two fields and cannot present the site's captcha.
 function installWnacgBrowser(source) {
@@ -390,6 +530,12 @@ function preserveHcomicCounts(source) {
 class GalleryAccessError extends Error {}
 
 function installGalleryFallback(source) {
+  // The encounter is carried with this gallery's details. Background metadata
+  // refreshes must never present a dialog or launch a link.
+  const showDialog = UI.showDialog;
+  UI.showDialog = (title,...rest) => {
+    if (title !== 'HentaiVerse') return showDialog(title,...rest);
+  };
   // The catalog's empty-page handler deletes EX cookies and copies EH's jar
   // over them. Login and the HTTP handoff already establish the profile's
   // session. A failed list request must not discard its site-issued igneous.
@@ -585,13 +731,28 @@ const qualityNames = new Set(['imagequality','quality','imageresolution','resolu
   '圖片品質','圖片質量','畫質','解析度']);
 
 function isQuality(key, field) {
-  return field.type === 'select' && [key,field.title].some(name =>
+  return field.type === 'select' && [key,field.title,field.originalTitle].some(name =>
     qualityNames.has(String(name).toLowerCase().replace(/[\s_-]/g,'')));
+}
+
+function settingText(source, value) {
+  const text = String(value ?? '');
+  for (const locale of chineseLocales) {
+    const translated = source.translation?.[locale]?.[text];
+    if (typeof translated === 'string' && translated.length) return translated;
+  }
+  return text;
 }
 
 function settingsFor(source) {
   const settings = {};
   for (const [key, field] of entries(source.settings)) {
+    if (!field || typeof field !== 'object') continue;
+    const title = settingText(source, field.title || key);
+    if (field.type === 'callback' && typeof field.callback === 'function') {
+      settings[key] = {title, type:'callback', buttonText:settingText(source,field.buttonText || title)};
+      continue;
+    }
     if (!['input', 'switch', 'select'].includes(field.type)) continue;
     const seen = new Set();
     const options = [];
@@ -599,14 +760,15 @@ function settingsFor(source) {
       const value = typeof option === 'object' && option !== null ? option.value : option;
       if (!['string','number','boolean'].includes(typeof value) || seen.has(value)) continue;
       seen.add(value);
-      options.push({value, text:String(option?.text ?? option?.title ?? value)});
+      options.push({value, text:settingText(source,option?.text ?? option?.title ?? value)});
     }
     if (isQuality(key,field) && options.length < 2) continue;
     let value = source.loadSetting(key);
     if (field.type === 'select' && !seen.has(value)) {
       value = seen.has(field.default) ? field.default : options[0]?.value;
     }
-    settings[key] = {title:field.title || key, type:field.type, value, options};
+    settings[key] = {title, originalTitle:field.title, type:field.type, value:value ?? (field.type === 'input' ? '' : value), options,
+      ...(field.type === 'input' && typeof field.validator === 'string' ? {validator:field.validator} : {})};
   }
   return settings;
 }
@@ -615,12 +777,54 @@ function qualityField(settings) {
   for (const [key,field] of Object.entries(settings)) {
     if (isQuality(key,field)) return {key,...field};
   }
+  if (officialHappy && settings.originalImage?.type === 'switch') {
+    return {key:'originalImage',...settings.originalImage,options:[{value:false,text:'网页画质'},{value:true,text:'原图画质'}]};
+  }
   return null;
 }
 
 function sourceSettings(settings, quality = qualityField(settings)) {
   if (quality) delete settings[quality.key];
+  // This application has no comment reader. Keep the saved source value for
+  // script compatibility without presenting a control that cannot affect a task.
+  if (officialHappy) delete settings.commentOrder;
   return settings;
+}
+
+async function runSettingAction(source, key) {
+  const field = source.settings?.[key];
+  if (field?.type !== 'callback' || typeof field.callback !== 'function') throw Error('图源未提供该操作');
+  const dialogs = [];
+  const translate = text => settingText(source,text);
+  UI.showMessage = text => sdkSendMessage({method:'UI',function:'showMessage',message:translate(text)});
+  UI.showDialog = (title, content, actions = []) => {
+    const work = (async () => {
+      const index = await sdkSendMessage({method:'setting_dialog',title:translate(title),content:translate(content),
+        actions:actions.map(a => ({text:translate(a.text),style:String(a.style ?? 'text')}))});
+      if (Number.isInteger(index) && index >= 0 && index < actions.length) await actions[index].callback?.();
+    })();
+    dialogs.push(work);
+    work.catch(() => {}); // The callback may return void. The owner awaits it below.
+    return work;
+  };
+  // Some settings launch Network.get(...).then(...) and return void. Keep
+  // their network continuations alive, including follow-up requests/dialogs.
+  const network = new Set();
+  for (const name of ['get','post','put','patch','delete','fetchBytes','sendRequest']) {
+    const original = Network[name];
+    Network[name] = function(...args) {
+      const request = Promise.resolve(original.apply(this,args));
+      network.add(request);
+      const settled = () => network.delete(request);
+      request.then(settled,settled);
+      return request;
+    };
+  }
+  await field.callback();
+  while (dialogs.length || network.size) {
+    await Promise.all([...dialogs.splice(0),Promise.allSettled([...network])]);
+  }
+  return true;
 }
 
 function capabilities(s) {
@@ -739,7 +943,9 @@ async function bookDetails(comic, input, linkHost, countOnly = false) {
         tags:{[String(id)]:bookMetadata(book).tags}}))[id];
     }
   }
-  return [String(id), defaultTitle(book,id), chapters, bookMetadata(book, page ?? {}, true)];
+  const encounter = officialGallery && !countOnly && __source.isLogged && __source.loadSetting('hvevent')
+    ? page?.encounterUrl : null;
+  return [String(id), defaultTitle(book,id), chapters, bookMetadata(book, page ?? {}, true), encounter ?? null];
 }
 
 async function chapterPageCount(comic,id,chapter) {
@@ -844,7 +1050,16 @@ async function runSource(operation, args) {
     url:web?.url, fields:account?.loginWithCookies?.validate ? account.loginWithCookies.fields : null,
   };
   if (operation === 'settings') return settingsFor(source);
-  if (operation === 'sourceSettings') return sourceSettings(settingsFor(source));
+  if (operation === 'sourceSettings') {
+    await prepareMirrorSettings?.();
+    return sourceSettings(settingsFor(source));
+  }
+  if (operation === 'settingAction') {
+    // JM/WNACG mirror actions use their restored routes and ask before applying.
+    // Running their startup refresh here would bypass that confirmation.
+    if (!prepareMirrorSettings) await source.init?.();
+    return runSettingAction(source,args[0]);
+  }
   if (operation === 'formatSearchTag') {
     const [namespace, tag] = args;
     const search = source.search;

@@ -242,6 +242,82 @@ class Fixture extends ComicSource {
     return VeneraSource(key, key, '1', url);
   }
 
+  test('source settings execute only the chosen callback and keep drafts private to that action', () async {
+    await seedSdk();
+    final s = seedSource('actions', '''
+      translation={zh_CN:{Run:'运行',Apply:'应用',Test:'测试'}};
+      settings={
+        code:{type:'input',title:'编号',default:'A1',validator:'^[A-Z][0-9]+\$'},
+        enabled:{type:'switch',default:true}, amount:{type:'select',default:0,options:[0,2]},
+        action:{type:'callback',title:'Test',buttonText:'Run',callback:()=>{
+          UI.showDialog('Test','Choose',[{text:'Cancel'}, {text:'Apply',style:'filled',callback:()=>{
+            Network.get('$root/current').then(()=>{this.saveData('result',this.loadSetting('code'));
+              UI.showMessage(String(this.loadSetting('amount')));});
+          }}]);
+        }}
+      };
+      comic={loadInfo:()=>({title:this.loadData('result')??'empty'})};
+    ''');
+    final fields = await library.sourceSettings(s);
+    expect(fields['action'], {
+      'type': 'callback',
+      'title': '测试',
+      'buttonText': '运行',
+    });
+    expect(fields['amount']['value'], 0);
+    expect(fields['code']['validator'], r'^[A-Z][0-9]+$');
+    await expectLater(
+      library.saveSettings(s, {'enabled': false, 'code': 'secret'}),
+      throwsFormatException,
+    );
+    await expectLater(
+      library.saveSettings(s, {'action': true}),
+      throwsFormatException,
+    );
+    expect((await library.settings(s))['enabled']['value'], true);
+    final messages = <String>[];
+    Future<void> invoke(int? selected) => library.runSettingAction(
+      s,
+      'action',
+      values: {'code': 'D2', 'amount': 2},
+      onMessage: messages.add,
+      onDialog: (title, content, actions) async {
+        expect(title, '测试');
+        expect(content, 'Choose');
+        expect(actions.last, {'text': '应用', 'style': 'filled'});
+        return selected;
+      },
+    );
+    await invoke(null);
+    await invoke(0);
+    expect(messages, isEmpty);
+    expect((await library.detailsById(s, '1')).title, 'empty');
+    await invoke(1);
+    expect(messages, ['2']);
+    expect((await library.detailsById(s, '1')).title, 'D2');
+    expect((await library.settings(s))['code']['value'], 'A1');
+
+    final cancel = CancelToken(),
+        shown = Completer<void>(),
+        choice = Completer<int?>();
+    final pending = library.runSettingAction(
+      s,
+      'action',
+      cancel: cancel,
+      onMessage: messages.add,
+      onDialog: (_, _, _) {
+        shown.complete();
+        return choice.future;
+      },
+    );
+    await shown.future;
+    final stopped = expectLater(pending, throwsA(isA<DioException>()));
+    cancel.cancel();
+    await stopped;
+    choice.complete(1);
+    expect(messages, ['2']);
+  }, skip: sdk == null);
+
   test(
     'Android WebView merges HttpOnly cookies and isolates malformed attributes',
     () {

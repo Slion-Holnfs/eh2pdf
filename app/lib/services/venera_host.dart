@@ -67,6 +67,11 @@ class _Host {
   PicacgLoginException? picacgLoginError;
   void Function()? onCountProgress;
   void Function(int)? onDownloadChunk;
+  bool Function()? claimDaily;
+  void Function()? onDailyFinished;
+  void Function(String)? onDailyNotice;
+  void Function(String)? onSettingMessage;
+  VeneraSettingDialog? onSettingDialog;
   late Map? _wnacgBrowserAgent =
       _read(_slot(dir, 'data', '_wnacgAgent')) as Map?;
   final Directory dir, settingsDir;
@@ -93,6 +98,7 @@ class _Host {
   }
 
   String operation = 'thumbnail';
+  late String launchId;
   Object? folderReadFailure;
   String get _logScope => source == null ? 'venera' : 'venera/${source!.key}';
   bool stopped = false;
@@ -156,6 +162,38 @@ class _Host {
   dynamic _dispatch(Map m) {
     File slot(String type, String key) => _slot(dir, type, key);
     switch (m['method']) {
+      case 'claim_daily':
+        checkSession();
+        return claimDaily?.call() ?? false;
+      case 'daily_failure':
+        Diagnostics.log('warning', _logScope, '每日任务未完成，将在下次使用图源时重试');
+        return null;
+      case 'daily_finished':
+        onDailyFinished?.call();
+        return null;
+      case 'daily_notice':
+        checkSession();
+        if (source?.isEhGallery == true ||
+            source?._official('jm') == true ||
+            source?._official('zaimanhua') == true) {
+          final text = (m['message'] as String).trim();
+          if (text.isNotEmpty) {
+            onDailyNotice?.call(text);
+            Diagnostics.log('info', _logScope, '图源已返回每日任务通知');
+          }
+        }
+        return null;
+      case 'setting_dialog':
+        checkSession();
+        final show = onSettingDialog;
+        if (show == null) throw StateError('当前操作无法显示图源对话框');
+        return show(
+          m['title'] as String,
+          m['content'] as String,
+          (m['actions'] as List)
+              .map((a) => Map<String, String>.from(a as Map))
+              .toList(),
+        );
       case 'count_progress':
         onCountProgress?.call();
         return null;
@@ -346,11 +384,12 @@ class _Host {
       case 'image':
         return _image(m);
       case 'UI':
-        if ({
-          'showMessage',
-          'showLoading',
-          'cancelLoading',
-        }.contains(m['function'])) {
+        if (m['function'] == 'showMessage') {
+          onSettingMessage?.call(m['message'].toString());
+          return null;
+        }
+        if (m['function'] == 'showLoading' ||
+            m['function'] == 'cancelLoading') {
           return 0;
         }
         throw UnsupportedError('此图源需要交互窗口 (${m['function']})');
@@ -1016,6 +1055,10 @@ class _Host {
 
 class _Html {
   _Html(this.doc);
+  static final _nthChild = RegExp(
+    r':nth-child\(\s*(\d+)\s*\)$',
+    caseSensitive: false,
+  );
   final Document doc;
   final nodes = <Node>[];
   int? add(Node? n) {
@@ -1026,6 +1069,30 @@ class _Html {
 
   dynamic access(Map m) {
     final op = m['function'], q = m['query'];
+    // package:html 0.15 counts text/comment nodes and uses a zero-based
+    // index for numeric :nth-child. CSS counts only element siblings from 1.
+    if (q is String && q.endsWith(')') && !q.contains(',')) {
+      final nth = _nthChild.firstMatch(q);
+      if (nth != null) {
+        var selector = q.substring(0, nth.start);
+        if (selector.isEmpty || RegExp(r'[\s>+~]$').hasMatch(selector))
+          selector += '*';
+        final candidates = op == 'querySelector' || op == 'querySelectorAll'
+            ? doc.querySelectorAll(selector)
+            : (nodes[m['key']] as Element).querySelectorAll(selector);
+        final index = int.tryParse(nth[1]!) ?? 0;
+        final matches = candidates.where((e) {
+          final siblings = e.parentNode?.children;
+          return siblings != null &&
+              index > 0 &&
+              index <= siblings.length &&
+              identical(siblings[index - 1], e);
+        });
+        return (op as String).endsWith('All')
+            ? matches.map(add).toList()
+            : add(matches.firstOrNull);
+      }
+    }
     switch (op) {
       case 'getElementById':
         return add(doc.getElementById(m['id']));

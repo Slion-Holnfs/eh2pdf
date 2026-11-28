@@ -43,6 +43,11 @@ class _GalleryDocuments {
       parsed,
       parsed.token,
     );
+    final href = document
+        .querySelector('#eventpane div > a[href]')
+        ?.attributes['href'];
+    final link = href == null ? null : Uri.tryParse(href);
+    final encounter = link == null ? null : uri.resolveUri(link);
     _details[(parsed.site, parsed.gid, parsed.token)] = {
       'title': meta.title,
       'subtitle': meta.titleJpn,
@@ -51,6 +56,13 @@ class _GalleryDocuments {
       'cover': meta.thumbUrl,
       'maxPage': meta.filecount,
       'rating': meta.rating,
+      if (encounter != null &&
+          encounter.scheme == 'https' &&
+          encounter.userInfo.isEmpty &&
+          encounter.port == 443 &&
+          (encounter.host == 'hentaiverse.org' ||
+              encounter.host.endsWith('.hentaiverse.org')))
+        'encounterUrl': encounter.toString(),
       'tags': meta.tags,
       'tagStyles': {
         for (final e in EhClient.tagStylesFromDocument(document).entries)

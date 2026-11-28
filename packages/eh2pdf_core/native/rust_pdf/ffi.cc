@@ -1,4 +1,6 @@
 #include "eh2pdf_engine.h"
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <limits>
 
@@ -8,45 +10,80 @@
 #define EH_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
+namespace {
+bool valid_bytes(const uint8_t* ptr, size_t len) {
+  return ptr && len <= static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max());
+}
+
+// Rust receives initialized, disjoint outputs even if a caller reuses its
+// error or result storage. Only copy back after the borrowed inputs expire.
+template <typename T, typename Operation>
+int32_t with_result(T* out, uint8_t* error, size_t capacity, Operation operation) {
+  if (!out || !valid_bytes(error, capacity) || !capacity) return -1;
+  std::array<uint8_t, 1024> message{};
+  T result{};
+  const auto status = operation(&result, slice_mut_uint8_t{message.data(), message.size()});
+  if (status == 0) {
+    *out = result;
+  } else {
+    const auto end = std::find(message.begin(), message.end(), uint8_t{0});
+    const auto len = std::min(capacity - 1, static_cast<size_t>(end - message.begin()));
+    std::copy_n(message.data(), len, error);
+    error[len] = 0;
+  }
+  return status;
+}
+}  // namespace
+
 EH_EXPORT uint32_t eh2pdf_crc32(uint32_t previous, const uint8_t* bytes, size_t length) {
-  if (!bytes || length == 0) return previous;
+  if (!valid_bytes(bytes, length) || !length) return previous;
   return engine_crc32(previous, {bytes, length});
 }
 
-EH_EXPORT int32_t eh2pdf_pdf_probe(const char* input, ImageInfo_t* info,
-                                   uint8_t* error, size_t capacity) {
-  if (!input || !info || !error) return -1;
-  return engine_probe_image(input, info, {error, capacity});
+EH_EXPORT int32_t eh2pdf_pdf_probe_v2(const uint8_t* input, size_t input_size, ImageInfo_t* info,
+                                      uint8_t* error, size_t capacity) {
+  if (!valid_bytes(input, input_size)) return -1;
+  return with_result(info, error, capacity, [&](auto* out, auto message) {
+    return engine_probe_image({input, input_size}, out, message);
+  });
 }
 
 EH_EXPORT int32_t eh2pdf_pdf_probe_bytes(const uint8_t* input, size_t length, ImageInfo_t* info,
                                          uint8_t* error, size_t capacity) {
-  if (!input || !info || !error) return -1;
-  return engine_probe_bytes({input, length}, info, {error, capacity});
+  if (!valid_bytes(input, length)) return -1;
+  return with_result(info, error, capacity, [&](auto* out, auto message) {
+    return engine_probe_bytes({input, length}, out, message);
+  });
 }
 
-EH_EXPORT int32_t eh2pdf_pdf_write_page(
-    const char* input, const char* output, const PageSpec_t* page,
-    const Target_t* target, const uint8_t* key, const uint8_t* rgba,
-    uint32_t width, uint32_t height, Offsets_t* offsets, uint8_t* error, size_t capacity) {
-  if (!output || !page || !offsets || !error) return -1;
+EH_EXPORT int32_t eh2pdf_pdf_write_page_v2(
+    const uint8_t* input, size_t input_size, const uint8_t* output, size_t output_size,
+    const PageSpec_t* page, const Target_t* target, const uint8_t* key, size_t key_size,
+    const uint8_t* rgba, size_t rgba_size, uint32_t width, uint32_t height,
+    Offsets_t* offsets, uint8_t* error, size_t capacity) {
+  if (!page || !valid_bytes(output, output_size) ||
+      (key ? key_size != 32 : key_size != 0)) return -1;
   static const uint8_t empty = 0;
-  const slice_ref_uint8_t file_key = key ? slice_ref_uint8_t{key, 32}
-                                         : slice_ref_uint8_t{&empty, 0};
-  const slice_mut_uint8_t message{error, capacity};
-  if (rgba) {
-    if (!target || width == 0 || height == 0 ||
-        width > std::numeric_limits<std::ptrdiff_t>::max() / 4 / height) return -1;
-    return engine_prepare_pixels({rgba, static_cast<size_t>(width) * height * 4},
-                                 width, height, output, page, file_key, target, offsets, message);
-  }
-  if (!input) return -1;
-  if (target) return engine_prepare_raster(input, output, page, file_key, target, offsets, message);
-  return engine_append_jpeg(input, output, page, file_key, offsets, message);
+  const slice_ref_uint8_t file_key{key ? key : &empty, key_size};
+  const slice_ref_uint8_t dest{output, output_size};
+  return with_result(offsets, error, capacity, [&](auto* out, auto message) -> int32_t {
+    if (rgba) {
+      if (input || input_size || !target || !width || !height || !valid_bytes(rgba, rgba_size) ||
+          rgba_size % 4 || rgba_size / 4 != static_cast<uint64_t>(width) * height) return -1;
+      return engine_prepare_pixels({rgba, rgba_size}, width, height, dest, page, file_key, target, out, message);
+    }
+    if (rgba_size || width || height || !valid_bytes(input, input_size)) return -1;
+    const slice_ref_uint8_t source{input, input_size};
+    if (target) return engine_prepare_raster(source, dest, page, file_key, target, out, message);
+    return engine_append_jpeg(source, dest, page, file_key, out, message);
+  });
 }
 
-EH_EXPORT int32_t eh2pdf_pdf_append_fragment(const char* input, const char* output,
-                                             uint64_t* base, uint8_t* error, size_t capacity) {
-  if (!input || !output || !base || !error) return -1;
-  return engine_append_fragment(input, output, base, {error, capacity});
+EH_EXPORT int32_t eh2pdf_pdf_append_fragment_v2(
+    const uint8_t* input, size_t input_size, const uint8_t* output, size_t output_size,
+    uint64_t* base, uint8_t* error, size_t capacity) {
+  if (!valid_bytes(input, input_size) || !valid_bytes(output, output_size)) return -1;
+  return with_result(base, error, capacity, [&](auto* out, auto message) {
+    return engine_append_fragment({input, input_size}, {output, output_size}, out, message);
+  });
 }

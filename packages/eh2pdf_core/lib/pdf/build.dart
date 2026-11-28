@@ -6,7 +6,6 @@ library;
 
 import 'dart:async';
 import 'dart:collection';
-import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -26,7 +25,6 @@ import '../models.dart';
 import '../staged_files.dart';
 import '../tags/db.dart';
 import '../tasks/pools.dart';
-import 'avif.dart';
 import 'concurrency.dart';
 import 'cover.dart';
 import 'file_writer.dart';
@@ -199,17 +197,7 @@ Future<PdfObjectOffsets> _prepareRaster(
   PdfRasterTarget target,
 ) async {
   if (kind == PdfImageKind.avif) {
-    return withAvifPage(
-      await File(input).readAsBytes(),
-      true,
-      (width, height, pixels) => page.write(
-        fragment,
-        target: target,
-        rgba: pixels,
-        rawWidth: width,
-        rawHeight: height,
-      ),
-    );
+    return writeAvifPdfPage(await File(input).readAsBytes(), page, fragment, target);
   }
   if (kind != PdfImageKind.other) {
     try {
@@ -242,17 +230,7 @@ Future<PdfObjectOffsets> _prepareRaster(
   final rgba = first
       .convert(format: img.Format.uint8, numChannels: 4, noAnimation: true)
       .getBytes(order: img.ChannelOrder.rgba);
-  return withPdfArena((arena) {
-    final pixels = arena<Uint8>(rgba.length);
-    pixels.asTypedList(rgba.length).setAll(0, rgba);
-    return page.write(
-      fragment,
-      target: target,
-      rgba: pixels,
-      rawWidth: first.width,
-      rawHeight: first.height,
-    );
-  });
+  return page.writePixels(fragment, rgba, first.width, first.height, target);
 }
 
 Future<PdfImageHeader> _readHeader(String path) async {

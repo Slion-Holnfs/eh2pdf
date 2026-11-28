@@ -3,6 +3,9 @@ import 'dart:ffi';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:image/image.dart' as img;
+
+part 'native_avif.dart';
 
 const _asset = 'package:eh2pdf_core/eh2pdf_pdf';
 const _errorCapacity = 1024;
@@ -66,10 +69,17 @@ final class _Offsets extends Struct {
 }
 
 @Native<
-  Int32 Function(Pointer<Utf8>, Pointer<_ImageInfo>, Pointer<Uint8>, Size)
->(assetId: _asset, symbol: 'eh2pdf_pdf_probe')
+  Int32 Function(
+    Pointer<Uint8>,
+    Size,
+    Pointer<_ImageInfo>,
+    Pointer<Uint8>,
+    Size,
+  )
+>(assetId: _asset, symbol: 'eh2pdf_pdf_probe_v2')
 external int _probe(
-  Pointer<Utf8> file,
+  Pointer<Uint8> file,
+  int fileLength,
   Pointer<_ImageInfo> out,
   Pointer<Uint8> error,
   int capacity,
@@ -94,26 +104,34 @@ external int _probeBytes(
 
 @Native<
   Int32 Function(
-    Pointer<Utf8>,
-    Pointer<Utf8>,
+    Pointer<Uint8>,
+    Size,
+    Pointer<Uint8>,
+    Size,
     Pointer<_PageSpec>,
     Pointer<_Target>,
     Pointer<Uint8>,
+    Size,
     Pointer<Uint8>,
+    Size,
     Uint32,
     Uint32,
     Pointer<_Offsets>,
     Pointer<Uint8>,
     Size,
   )
->(assetId: _asset, symbol: 'eh2pdf_pdf_write_page')
+>(assetId: _asset, symbol: 'eh2pdf_pdf_write_page_v2')
 external int _writePage(
-  Pointer<Utf8> input,
-  Pointer<Utf8> output,
+  Pointer<Uint8> input,
+  int inputLength,
+  Pointer<Uint8> output,
+  int outputLength,
   Pointer<_PageSpec> spec,
   Pointer<_Target> target,
   Pointer<Uint8> key,
+  int keyLength,
   Pointer<Uint8> rgba,
+  int rgbaLength,
   int width,
   int height,
   Pointer<_Offsets> offsets,
@@ -123,16 +141,20 @@ external int _writePage(
 
 @Native<
   Int32 Function(
-    Pointer<Utf8>,
-    Pointer<Utf8>,
+    Pointer<Uint8>,
+    Size,
+    Pointer<Uint8>,
+    Size,
     Pointer<Uint64>,
     Pointer<Uint8>,
     Size,
   )
->(assetId: _asset, symbol: 'eh2pdf_pdf_append_fragment')
+>(assetId: _asset, symbol: 'eh2pdf_pdf_append_fragment_v2')
 external int _appendFragment(
-  Pointer<Utf8> input,
-  Pointer<Utf8> output,
+  Pointer<Uint8> input,
+  int inputLength,
+  Pointer<Uint8> output,
+  int outputLength,
   Pointer<Uint64> base,
   Pointer<Uint8> error,
   int capacity,
@@ -156,7 +178,7 @@ final class _PdfArena extends Arena implements Finalizable {
   }
 }
 
-T withPdfArena<T>(T Function(Arena) action) {
+T _withPdfArena<T>(T Function(Arena) action) {
   final arena = _PdfArena();
   try {
     return action(arena);
@@ -177,12 +199,14 @@ void _check(int status, Pointer<Uint8> error) {
     allowMalformed: true,
   );
   if (status == -2) throw UnsupportedPdfRaster(message);
-  throw FormatException(message);
+  throw FormatException(
+    message.isEmpty ? 'Invalid native PDF arguments' : message,
+  );
 }
 
 PdfImageHeader _probeHeader(
   int Function(Arena, Pointer<_ImageInfo>, Pointer<Uint8>) read,
-) => withPdfArena((arena) {
+) => _withPdfArena((arena) {
   final out = arena<_ImageInfo>();
   final error = arena<Uint8>(_errorCapacity);
   _check(read(arena, out, error), error);
@@ -194,16 +218,21 @@ PdfImageHeader _probeHeader(
   );
 });
 
-PdfImageHeader probePdfImage(String path) => _probeHeader(
-  (arena, out, error) =>
-      _probe(path.toNativeUtf8(allocator: arena), out, error, _errorCapacity),
-);
+(Pointer<Uint8>, int) _nativeBytes(Arena arena, Uint8List bytes) {
+  final pointer = arena<Uint8>(bytes.isEmpty ? 1 : bytes.length);
+  pointer.asTypedList(bytes.length).setAll(0, bytes);
+  return (pointer, bytes.length);
+}
+
+PdfImageHeader probePdfImage(String path) => _probeHeader((arena, out, error) {
+  final (name, length) = _nativeBytes(arena, utf8.encode(path));
+  return _probe(name, length, out, error, _errorCapacity);
+});
 
 PdfImageHeader probePdfBytes(Uint8List bytes) =>
     _probeHeader((arena, out, error) {
-      final input = arena<Uint8>(bytes.length);
-      input.asTypedList(bytes.length).setAll(0, bytes);
-      return _probeBytes(input, bytes.length, out, error, _errorCapacity);
+      final (input, length) = _nativeBytes(arena, bytes);
+      return _probeBytes(input, length, out, error, _errorCapacity);
     });
 
 class PdfImageObject {
@@ -223,12 +252,49 @@ class PdfImageObject {
 
   PdfObjectOffsets write(
     String output, {
+    required String input,
+    PdfRasterTarget? target,
+  }) => _withPdfArena(
+    (arena) => _write(arena, output, input: input, target: target),
+  );
+
+  PdfObjectOffsets writePixels(
+    String output,
+    Uint8List rgba,
+    int width,
+    int height,
+    PdfRasterTarget target,
+  ) {
+    if (width <= 0 ||
+        height <= 0 ||
+        rgba.length % 4 != 0 ||
+        rgba.length ~/ 4 ~/ width != height ||
+        rgba.length ~/ 4 % width != 0 ||
+        width > 0xffffffff ||
+        height > 0xffffffff) {
+      throw ArgumentError('RGBA dimensions do not match the pixel buffer');
+    }
+    return _withPdfArena(
+      (arena) => _write(
+        arena,
+        output,
+        target: target,
+        rgba: _nativeBytes(arena, rgba),
+        rawWidth: width,
+        rawHeight: height,
+      ),
+    );
+  }
+
+  PdfObjectOffsets _write(
+    Arena arena,
+    String output, {
     String? input,
     PdfRasterTarget? target,
-    Pointer<Uint8>? rgba,
+    (Pointer<Uint8>, int)? rgba,
     int rawWidth = 0,
     int rawHeight = 0,
-  }) => withPdfArena((arena) {
+  }) {
     final spec = arena<_PageSpec>();
     spec.ref
       ..width = width
@@ -242,6 +308,13 @@ class PdfImageObject {
         ? nullptr.cast<_Target>()
         : arena<_Target>();
     if (target != null) {
+      if (target.width <= 0 ||
+          target.height <= 0 ||
+          target.width > 10000 ||
+          target.height > 10000 ||
+          target.width * target.height > 32010000) {
+        throw ArgumentError('Invalid PDF raster dimensions');
+      }
       nativeTarget.ref
         ..width = target.width
         ..height = target.height
@@ -255,14 +328,22 @@ class PdfImageObject {
     }
     final out = arena<_Offsets>();
     final error = arena<Uint8>(_errorCapacity);
+    final source = input == null
+        ? (nullptr.cast<Uint8>(), 0)
+        : _nativeBytes(arena, utf8.encode(input));
+    final dest = _nativeBytes(arena, utf8.encode(output));
     _check(
       _writePage(
-        input?.toNativeUtf8(allocator: arena) ?? nullptr,
-        output.toNativeUtf8(allocator: arena),
+        source.$1,
+        source.$2,
+        dest.$1,
+        dest.$2,
         spec,
         nativeTarget,
         nativeKey,
-        rgba ?? nullptr,
+        key?.length ?? 0,
+        rgba?.$1 ?? nullptr,
+        rgba?.$2 ?? 0,
         rawWidth,
         rawHeight,
         out,
@@ -276,16 +357,20 @@ class PdfImageObject {
       contents: out.ref.contents,
       page: out.ref.page,
     );
-  });
+  }
 }
 
-int appendPdfFragment(String input, String output) => withPdfArena((arena) {
+int appendPdfFragment(String input, String output) => _withPdfArena((arena) {
+  final source = _nativeBytes(arena, utf8.encode(input));
+  final dest = _nativeBytes(arena, utf8.encode(output));
   final base = arena<Uint64>();
   final error = arena<Uint8>(_errorCapacity);
   _check(
     _appendFragment(
-      input.toNativeUtf8(allocator: arena),
-      output.toNativeUtf8(allocator: arena),
+      source.$1,
+      source.$2,
+      dest.$1,
+      dest.$2,
       base,
       error,
       _errorCapacity,

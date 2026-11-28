@@ -61,7 +61,7 @@ pub(crate) fn read_header(input: &mut (impl Read + Seek)) -> Result<Jpeg> {
         }
         let tag = marker[1];
         match tag {
-            0xda | 0xd9 => break,
+            0xd9 => return Err("JPEG ended before its first scan".into()),
             0x01 | 0xd0..=0xd7 => continue,
             _ => {}
         }
@@ -71,6 +71,16 @@ pub(crate) fn read_header(input: &mut (impl Read + Seek)) -> Result<Jpeg> {
             .checked_sub(2)
             .ok_or("invalid JPEG segment length")?;
         match tag {
+            0xda => {
+                let mut count = [0];
+                input.read_exact(&mut count)?;
+                if !(1..=4).contains(&count[0]) || size != 4 + 2 * u16::from(count[0]) {
+                    return Err("invalid JPEG scan header length".into());
+                }
+                let mut scan = [0; 11];
+                input.read_exact(&mut scan[..usize::from(size) - 1])?;
+                break;
+            }
             0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
                 if size < 6 {
                     return Err("short JPEG frame header".into());
@@ -79,6 +89,9 @@ pub(crate) fn read_header(input: &mut (impl Read + Seek)) -> Result<Jpeg> {
                 input.read_exact(&mut start)?;
                 let h = u16::from_be_bytes([start[1], start[2]]);
                 let w = u16::from_be_bytes([start[3], start[4]]);
+                if start[5] == 0 || size != 6 + 3 * u16::from(start[5]) {
+                    return Err("invalid JPEG frame component table length".into());
+                }
                 if w == 0 || h == 0 {
                     return Err("invalid JPEG dimensions".into());
                 }
@@ -128,6 +141,26 @@ mod tests {
     use super::*;
     use jpeg_encoder::{ColorType, Encoder};
     use std::io::Cursor;
+
+    #[test]
+    fn incomplete_frame_and_scan_metadata_are_rejected() {
+        let mut bytes = Vec::new();
+        Encoder::new(&mut bytes, 90)
+            .encode(&[20; 12], 2, 2, ColorType::Rgb)
+            .unwrap();
+        let frame = bytes
+            .windows(2)
+            .position(|tag| tag == [0xff, 0xc0])
+            .unwrap();
+        let scan = bytes
+            .windows(2)
+            .position(|tag| tag == [0xff, 0xda])
+            .unwrap();
+        let mut mismatch = bytes.clone();
+        mismatch[frame + 9] = 4;
+        assert!(read_header(&mut Cursor::new(mismatch)).is_err());
+        assert!(read_header(&mut Cursor::new(&bytes[..scan + 5])).is_err());
+    }
 
     #[test]
     fn jpeg_color_spaces_and_adobe_inversion() {

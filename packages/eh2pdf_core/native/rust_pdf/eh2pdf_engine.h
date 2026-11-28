@@ -18,6 +18,37 @@ extern "C" {
 #include <stdint.h>
 
 /** \brief
+ *  `&'lt [T]` but with a guaranteed `#[repr(C)]` layout.
+ *
+ *  # C layout (for some given type T)
+ *
+ *  ```c
+ *  typedef struct {
+ *  // Cannot be NULL
+ *  T * ptr;
+ *  size_t len;
+ *  } slice_T;
+ *  ```
+ *
+ *  # Nullable pointer?
+ *
+ *  If you want to support the above typedef, but where the `ptr` field is
+ *  allowed to be `NULL` (with the contents of `len` then being undefined)
+ *  use the `Option< slice_ptr<_> >` type.
+ */
+typedef struct slice_ref_uint8 {
+    /** \brief
+     *  Pointer to the first element (if any).
+     */
+    uint8_t const * ptr;
+
+    /** \brief
+     *  Element count
+     */
+    size_t len;
+} slice_ref_uint8_t;
+
+/** \brief
  *  `&'lt mut [T]` but with a guaranteed `#[repr(C)]` layout.
  *
  *  # C layout (for some given type T)
@@ -51,8 +82,8 @@ typedef struct slice_mut_uint8 {
 /** <No documentation available> */
 int32_t
 engine_append_fragment (
-    char const * input,
-    char const * output,
+    slice_ref_uint8_t input,
+    slice_ref_uint8_t output,
     uint64_t * base,
     slice_mut_uint8_t error);
 
@@ -83,37 +114,6 @@ typedef struct PageSpec {
     bool compress;
 } PageSpec_t;
 
-/** \brief
- *  `&'lt [T]` but with a guaranteed `#[repr(C)]` layout.
- *
- *  # C layout (for some given type T)
- *
- *  ```c
- *  typedef struct {
- *  // Cannot be NULL
- *  T * ptr;
- *  size_t len;
- *  } slice_T;
- *  ```
- *
- *  # Nullable pointer?
- *
- *  If you want to support the above typedef, but where the `ptr` field is
- *  allowed to be `NULL` (with the contents of `len` then being undefined)
- *  use the `Option< slice_ptr<_> >` type.
- */
-typedef struct slice_ref_uint8 {
-    /** \brief
-     *  Pointer to the first element (if any).
-     */
-    uint8_t const * ptr;
-
-    /** \brief
-     *  Element count
-     */
-    size_t len;
-} slice_ref_uint8_t;
-
 /** <No documentation available> */
 typedef struct Offsets {
     /** <No documentation available> */
@@ -129,8 +129,8 @@ typedef struct Offsets {
 /** <No documentation available> */
 int32_t
 engine_append_jpeg (
-    char const * input,
-    char const * output,
+    slice_ref_uint8_t input,
+    slice_ref_uint8_t output,
     PageSpec_t const * page,
     slice_ref_uint8_t key,
     Offsets_t * out,
@@ -167,7 +167,7 @@ engine_prepare_pixels (
     slice_ref_uint8_t rgba,
     uint32_t width,
     uint32_t height,
-    char const * fragment,
+    slice_ref_uint8_t fragment,
     PageSpec_t const * page,
     slice_ref_uint8_t key,
     Target_t const * target,
@@ -177,8 +177,8 @@ engine_prepare_pixels (
 /** <No documentation available> */
 int32_t
 engine_prepare_raster (
-    char const * input,
-    char const * fragment,
+    slice_ref_uint8_t input,
+    slice_ref_uint8_t fragment,
     PageSpec_t const * page,
     slice_ref_uint8_t key,
     Target_t const * target,
@@ -230,7 +230,7 @@ engine_probe_bytes (
 /** <No documentation available> */
 int32_t
 engine_probe_image (
-    char const * path,
+    slice_ref_uint8_t path,
     ImageInfo_t * out,
     slice_mut_uint8_t error);
 

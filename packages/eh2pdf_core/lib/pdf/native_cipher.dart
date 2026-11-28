@@ -3,16 +3,17 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 @Native<
-  Int Function(Pointer<Uint8>, Size, Pointer<Uint8>, Pointer<Uint8>, Size)
+  Int Function(Pointer<Uint8>, Size, Pointer<Uint8>, Size, Pointer<Uint8>, Size)
 >(
   assetId: 'package:eh2pdf_core/eh2pdf_pdf',
-  symbol: 'eh2pdf_encrypt_cbc',
+  symbol: 'eh2pdf_encrypt_cbc_v2',
   isLeaf: true,
 )
 external int _encryptCbc(
   Pointer<Uint8> key,
   int keyLength,
   Pointer<Uint8> iv,
+  int ivLength,
   Pointer<Uint8> data,
   int length,
 );
@@ -33,6 +34,7 @@ void encryptPdfBlocks(Uint8List key, Uint8List iv, Uint8List data) {
           key.address,
           key.length,
           iv.address,
+          iv.length,
           chunk.address,
           chunk.length,
         ) !=

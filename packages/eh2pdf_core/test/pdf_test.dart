@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:eh2pdf_core/pdf/native_pdf.dart' as native;
 import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
 
@@ -28,6 +29,44 @@ List<(double, double)> _mediaBoxes(String pdfPath) {
 }
 
 void main() {
+  test('native PDF paths, dimensions and pixel ranges are checked', () async {
+    final dir = await Directory.systemTemp.createTemp('pdf-boundary-');
+    addTearDown(() => dir.delete(recursive: true));
+    final input = File('${dir.path}/图像.jpg')..writeAsBytesSync(_jpeg(8, 6, 30));
+    expect(native.probePdfImage(input.path).size, (width: 8, height: 6));
+    expect(
+      () => native.probePdfImage('${input.path}\u0000suffix'),
+      throwsFormatException,
+    );
+    expect(() => native.probePdfImage(''), throwsFormatException);
+    expect(native.probePdfBytes(Uint8List(0)).kind, native.PdfImageKind.other);
+    const page = native.PdfImageObject(
+      (parent: 1, page: 2, image: 3, contents: 4),
+      8,
+      6,
+      false,
+      null,
+    );
+    final output = '${dir.path}/page';
+    expect(
+      () => page.writePixels(output, Uint8List(4), 2, 2, (
+        width: 2,
+        height: 2,
+        quality: 90,
+      )),
+      throwsArgumentError,
+    );
+    expect(
+      () => page.write(
+        output,
+        input: input.path,
+        target: (width: 0x100000001, height: 6, quality: 90),
+      ),
+      throwsArgumentError,
+    );
+    expect(File(output).existsSync(), isFalse);
+  });
+
   test('灰度及带透明度的灰度 PNG 保持原亮度并嵌入三分量 RGB JPEG', () async {
     final dir = await Directory.systemTemp.createTemp('pdf_gray_');
     addTearDown(() => dir.delete(recursive: true));
@@ -109,6 +148,12 @@ void main() {
       'AQOBAgMAAAAqbWRhdBIACglYCLxjQENBuEAyExJAAggghAAAaNMKhlGR4AhphYA=',
     );
     expect(imageDimensions(bytes), (8, 5));
+    final owned = native.readAvifPage(bytes, decode: true).image!;
+    expect(
+      () => native.readAvifPage(Uint8List(3), decode: true),
+      throwsFormatException,
+    );
+    expect(owned.getPixel(4, 2).g, closeTo(119, 5));
     final dir = await Directory.systemTemp.createTemp('pdf_avif_');
     addTearDown(() => dir.delete(recursive: true));
     final page = File('${dir.path}/page.avif')..writeAsBytesSync(bytes);

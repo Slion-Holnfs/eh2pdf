@@ -20,3 +20,9 @@ jpeg-encoder = { version = "0.7", features = ["simd"] }
 
 [features]
 headers = ["safer-ffi/headers"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release.package.eh2pdf_engine]
+overflow-checks = true

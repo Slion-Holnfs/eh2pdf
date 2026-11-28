@@ -126,6 +126,13 @@ fn write_page(
     jpeg: impl Read,
     size: u64,
 ) -> Result<Offsets> {
+    if !page.width.is_finite()
+        || !page.height.is_finite()
+        || page.width <= 0.0
+        || page.height <= 0.0
+    {
+        return Err("invalid PDF page dimensions".into());
+    }
     if !key.is_empty() && key.len() != 32 {
         return Err("invalid AESV3 file key".into());
     }

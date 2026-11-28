@@ -85,6 +85,14 @@ fn report<T>(
     code
 }
 
+fn path_bytes(bytes: &[u8]) -> Result<&str> {
+    let path = std::str::from_utf8(bytes)?;
+    if path.is_empty() || path.as_bytes().contains(&0) {
+        return Err("invalid empty or NUL-containing PDF path".into());
+    }
+    Ok(path)
+}
+
 #[ffi_export]
 fn engine_crc32(previous: u32, bytes: c_slice::Ref<'_, u8>) -> u32 {
     let mut hash = crc32fast::Hasher::new_with_initial(previous);
@@ -94,11 +102,13 @@ fn engine_crc32(previous: u32, bytes: c_slice::Ref<'_, u8>) -> u32 {
 
 #[ffi_export]
 fn engine_probe_image(
-    path: char_p::Ref<'_>,
+    path: c_slice::Ref<'_, u8>,
     out: &mut ImageInfo,
     error: c_slice::Mut<'_, u8>,
 ) -> i32 {
-    report(out, error, || raster::probe_image(path.to_str()))
+    report(out, error, || {
+        raster::probe_image(path_bytes(path.as_slice())?)
+    })
 }
 
 #[ffi_export]
@@ -112,22 +122,27 @@ fn engine_probe_bytes(
 
 #[ffi_export]
 fn engine_append_jpeg(
-    input: char_p::Ref<'_>,
-    output: char_p::Ref<'_>,
+    input: c_slice::Ref<'_, u8>,
+    output: c_slice::Ref<'_, u8>,
     page: &PageSpec,
     key: c_slice::Ref<'_, u8>,
     out: &mut Offsets,
     error: c_slice::Mut<'_, u8>,
 ) -> i32 {
     report(out, error, || {
-        page::append_jpeg(input.to_str(), output.to_str(), page, key.as_slice())
+        page::append_jpeg(
+            path_bytes(input.as_slice())?,
+            path_bytes(output.as_slice())?,
+            page,
+            key.as_slice(),
+        )
     })
 }
 
 #[ffi_export]
 fn engine_prepare_raster(
-    input: char_p::Ref<'_>,
-    fragment: char_p::Ref<'_>,
+    input: c_slice::Ref<'_, u8>,
+    fragment: c_slice::Ref<'_, u8>,
     page: &PageSpec,
     key: c_slice::Ref<'_, u8>,
     target: &Target,
@@ -136,8 +151,8 @@ fn engine_prepare_raster(
 ) -> i32 {
     report(out, error, || {
         raster::prepare_raster(
-            input.to_str(),
-            fragment.to_str(),
+            path_bytes(input.as_slice())?,
+            path_bytes(fragment.as_slice())?,
             page,
             key.as_slice(),
             target,
@@ -150,7 +165,7 @@ fn engine_prepare_pixels(
     rgba: c_slice::Ref<'_, u8>,
     width: u32,
     height: u32,
-    fragment: char_p::Ref<'_>,
+    fragment: c_slice::Ref<'_, u8>,
     page: &PageSpec,
     key: c_slice::Ref<'_, u8>,
     target: &Target,
@@ -162,7 +177,7 @@ fn engine_prepare_pixels(
             rgba.as_slice(),
             width,
             height,
-            fragment.to_str(),
+            path_bytes(fragment.as_slice())?,
             page,
             key.as_slice(),
             target,
@@ -172,13 +187,16 @@ fn engine_prepare_pixels(
 
 #[ffi_export]
 fn engine_append_fragment(
-    input: char_p::Ref<'_>,
-    output: char_p::Ref<'_>,
+    input: c_slice::Ref<'_, u8>,
+    output: c_slice::Ref<'_, u8>,
     base: &mut u64,
     error: c_slice::Mut<'_, u8>,
 ) -> i32 {
     report(base, error, || {
-        page::append_fragment(input.to_str(), output.to_str())
+        page::append_fragment(
+            path_bytes(input.as_slice())?,
+            path_bytes(output.as_slice())?,
+        )
     })
 }
 
@@ -219,5 +237,14 @@ fn allocation_limits_do_not_trigger_another_decoder() {
             Err(image::ImageError::Limits(LimitError::from_kind(cause)).into())
         });
         assert_eq!(status, -1);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn file_paths_are_length_bounded_utf8() {
+    assert_eq!(path_bytes("本.pdf".as_bytes()).unwrap(), "本.pdf");
+    for invalid in [&b""[..], b"partial\0suffix", &[0xff]] {
+        assert!(path_bytes(invalid).is_err());
     }
 }

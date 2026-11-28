@@ -112,6 +112,20 @@ install(DIRECTORY "${NATIVE_ASSETS_DIR}"
    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
    COMPONENT Runtime)
 
+# Both TLS libraries embed a prebuilt SDK with full DWARF data. Strip the
+# installed release copies only. The build cache retains the original symbols.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_STRIP)
+  install(CODE "
+    foreach(asset libech_http.so libehviewer_tls.so)
+      execute_process(COMMAND \"${CMAKE_STRIP}\" --strip-debug
+        \"\$ENV{DESTDIR}${INSTALL_BUNDLE_LIB_DIR}/\${asset}\" RESULT_VARIABLE status)
+      if(NOT status EQUAL 0)
+        message(FATAL_ERROR \"Could not strip debug data from \${asset}\")
+      endif()
+    endforeach()
+  " COMPONENT Runtime)
+endif()
+
 # Fully re-copy the assets directory on each build to avoid having stale files
 # from a previous install.
 set(FLUTTER_ASSET_DIR_NAME "flutter_assets")

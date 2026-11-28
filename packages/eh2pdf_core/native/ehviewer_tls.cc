@@ -17,14 +17,20 @@ namespace {
 constexpr unsigned char roots[] = {
 #include "roots.inc"
 };
-bssl::UniquePtr<SSL_CTX> make_context(const unsigned char* pem, size_t size) {
+bssl::UniquePtr<SSL_CTX> make_context(const unsigned char* data, size_t size, bool der = false) {
   bssl::UniquePtr<SSL_CTX> ctx(SSL_CTX_new(TLS_client_method()));
-  bssl::UniquePtr<BIO> input(BIO_new_mem_buf(pem, size));
+  bssl::UniquePtr<BIO> input(BIO_new_mem_buf(data, size));
   if (!ctx || !input || !SSL_CTX_set_min_proto_version(ctx.get(), TLS1_2_VERSION))
     return nullptr;
   auto* store = SSL_CTX_get_cert_store(ctx.get());
   int count = 0;
-  while (auto* cert = PEM_read_bio_X509(input.get(), nullptr, nullptr, nullptr)) {
+  while (BIO_pending(input.get()) > 0) {
+    auto* cert = der ? d2i_X509_bio(input.get(), nullptr)
+                     : PEM_read_bio_X509(input.get(), nullptr, nullptr, nullptr);
+    if (!cert) {
+      if (der) return nullptr;
+      break;
+    }
     bssl::UniquePtr<X509> owner(cert);
     if (!X509_STORE_add_cert(store, cert)) return nullptr;
     ++count;
@@ -38,7 +44,7 @@ bssl::UniquePtr<SSL_CTX> make_context(const unsigned char* pem, size_t size) {
 // A null root override uses the same Mozilla bundle as the ECH transport.
 // SSL_new takes a reference to the context, including a per-test context.
 API SSL* ehv_new(const char* origin, const unsigned char* pem, size_t size) {
-  static const auto builtin = make_context(roots, sizeof(roots));
+  static const auto builtin = make_context(roots, sizeof(roots), /*der=*/true);
   auto custom = pem ? make_context(pem, size) : nullptr;
   auto* ctx = pem ? custom.get() : builtin.get();
   bssl::UniquePtr<SSL> ssl(ctx ? SSL_new(ctx) : nullptr);

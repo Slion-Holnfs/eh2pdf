@@ -46,7 +46,22 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
   final dir = Directory(out)..createSync(recursive: true);
   // A byte array also works with MSVC's string-literal size limit.
   final ca = File(p.join(dir.path, 'roots.inc'));
-  await ca.writeAsString((await roots.readAsBytes()).join(','));
+  // The trust store ships as PEM. Each DER certificate starts with its own
+  // ASN.1 length, so their decoded bytes can be concatenated without framing.
+  const begin = '-----BEGIN CERTIFICATE-----';
+  const end = '-----END CERTIFICATE-----';
+  final blocks = (await roots.readAsString()).split(begin).skip(1);
+  if (blocks.isEmpty)
+    throw const FormatException('Empty root certificate bundle');
+  final der = <int>[];
+  for (final block in blocks) {
+    final stop = block.indexOf(end);
+    if (stop < 0) throw const FormatException('Incomplete root certificate');
+    der.addAll(
+      base64.decode(block.substring(0, stop).replaceAll(RegExp(r'\s'), '')),
+    );
+  }
+  await ca.writeAsString(der.join(','));
   final flags = <String>[];
   var cmake = 'cmake';
   if (code.targetOS == OS.android) {

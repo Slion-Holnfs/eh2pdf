@@ -35,7 +35,14 @@ elseif(APPLE)
   target_link_libraries(eh2pdf_pdf PRIVATE "-framework Security" "-framework CoreFoundation")
 else()
   target_link_libraries(eh2pdf_pdf PRIVATE pthread dl m)
-  target_link_options(eh2pdf_pdf PRIVATE "-Wl,--exclude-libs,ALL" "$<$<CONFIG:Release>:-Wl,--strip-all>")
+  target_link_options(eh2pdf_pdf PRIVATE "-Wl,--exclude-libs,ALL" "$<$<CONFIG:Release>:-Wl,--gc-sections,--strip-all>")
+endif()
+
+# API 23 added loader support for packed Android relocations (APS2).
+if(ANDROID AND (ANDROID_NATIVE_API_LEVEL GREATER_EQUAL 23 OR CMAKE_SYSTEM_VERSION VERSION_GREATER_EQUAL 23))
+  foreach(engine ehviewer_tls eh2pdf_avif eh2pdf_pdf)
+    target_link_options(${engine} PRIVATE "-Wl,--pack-dyn-relocs=android")
+  endforeach()
 endif()
 
 # Go supports c-archive on iOS. Keep its exported entry points when linking

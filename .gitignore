@@ -1,4 +1,5 @@
 .dart_tool/
+__pycache__/
 build/
 /packages/eh2pdf_core/native/rust_*/target/
 .packages

@@ -3,11 +3,14 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val releasePropertiesFile = rootProject.file("key.properties")
+val releasePropertiesFile = rootProject.file(
+    providers.environmentVariable("EH2PDF_ANDROID_KEY_PROPERTIES").orElse("key.properties").get()
+)
 val releaseProperties = Properties()
 val releaseRequested = gradle.startParameter.taskNames.any {
     it.contains("release", ignoreCase = true)
@@ -15,15 +18,17 @@ val releaseRequested = gradle.startParameter.taskNames.any {
 if (releasePropertiesFile.exists()) {
     FileInputStream(releasePropertiesFile).use { releaseProperties.load(it) }
 }
-val signingStore = providers.environmentVariable("EH2PDF_ANDROID_KEYSTORE").orNull
-    ?: releaseProperties.getProperty("storeFile")
+val signingStore = providers.environmentVariable("EH2PDF_ANDROID_KEYSTORE").orNull?.takeIf { it.isNotBlank() }
+    ?.let { file(it) }
+    ?: releaseProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+        ?.let { releasePropertiesFile.parentFile.resolve("app").resolve(it) }
 val signingAlias = providers.environmentVariable("EH2PDF_ANDROID_KEY_ALIAS").orNull
     ?: releaseProperties.getProperty("keyAlias")
 val signingStorePassword = providers.environmentVariable("EH2PDF_ANDROID_STORE_PASSWORD").orNull
     ?: releaseProperties.getProperty("storePassword")
 val signingKeyPassword = providers.environmentVariable("EH2PDF_ANDROID_KEY_PASSWORD").orNull
     ?: releaseProperties.getProperty("keyPassword")
-val releaseSigningReady = listOf(signingStore, signingAlias, signingStorePassword, signingKeyPassword)
+val releaseSigningReady = signingStore != null && listOf(signingAlias, signingStorePassword, signingKeyPassword)
     .all { !it.isNullOrBlank() }
 
 android {
@@ -58,7 +63,7 @@ android {
             create("release") {
                 keyAlias = signingAlias
                 keyPassword = signingKeyPassword
-                storeFile = file(requireNotNull(signingStore))
+                storeFile = requireNotNull(signingStore)
                 storePassword = signingStorePassword
                 enableV2Signing = true
                 enableV3Signing = true

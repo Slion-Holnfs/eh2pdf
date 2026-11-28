@@ -115,18 +115,30 @@ cd app
 flutter run -d linux        # 或 windows / 已连接的 Android 设备
 ```
 
-常用构建命令：
+#### 常用构建命令
 
 ```bash
+# 在仓库根目录运行
+# 自动构建 Linux release 并封装 AppImage
+./scripts/build_appimage.sh
+# 正式发布 Android 分架构 APK
+python3 scripts/release_android.py
+
+# 本地构建（在 app 目录运行）
 cd app
 flutter build linux --release
 flutter build apk --release --split-per-abi
-
-# 在仓库根目录运行；自动构建 Linux release 并封装 AppImage
-./scripts/build_appimage.sh
 ```
 
-AppImage 输出到 `app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage`。APK 输出到 Flutter 默认的 `app/build/app/outputs/flutter-apk/`，包含 `app-arm64-v8a-release.apk`、`app-armeabi-v7a-release.apk` 和 `app-x86_64-release.apk`，请按设备架构选择其中一个安装。发布归档安装包保留在仓库外，位于系统下载目录下的 `eh2pdf/releases`。
+AppImage 输出到 `app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage`。本地执行 `flutter build apk --release --split-per-abi` 时，产物会输出到 Flutter 默认的 `app/build/app/outputs/flutter-apk/`，按设备架构选择对应 APK 安装即可。
+
+Android 正式发布脚本需要 Python 3 和 Git，会构建并校验三个分架构 APK 的包名、版本、ABI、签名和对齐，默认发布到系统下载目录下的 `eh2pdf/releases/<版本号>-<构建号>`，按构建号仅保留最新两版。发布时可按需传入以下常用参数。
+
+- 传入 `--output-dir <目录>` 可以指定 `eh2pdf` 交付根目录，该目录默认位于系统下载目录下的 `eh2pdf`。
+- 加上 `--test` 会在临时工作区运行核心库与 Flutter 测试。
+- `--report <文件>` 和 `--sample <文件>` 均可重复传入，对应文件会分别归档到交付根目录下的 `audits/<版本号>-<构建号>/reports` 和 `audits/<版本号>-<构建号>/samples`。
+
+发布和归档仅在全部成功后才会执行清理与版本轮换，失败时会保留现场以便排查。脚本只清理此流程管理且已结束的临时工作区，超出最新两版的旧 APK 会在轮换时被删除，历史性能报告、样本和签名密钥始终保留。
 
 从源码构建需准备稳定版 Rust/Cargo、C/C++ 工具链、CMake 3.22+ 与 Ninja。Windows 平台需使用 MSVC，Android 构建需配置 NDK 并执行 `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android` 安装对应编译目标。原生部分由 Dart 构建钩子自动编译并打包，首次拉取已锁定依赖时需要联网。
 

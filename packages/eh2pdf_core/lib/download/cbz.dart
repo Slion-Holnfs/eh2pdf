@@ -146,6 +146,16 @@ class CbzExporter {
 
   static final _invalidNameChars = RegExp(r'[<>:"|?*\x00-\x1f\x7f]');
 
+  static String _entryName(String path) {
+    // A page only needs its final component. Parsing every directory on both
+    // platforms would allocate two lists of components and separators per path.
+    final leaf = path.endsWith('/')
+        ? p.posix.basename(path)
+        : path.substring(path.lastIndexOf('/') + 1);
+    final name = leaf.contains(r'\') ? p.windows.basename(leaf) : leaf;
+    return name.replaceAll(_invalidNameChars, '_');
+  }
+
   /// [imagePaths] 按页序;输出 {outPath}(.cbz)。
   /// [entryNames] carries the archive names when the bytes come from staging.
   ///
@@ -194,11 +204,7 @@ String writeCbzInWorker({
     throw ArgumentError('Each CBZ page must have one entry name');
   }
   final names = (entryNames ?? imagePaths)
-      .map(
-        (path) => p.windows
-            .basename(p.posix.basename(path))
-            .replaceAll(CbzExporter._invalidNameChars, '_'),
-      )
+      .map(CbzExporter._entryName)
       .toList(growable: false);
   final unique = {if (comicInfo != null) 'comicinfo.xml'};
   if (numberPages ||
@@ -219,7 +225,7 @@ String writeCbzInWorker({
   out.parent.createSync(recursive: true);
   final staging = out.parent.createTempSync('.eh2pdf-cbz-');
   try {
-    final temp = File(p.join(staging.path, 'output.cbz'));
+    final temp = File('${staging.path}${Platform.pathSeparator}output.cbz');
     writeNativeCbz(temp.path, imagePaths, names, comicInfo, cancelMarker);
     return temp.renameSync(out.path).path;
   } finally {

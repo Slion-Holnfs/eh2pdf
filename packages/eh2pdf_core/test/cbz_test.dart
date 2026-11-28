@@ -80,6 +80,31 @@ void main() {
         ['1.jpg', '2.jpg']);
   });
 
+  test('archive names retain mixed-platform basenames and sanitized characters', () async {
+    final dir = await Directory.systemTemp.createTemp('cbz_leaf_');
+    addTearDown(() => dir.delete(recursive: true));
+    final input = File('${dir.path}/source')..writeAsBytesSync([7]);
+    const names = [
+      '深い/目录/cover?.jpg',
+      r'C:\pages\画.png',
+      r'stage/relative\mixed.webp',
+      r'\\server\share\page.gif',
+      'folder/last.bmp///',
+      'X:leaf.tif',
+      'tail\x01.jpg',
+    ];
+    final output = await CbzExporter.export(
+      imagePaths: List.filled(names.length, input.path),
+      entryNames: names,
+      outPath: '${dir.path}/book.cbz',
+    );
+    final archive = ar.ZipDecoder().decodeBytes(await output.readAsBytes());
+    expect(archive.files.map((f) => f.name), [
+      'cover_.jpg', '画.png', 'mixed.webp', 'page.gif',
+      'last.bmp', 'X_leaf.tif', 'tail_.jpg',
+    ]);
+  });
+
   test('CBZ 往返:条目名与顺序保持', () async {
     final dir = await Directory.systemTemp.createTemp('cbz_test');
     final f1 = File('${dir.path}/001.jpg')

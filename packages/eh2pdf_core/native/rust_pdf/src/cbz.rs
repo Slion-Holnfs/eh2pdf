@@ -3,6 +3,7 @@ use std::io::{self, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 const CHUNK: usize = 1024 * 1024;
+const STREAM_CHUNK: usize = 256 * 1024;
 const ZIP32_MAX: u64 = u32::MAX as u64;
 
 fn cancelled(marker: Option<&Path>) -> io::Result<()> {
@@ -181,7 +182,9 @@ impl CbzArchive {
     ) -> io::Result<Self> {
         cancelled(cancel_marker)?;
         Ok(Self {
-            out: BufWriter::with_capacity(64 * 1024, File::create_new(staged)?),
+            // Buffer short headers and tiny entries; larger pages already live
+            // in the transfer buffer and can go straight to the file.
+            out: BufWriter::with_capacity(8 * 1024, File::create_new(staged)?),
             directory: Vec::new(),
             buffer: Vec::new(),
             offset: 0,
@@ -277,32 +280,40 @@ impl CbzArchive {
             )));
         }
         let size = metadata.len();
-        let needed = size.min(CHUNK as u64) as usize;
+        // Keep a small page for its one-pass write. On larger pages both
+        // passes can reuse a smaller, cache-friendly read window.
+        let keep_page = size <= CHUNK as u64;
+        let needed = if keep_page {
+            size as usize
+        } else {
+            STREAM_CHUNK
+        };
         if self.buffer.len() < needed {
             let capacity = needed.next_power_of_two();
             self.buffer
                 .try_reserve_exact(capacity - self.buffer.len())
                 .map_err(io::Error::other)?;
-            self.buffer.resize(capacity, 0);
+            // Reserve geometrically, but only touch the pages this read needs.
+            self.buffer.resize(needed, 0);
         }
         let crc = transfer(
             &mut input,
             &mut io::sink(),
-            &mut self.buffer,
+            &mut self.buffer[..needed],
             size,
             self.marker.as_deref(),
         )
         .map_err(at_page)?;
         cancelled(self.marker.as_deref())?;
         self.headers(name, size, crc)?;
-        if size <= CHUNK as u64 {
+        if keep_page {
             self.out.write_all(&self.buffer[..needed])?;
         } else {
             input.rewind().map_err(at_page)?;
             let copied = transfer(
                 &mut input,
                 &mut self.out,
-                &mut self.buffer,
+                &mut self.buffer[..needed],
                 size,
                 self.marker.as_deref(),
             )
@@ -372,6 +383,24 @@ mod tests {
 
     fn u64_at(bytes: &[u8], at: usize) -> u64 {
         u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+    }
+
+    #[test]
+    fn file_scratch_only_initializes_the_snapshot_or_streaming_window() {
+        let dir = Temp::new();
+        let page = dir.0.join("page");
+        let mut archive = CbzArchive::new(&dir.0.join("out"), 0, None).unwrap();
+        for (size, expected) in [
+            (17_306, 17_306),
+            (2 * CHUNK + 17, STREAM_CHUNK),
+            (CHUNK - 1, CHUNK - 1),
+            (3 * CHUNK, CHUNK - 1),
+        ] {
+            File::create(&page).unwrap().set_len(size as u64).unwrap();
+            archive.add_path(&format!("{size}.bin"), &page).unwrap();
+            assert_eq!(archive.buffer.len(), expected);
+        }
+        archive.finish().unwrap();
     }
 
     #[test]

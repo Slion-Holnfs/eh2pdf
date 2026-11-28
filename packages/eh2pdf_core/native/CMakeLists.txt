@@ -36,6 +36,15 @@ elseif(APPLE)
 else()
   target_link_libraries(eh2pdf_pdf PRIVATE pthread dl m)
   target_link_options(eh2pdf_pdf PRIVATE "-Wl,--exclude-libs,ALL" "$<$<CONFIG:Release>:-Wl,--gc-sections,--strip-all>")
+  # The small C++ ABI shims use only the exception runtime. Link its used
+  # members into the engine so opening a small CBZ need not fault in libstdc++.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(CheckLinkerFlag)
+    check_linker_flag(CXX "-static-libstdc++" EH_STATIC_CXX_RUNTIME)
+    if(EH_STATIC_CXX_RUNTIME)
+      target_link_options(eh2pdf_pdf PRIVATE -static-libstdc++)
+    endif()
+  endif()
 endif()
 
 # API 23 added loader support for packed Android relocations (APS2).

@@ -745,6 +745,8 @@ void main() {
     late bool encrypt, markOnSubmit;
     late int submitStatus;
     late String mirror;
+    String? rawSubmission;
+    Object? recordAfterSubmit;
     late List<DiagnosticEntry> logs;
 
     Future<void> manual() => library.runSettingAction(
@@ -755,6 +757,23 @@ void main() {
     );
     Future<void> login() => library.login(s, ['71', 'fixture']);
 
+    Future<void> expectManualFailure(
+      List<String> included, {
+      List<String> without = const [],
+    }) => expectLater(
+      manual(),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.toString(),
+          'check-in message',
+          allOf([
+            for (final text in included) contains(text),
+            for (final text in without) isNot(contains(text)),
+          ]),
+        ),
+      ),
+    );
+
     setUp(() {
       messages = [];
       calls = [];
@@ -764,6 +783,8 @@ void main() {
       addTearDown(() => Diagnostics.sink = previousSink);
       encrypt = true;
       markOnSubmit = false;
+      rawSubmission = null;
+      recordAfterSubmit = null;
       submitStatus = 200;
       mirror = 'fixture.jm.test';
       record = {'daily_id': 12};
@@ -857,6 +878,11 @@ void main() {
                 },
               };
             }
+            if (recordAfterSubmit != null) record = recordAfterSubmit!;
+            if (rawSubmission != null) {
+              res.write(rawSubmission);
+              return;
+            }
           }
           res.write(jsonEncode(encrypt ? envelope(reply) : reply));
         }
@@ -937,7 +963,10 @@ void main() {
           logs.any((l) => l.level == 'error' && l.message.contains('JM 403')),
           isTrue,
         );
-        expect(logs.join(), isNot(contains('private-test-value')));
+        expect(
+          logs.map((e) => e.text).join(),
+          isNot(contains('private-test-value')),
+        );
         submission = {
           'code': 200,
           'data': {'msg': '今天已經簽到過了'},
@@ -946,6 +975,115 @@ void main() {
         expect(messages.last, '今日已签到');
         await manual();
         expect(calls.where((r) => r == 'daily_chk'), hasLength(2));
+      },
+    );
+
+    test('an explicit restriction takes precedence over HTTP errors and login hints', () async {
+      await login();
+      encrypt = false;
+      submitStatus = 401;
+      const reason = '您的帳號因長期未登入已被限制';
+      submission = {
+        'code': 403,
+        'data': {'errorMsg': '$reason。請先登入會員。Cookie: session=fixture-private'},
+      };
+      await expectManualFailure(
+        [reason, 'HTTP 401', 'JM 403'],
+        without: ['fixture-private'],
+      );
+      expect(calls.where((r) => r == 'daily'), hasLength(1));
+      expect(
+        logs.map((e) => e.text).join(),
+        isNot(contains('fixture-private')),
+      );
+      expect(
+        logs.any((e) => e.level == 'error' && e.message.contains('长期未登录')),
+        isTrue,
+      );
+
+      encrypt = true;
+      submitStatus = 200;
+      submission = {'status': 'fail', 'msg': '账号已冻结', 'reason': '审核尚未完成'};
+      await expectManualFailure(['审核尚未完成', '账号已冻结']);
+      expect(calls.where((r) => r == 'daily'), hasLength(2));
+      expect(messages, isEmpty);
+    });
+
+    test('only explicit account restrictions are shown as such', () async {
+      await login();
+      encrypt = false;
+      record = {'code': 'ACCOUNT_RESTRICTED', 'reason': '请先完成账户安全审核'};
+      await expectManualFailure(['账号受限', '请先完成账户安全审核']);
+      expect(logs.map((e) => e.text).join(), isNot(contains('账户安全审核')));
+      for (final text in [
+        '如果账号被冻结，请联系客服',
+        '账号限制已解除',
+        '账号未受限制',
+        'IP 请求次数受限',
+        'Your account is not suspended',
+      ]) {
+        record = {'code': 403, 'errorMsg': text, 'data': []};
+        await expectManualFailure(['站点拒绝此请求'], without: ['账号受限']);
+      }
+      expect(calls, isNot(contains('daily_chk')));
+    });
+
+    test(
+      'only empty successful HTTP responses suggest the official client',
+      () async {
+        await login();
+        encrypt = false;
+        for (final body in [
+          ' ',
+          'null',
+          '[]',
+          '{}',
+          '{"code":200}',
+          '{"code":200,"data":null}',
+          '{"code":200,"data":""}',
+          '{"data":{}}',
+          '{"code":200,"status":"ok","msg":"","data":[]}',
+          '{"code":200,"msg":"success","data":[]}',
+          '{"code":200,"msg":"成功","data":[]}',
+        ]) {
+          rawSubmission = body;
+          calls.clear();
+          await expectManualFailure(['官方客户端', 'HTTP 200'], without: ['账号受限']);
+          expect(calls.where((r) => r == 'daily_chk'), hasLength(1));
+          expect(calls.where((r) => r == 'daily'), hasLength(2));
+        }
+        rawSubmission = '<html>not an API response</html>';
+        await expectManualFailure(['无法识别'], without: ['官方客户端']);
+        rawSubmission = '';
+        submitStatus = 403;
+        await expectManualFailure(['HTTP 403'], without: ['官方客户端']);
+        rawSubmission = null;
+        submitStatus = 200;
+        encrypt = true;
+        record = <Object>[];
+        calls.clear();
+        await expectManualFailure(['查询签到记录', '官方客户端']);
+        expect(calls, isNot(contains('daily_chk')));
+      },
+    );
+
+    test(
+      'calendar verification surfaces a new restriction and never resubmits',
+      () async {
+        await login();
+        encrypt = false;
+        submission = {'code': 200, 'data': []};
+        recordAfterSubmit = {
+          'code': 403,
+          'error': {
+            'message': 'Your account has been suspended pending review',
+          },
+        };
+        await expectManualFailure([
+          'account has been suspended pending review',
+        ]);
+        expect(calls.where((r) => r == 'daily_chk'), hasLength(1));
+        expect(calls.where((r) => r == 'daily'), hasLength(2));
       },
     );
 
@@ -960,18 +1098,31 @@ void main() {
           'data': {'daily_id': 12},
         };
         submission = {'code': 200, 'data': []};
+        final notices = <String>[];
+        final sub = library.dailyNotices.listen(
+          (notice) => notices.add(notice.message),
+        );
+        addTearDown(sub.cancel);
         await library.search(s, 'auto', 1);
         expect(calls.where((r) => r == 'daily'), hasLength(2));
         expect(calls.where((r) => r == 'daily_chk'), hasLength(1));
         expect(
-          logs.any((l) => l.level == 'warning' && l.message.contains('提交签到')),
+          logs.any((l) => l.level == 'warning' && l.message.contains('官方客户端')),
           isTrue,
         );
+        await library.search(s, 'retry', 1);
+        expect(notices.where((n) => n.contains('官方客户端')), hasLength(1));
+        submission = {'account_status': 'restricted', 'message': '审核期间暂时停用'};
+        await library.search(s, 'limited', 1);
+        await library.search(s, 'limited again', 1);
+        expect(notices.where((n) => n.contains('审核期间暂时停用')), hasLength(1));
+        expect(logs.map((e) => e.text).join(), isNot(contains('审核期间暂时停用')));
+        submission = {'code': 200, 'data': []};
         markOnSubmit = true;
         await manual();
         expect(messages.last, '今日已签到');
         await manual();
-        expect(calls.where((r) => r == 'daily_chk'), hasLength(2));
+        expect(calls.where((r) => r == 'daily_chk'), hasLength(5));
       },
     );
 

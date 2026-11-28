@@ -177,7 +177,7 @@ class _Host {
           'warning',
           _logScope,
           '每日任务未完成，将在下次使用图源时重试',
-          error: jmCheckInFailure,
+          error: jmCheckInFailure?.diagnosticMessage,
         );
         return null;
       case 'daily_finished':

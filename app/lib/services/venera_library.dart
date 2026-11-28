@@ -1118,8 +1118,8 @@ Future<dynamic> _runSource(
 }
 
 String? _privateDiagnosticReason(Object error) {
-  if (error is _JmCheckInFailure ||
-      error is PicacgLoginException ||
+  if (error is _JmCheckInFailure) return error.diagnosticMessage;
+  if (error is PicacgLoginException ||
       error is VeneraLoginConnectionException) {
     return error.toString();
   }

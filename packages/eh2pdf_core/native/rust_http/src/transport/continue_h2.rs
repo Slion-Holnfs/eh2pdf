@@ -1,7 +1,10 @@
 //! Hyper's HTTP/2 client does not expose interim status codes. Requests
 //! carrying Expect: 100-continue use h2's public informational-response API.
 use super::{pool::Driver, BoxIo, RequestBody, MAX_HEADERS_SIZE};
-use crate::{exchange::ContinueGate, wire::Event};
+use crate::{
+    exchange::{ContinueGate, UploadFlush},
+    wire::Event,
+};
 use bytes::Bytes;
 use h2::client::{ResponseFuture, SendRequest};
 use http::{Request, Response, StatusCode};
@@ -41,13 +44,14 @@ impl Connection {
             .extensions
             .remove::<ContinueGate>()
             .ok_or(Event::RequestError)?;
+        let flush = parts.extensions.remove::<UploadFlush>();
         let (response, outgoing) = self
             .sender
             .send_request(Request::from_parts(parts, ()), false)
             .map_err(|_| Event::ResponseError)?;
         let response = receive(response, &gate);
         tokio::pin!(response);
-        let mut upload = tokio::spawn(write_body(outgoing, body));
+        let mut upload = tokio::spawn(write_body(outgoing, body, flush));
         let upload_guard = Driver(upload.abort_handle());
         let headers = async {
             tokio::select! {
@@ -113,7 +117,11 @@ async fn receive(
     .await
 }
 
-async fn write_body(mut send: h2::SendStream<Bytes>, mut body: RequestBody) -> Result<(), Event> {
+async fn write_body(
+    mut send: h2::SendStream<Bytes>,
+    mut body: RequestBody,
+    flush: Option<UploadFlush>,
+) -> Result<(), Event> {
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|_| Event::RequestError)?;
         let Ok(mut data) = frame.into_data() else {
@@ -138,7 +146,11 @@ async fn write_body(mut send: h2::SendStream<Bytes>, mut body: RequestBody) -> R
         }
     }
     send.send_data(Bytes::new(), true)
-        .map_err(|_| Event::ResponseError)
+        .map_err(|_| Event::ResponseError)?;
+    if let Some(flush) = flush {
+        flush.flushed();
+    }
+    Ok(())
 }
 
 pub(super) struct ResponseBody {

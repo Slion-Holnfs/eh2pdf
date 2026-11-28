@@ -8,7 +8,10 @@ use http_body::Frame;
 use http_body_util::{BodyExt, Empty, StreamBody};
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 
@@ -33,6 +36,46 @@ impl ContinueGate {
     pub(crate) fn reject(&self) {
         lock(&self.0).take();
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct UploadFlush(Arc<FlushState>);
+
+struct FlushState {
+    source_done: AtomicBool,
+    transmitted: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl UploadFlush {
+    pub(crate) fn new(notify: oneshot::Sender<()>) -> Self {
+        Self(Arc::new(FlushState {
+            source_done: AtomicBool::new(false),
+            transmitted: Mutex::new(Some(notify)),
+        }))
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn source_done(&self) {
+        self.0.source_done.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn flushed(&self) -> bool {
+        if !self.0.source_done.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Some(notify) = lock(&self.0.transmitted).take() {
+            let _ = notify.send(());
+        }
+        true
+    }
+}
+
+enum Written {
+    Source(oneshot::Sender<()>),
+    Flushed(UploadFlush),
 }
 
 pub(crate) struct Timeouts {
@@ -185,6 +228,7 @@ impl Exchange {
             .method(spec.method)
             .uri(spec.url.as_str());
         *request.headers_mut().ok_or(Event::RequestError)? = spec.headers;
+        let http1 = connection.is_http1();
         let mut written = None;
         let mut body = Empty::<Bytes>::new()
             .map_err(|never| match never {})
@@ -193,6 +237,16 @@ impl Exchange {
             let (tx, rx) = mpsc::channel(1);
             self.upload.set(tx).map_err(|_| Event::RequestError)?;
             let (complete, end) = oneshot::channel();
+            let complete = if spec.length != Some(0) && (http1 || expect_continue) {
+                let progress = UploadFlush::new(complete);
+                request
+                    .extensions_mut()
+                    .ok_or(Event::RequestError)?
+                    .insert(progress.clone());
+                Written::Flushed(progress)
+            } else {
+                Written::Source(complete)
+            };
             let mut upload = Upload {
                 exchange: self.clone(),
                 chunks: rx,
@@ -210,7 +264,6 @@ impl Exchange {
             }
         }
         let mut request = request.body(body).map_err(|_| Event::RequestError)?;
-        let http1 = connection.is_http1();
         if let Some(signal) = &continue_signal {
             request.extensions_mut().insert(signal.clone());
             if http1 {
@@ -267,7 +320,7 @@ struct Upload {
     chunks: mpsc::Receiver<Bytes>,
     remaining: Option<u64>,
     wait_for_continue: Option<oneshot::Receiver<()>>,
-    complete: Option<oneshot::Sender<()>>,
+    complete: Option<Written>,
 }
 
 impl Upload {
@@ -288,8 +341,12 @@ impl Upload {
     }
 
     fn written(&mut self) {
-        if let Some(notify) = self.complete.take() {
-            let _ = notify.send(());
+        match self.complete.take() {
+            Some(Written::Source(notify)) => {
+                let _ = notify.send(());
+            }
+            Some(Written::Flushed(progress)) => progress.source_done(),
+            None => {}
         }
     }
 

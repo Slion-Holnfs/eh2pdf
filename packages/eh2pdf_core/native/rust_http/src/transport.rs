@@ -265,6 +265,9 @@ impl Transport {
 
     async fn http2(&self, stream: BoxIo) -> Result<Channel, Event> {
         let (sender, driver) = http2::Builder::new(TokioExecutor::new())
+            // A peer can deliver a full Dart read in one DATA frame. Stream
+            // and connection windows still bound what it can send ahead.
+            .max_frame_size(crate::exchange::CHUNK as u32)
             .timer(TokioTimer::new())
             .max_header_list_size(MAX_HEADERS_SIZE as u32)
             .handshake(TokioIo::new(stream))

@@ -29,6 +29,8 @@ pub(crate) struct Samples<'a> {
     color: ExtendedColorType,
 }
 
+type DecodedRaster = (Samples<'static>, Option<Vec<u8>>);
+
 // Continuous-tone pages often have a different, nearby value in each adjacent
 // pixel. Encoding their horizontal differences (PDF TIFF predictor 2) makes
 // those values cheaper to deflate. Sample a bounded number of neighbors so
@@ -313,10 +315,7 @@ fn tiff_inks(reader: impl BufRead + Seek, color: ExtendedColorType) -> Result<Dy
 
 // Oversized JPEGs reach the raster path even when only the file byte limit
 // was exceeded. Read their four channels without combining black into RGB.
-fn jpeg_inks(
-    reader: impl BufRead + Seek,
-    header: &Jpeg,
-) -> Result<(Samples<'static>, Option<Vec<u8>>)> {
+fn jpeg_inks(reader: impl BufRead + Seek, header: &Jpeg) -> Result<DecodedRaster> {
     let options = DecoderOptions::default()
         .set_strict_mode(true)
         .set_max_width(header.width as usize)
@@ -375,13 +374,73 @@ fn jpeg_inks(
     ))
 }
 
-fn decode(mut reader: impl BufRead + Seek) -> Result<(Samples<'static>, Option<Vec<u8>>)> {
+// The generic JPEG reader copies the entire compressed file before decoding.
+// On safety-resized pages that allocation overlaps the full-size pixel buffer.
+fn read_jpeg_pixels(reader: impl BufRead + Seek, header: &Jpeg) -> Result<Option<DecodedRaster>> {
+    let (width, height) = (header.width, header.height);
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(width as usize)
+        .set_max_height(height as usize);
+    let mut decoder = JpegDecoder::new_with_options(reader, options);
+    decoder.decode_headers()?;
+    if decoder.dimensions() != Some((width as usize, height as usize)) {
+        return Err("JPEG dimensions changed during decode".into());
+    }
+    let (output, color) = match (header.components, decoder.input_colorspace()) {
+        (1, Some(ColorSpace::Luma)) => (ColorSpace::Luma, ExtendedColorType::L8),
+        (3, Some(ColorSpace::RGB | ColorSpace::YCbCr)) => {
+            (ColorSpace::RGB, ExtendedColorType::Rgb8)
+        }
+        _ => return Ok(None),
+    };
+    decoder.set_options(options.jpeg_set_out_colorspace(output));
+    let bytes = u64::from(width) * u64::from(height) * u64::from(color.channel_count());
+    let mut limits = Limits::default();
+    limits.check_dimensions(width, height)?;
+    limits.reserve(bytes)?;
+    let len = usize::try_from(bytes)?;
+    if decoder.output_buffer_size() != Some(len) {
+        return Err("unexpected JPEG sample buffer length".into());
+    }
+    let orientation = decoder
+        .exif()
+        .and_then(|chunk| Orientation::from_exif_chunk(chunk))
+        .unwrap_or(Orientation::NoTransforms);
+    let icc = decoder.icc_profile();
+    let mut pixels = vec![0; len];
+    decoder.decode_into(&mut pixels)?;
+    let image = if output == ColorSpace::Luma {
+        ImageBuffer::from_raw(width, height, pixels).map(DynamicImage::ImageLuma8)
+    } else {
+        ImageBuffer::from_raw(width, height, pixels).map(DynamicImage::ImageRgb8)
+    }
+    .ok_or("invalid JPEG sample buffer")?;
+    Ok(Some((Samples::oriented(image, color, orientation), icc)))
+}
+
+fn decode(mut reader: impl BufRead + Seek) -> Result<DecodedRaster> {
     let format = image::guess_format(reader.fill_buf()?).ok();
     if format == Some(ImageFormat::Jpeg) {
         let header = jpeg::read_header(&mut reader)?;
         reader.rewind()?;
         if header.components == 4 && header.can_embed() {
             return jpeg_inks(reader, &header);
+        }
+        if header.can_embed() {
+            match read_jpeg_pixels(&mut reader, &header) {
+                Ok(Some(raster)) => return Ok(raster),
+                // Preserve the compatibility decoder for unusual component
+                // layouts and JPEG variants that need its unsupported status.
+                Ok(None) => {}
+                Err(err)
+                    if matches!(
+                        err.downcast_ref::<zune_jpeg::errors::DecodeErrors>(),
+                        Some(zune_jpeg::errors::DecodeErrors::Unsupported(_))
+                    ) => {}
+                Err(err) => return Err(err),
+            }
+            reader.rewind()?;
         }
     }
     let is_tiff = format == Some(ImageFormat::Tiff);
@@ -552,6 +611,53 @@ mod tests {
     }
 
     const ROTATE_90: &[u8] = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+
+    #[test]
+    fn streamed_jpeg_matches_reference_pixels_orientation_and_icc() {
+        use jpeg_encoder::ColorType;
+        let profile: Vec<u8> = (0..193).map(|i| (i * 7) as u8).collect();
+        for (layout, channels) in [(ColorType::Luma, 1), (ColorType::Rgb, 3)] {
+            for progressive in [false, true] {
+                let data: Vec<u8> = (0..37 * 49 * channels).map(|i| (i * 13) as u8).collect();
+                let mut jpeg = Vec::new();
+                let mut encoder =
+                    jpeg::encoder(&mut jpeg, 91, Some(ROTATE_90), Some(&profile)).unwrap();
+                encoder.set_progressive(progressive);
+                encoder.encode(&data, 37, 49, layout).unwrap();
+                let mut reference = raster_decoder(Cursor::new(&jpeg)).unwrap();
+                let orientation = reference.orientation().unwrap();
+                let mut expected = DynamicImage::from_decoder(reference).unwrap();
+                expected.apply_orientation(orientation);
+
+                jpeg.resize(jpeg.len() + 128 * 1024, 0);
+                let mut reader = BufReader::with_capacity(4096, Cursor::new(jpeg));
+                let (actual, icc) = decode(&mut reader).unwrap();
+                assert_eq!(icc.as_deref(), Some(profile.as_slice()));
+                assert_eq!((actual.width, actual.height), (49, 37));
+                assert_eq!(actual.color, expected.color().into());
+                assert_eq!(actual.bytes.as_ref(), expected.as_bytes());
+                assert!(reader.get_ref().position() < 32 * 1024);
+            }
+        }
+    }
+
+    #[test]
+    fn streamed_jpeg_rejects_oversized_declared_raster_before_allocating() {
+        let mut jpg = Vec::new();
+        jpeg::encoder(&mut jpg, 80, None, None)
+            .unwrap()
+            .encode(&[10; 3 * 4 * 4], 4, 4, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let sof = jpg.windows(2).position(|v| v == [0xff, 0xc0]).unwrap();
+        jpg[sof + 5..sof + 9].copy_from_slice(&[0xf0, 0, 0xf0, 0]);
+        let error = decode(Cursor::new(jpg))
+            .err()
+            .expect("oversized JPEG accepted");
+        assert!(matches!(
+            error.downcast_ref::<image::ImageError>(),
+            Some(image::ImageError::Limits(_))
+        ));
+    }
 
     #[test]
     fn png_orientation_preserves_native_depth_and_hidden_colors() {

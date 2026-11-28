@@ -219,8 +219,20 @@ mod tests {
             (1, 1, 2, 1, 16),
             (1, 1, 1, 1, 3),
         ] {
-            let target = Target { width: dw, height: dh, quality: 95 };
-            assert!(resize(vec![0; bytes], width, height, PixelType::F32x4, &target, ResizeOptions::new()).is_err());
+            let target = Target {
+                width: dw,
+                height: dh,
+                quality: 95,
+            };
+            assert!(resize(
+                vec![0; bytes],
+                width,
+                height,
+                PixelType::F32x4,
+                &target,
+                ResizeOptions::new()
+            )
+            .is_err());
         }
     }
 }

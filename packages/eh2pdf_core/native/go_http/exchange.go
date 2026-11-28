@@ -69,7 +69,7 @@ type exchange struct {
 	emit                   func(int, []byte) bool
 	port                   eventPort
 	demand                 chan struct{}
-	upload                 chan []byte
+	upload                 chan string
 	gotConn                chan struct{}
 	initDemand, initUpload sync.Once
 	timer                  phaseTimer
@@ -85,8 +85,8 @@ func (r *exchange) demandQueue() chan struct{} {
 	return r.demand
 }
 
-func (r *exchange) uploadQueue() chan []byte {
-	r.initUpload.Do(func() { r.upload = make(chan []byte, 1) })
+func (r *exchange) uploadQueue() chan string {
+	r.initUpload.Do(func() { r.upload = make(chan string, 1) })
 	return r.upload
 }
 
@@ -153,7 +153,7 @@ type uploadBody struct {
 	r       *exchange
 	closed  chan struct{}
 	once    sync.Once
-	current []byte
+	current string
 	eof     bool
 }
 
@@ -184,7 +184,7 @@ func (b *uploadBody) Read(dst []byte) (int, error) {
 		case <-b.r.ctx.Done():
 			return 0, context.Cause(b.r.ctx)
 		case b.current = <-b.r.uploadQueue():
-			b.eof = b.current == nil
+			b.eof = len(b.current) == 0
 		}
 	}
 	if b.eof {

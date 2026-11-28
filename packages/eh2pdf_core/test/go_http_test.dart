@@ -34,6 +34,42 @@ Future<void> _waitForHeaders(String url) async {
 
 void main() {
   test(
+    'binary uploads and downloads preserve bytes across native chunks',
+    () async {
+      final server = await _server((request) async {
+        final body = BytesBuilder();
+        await for (final bytes in request) {
+          body.add(bytes);
+        }
+        final bytes = body.takeBytes();
+        request.response.contentLength = bytes.length;
+        request.response.add(bytes);
+        await request.response.close();
+      });
+      final adapter = GoHttpClientAdapter(proxy: 'direct');
+      addTearDown(() => adapter.close(force: true));
+      final bytes = Uint8List(128 * 1024 + 9);
+      for (var i = 0; i < bytes.length; i++) {
+        bytes[i] = i & 0xff;
+      }
+      final reply = await adapter.fetch(
+        RequestOptions(
+          path: _uri(server).toString(),
+          method: 'POST',
+          headers: {'Content-Length': bytes.length},
+        ),
+        Stream.fromIterable([Uint8List(0), bytes, Uint8List(0)]),
+        null,
+      );
+      final received = BytesBuilder();
+      await for (final chunk in reply.stream) {
+        received.add(chunk);
+      }
+      expect(received.takeBytes(), orderedEquals(bytes));
+    },
+  );
+
+  test(
     'request fields and default user agents are isolated per adapter',
     () async {
       final received = <String>[];

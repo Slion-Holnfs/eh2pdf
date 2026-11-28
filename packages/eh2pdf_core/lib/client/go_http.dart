@@ -40,23 +40,29 @@ enum _Event {
   resetError,
 }
 
-@Native<UintPtr Function(Pointer<Utf8>, UintPtr, Pointer<Uint8>, IntPtr)>(
-  symbol: 'eh_http_open_v2',
-  assetId: _asset,
-)
-external int _open(
+// Match the SDK type of NativeApi.postCObject. Client and request tokens
+// point to C-owned opaque handles understood only by this native library.
+typedef _Post = Int8 Function(Int64, Pointer<Dart_CObject>);
+typedef _Release = Void Function(Pointer<Void>);
+
+@Native<
+  Pointer<Void> Function(
+    Pointer<Utf8>,
+    Pointer<NativeFunction<_Post>>,
+    Pointer<Uint8>,
+    IntPtr,
+  )
+>(symbol: 'eh_http_open_v3', assetId: _asset)
+external Pointer<Void> _open(
   Pointer<Utf8> setting,
-  int post,
+  Pointer<NativeFunction<_Post>> post,
   Pointer<Uint8> userAgent,
   int length,
 );
 
-@Native<Void Function(UintPtr)>(symbol: 'eh_http_close', assetId: _asset)
-external void _close(int client);
-
 @Native<
-  UintPtr Function(
-    UintPtr,
+  Pointer<Void> Function(
+    Pointer<Void>,
     Int64,
     Pointer<Uint8>,
     IntPtr,
@@ -65,9 +71,9 @@ external void _close(int client);
     Int64,
     Int64,
   )
->(symbol: 'eh_http_start_v2', assetId: _asset)
-external int _start(
-  int client,
+>(symbol: 'eh_http_start_v3', assetId: _asset)
+external Pointer<Void> _start(
+  Pointer<Void> client,
   int port,
   Pointer<Uint8> metadata,
   int length,
@@ -77,24 +83,32 @@ external int _start(
   int readMicros,
 );
 
-@Native<Void Function(UintPtr)>(symbol: 'eh_http_read', assetId: _asset)
-external void _read(int request);
-
-@Native<Void Function(UintPtr, Pointer<Uint8>, Int)>(
-  symbol: 'eh_http_upload',
+@Native<Void Function(Pointer<Void>)>(
+  symbol: 'eh_http_read_v3',
   assetId: _asset,
 )
-external void _upload(int request, Pointer<Uint8> data, int length);
+external void _read(Pointer<Void> request);
 
-@Native<Void Function(UintPtr)>(symbol: 'eh_http_cancel', assetId: _asset)
-external void _cancel(int request);
+@Native<Void Function(Pointer<Void>, Pointer<Uint8>, Int)>(
+  symbol: 'eh_http_upload_v3',
+  assetId: _asset,
+)
+external void _upload(Pointer<Void> request, Pointer<Uint8> data, int length);
 
-typedef _Release = Void Function(Pointer<Void>);
-@Native<_Release>(symbol: 'eh_http_finalize_client', assetId: _asset)
+@Native<Void Function(Pointer<Void>)>(
+  symbol: 'eh_http_cancel_v3',
+  assetId: _asset,
+)
+external void _cancel(Pointer<Void> request);
+
+@Native<_Release>(symbol: 'eh_http_finalize_client_v3', assetId: _asset)
 external void _releaseClient(Pointer<Void> client);
 
-@Native<_Release>(symbol: 'eh_http_finalize_request', assetId: _asset)
+@Native<_Release>(symbol: 'eh_http_finalize_request_v3', assetId: _asset)
 external void _releaseRequest(Pointer<Void> request);
+
+@Native<_Release>(symbol: 'eh_http_finish_v3', assetId: _asset)
+external void _finishRequest(Pointer<Void> request);
 
 /// Parse a configured proxy, including the distinct manual and system defaults.
 Uri normalizeHttpProxy(String raw, {bool systemProxy = false}) {
@@ -143,7 +157,7 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
   static final _finalizer = NativeFinalizer(
     Native.addressOf<NativeFunction<_Release>>(_releaseClient),
   );
-  int _client = 0;
+  Pointer<Void> _client = nullptr;
   int _pending = 0;
   bool _closed = false;
   bool _forceClosed = false;
@@ -155,23 +169,29 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
     return normalizeHttpProxy(raw, systemProxy: systemProxy).toString();
   }
 
-  int get _nativeClient {
-    if (_client == 0) {
+  Pointer<Void> get _nativeClient {
+    if (_client == nullptr) {
       final ua = utf8.encode(userAgent ?? _defaultAgent);
       _client = using((a) {
         final bytes = a<Uint8>(ua.length + 1);
         bytes.asTypedList(ua.length).setAll(0, ua);
         return _open(
           _setting.toNativeUtf8(allocator: a),
-          NativeApi.postCObject.address,
+          NativeApi.postCObject,
           bytes,
           ua.length,
         );
       });
-      if (_client == 0) {
+      if (_client == nullptr) {
         throw const FormatException('Invalid HTTP proxy configuration');
       }
-      _finalizer.attach(this, Pointer.fromAddress(_client), detach: this);
+      try {
+        _finalizer.attach(this, _client, detach: this);
+      } catch (_) {
+        _releaseClient(_client);
+        _client = nullptr;
+        rethrow;
+      }
     }
     return _client;
   }
@@ -221,10 +241,10 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
   }
 
   void _closeNative() {
-    if (_client != 0) {
-      _close(_client);
+    if (_client != nullptr) {
       _finalizer.detach(this);
-      _client = 0;
+      _releaseClient(_client);
+      _client = nullptr;
     }
   }
 
@@ -278,20 +298,20 @@ final class _Exchange implements Finalizable {
   late final _port = RawReceivePort(
     Zone.current.bindUnaryCallbackGuarded(_event),
   );
-  int _id = 0;
+  Pointer<Void> _handle = nullptr;
   bool _finished = false;
   bool _reading = false;
   StreamIterator<Uint8List>? _input;
   Uint8List? _chunk;
   int _offset = 0;
 
-  Future<ResponseBody> start(int client, Future<void>? cancelFuture) {
+  Future<ResponseBody> start(Pointer<Void> client, Future<void>? cancelFuture) {
     try {
       final spec = _metadata();
       final bytes = malloc<Uint8>(spec.length);
       try {
         bytes.asTypedList(spec.length).setAll(0, spec);
-        _id = _start(
+        _handle = _start(
           client,
           _port.sendPort.nativePort,
           bytes,
@@ -306,13 +326,15 @@ final class _Exchange implements Finalizable {
       } finally {
         malloc.free(bytes);
       }
-      if (_id == 0) throw StateError('The HTTP adapter has been closed');
-      _finalizer.attach(this, Pointer.fromAddress(_id), detach: this);
+      if (_handle == nullptr)
+        throw StateError('The HTTP adapter has been closed');
+      _finalizer.attach(this, _handle, detach: this);
       if (cancelFuture != null) {
         final weak = WeakReference(this);
         cancelFuture.then((_) => weak.target?.cancel());
       }
     } catch (error, stack) {
+      if (_handle != nullptr) _cancel(_handle);
       _fail(error, stack);
     }
     return _headers.future;
@@ -390,7 +412,7 @@ final class _Exchange implements Finalizable {
           _fail(_exception(kind));
       }
     } catch (error, stack) {
-      if (_id != 0) _cancel(_id);
+      if (_handle != nullptr) _cancel(_handle);
       _fail(error, stack);
     }
   }
@@ -518,7 +540,7 @@ final class _Exchange implements Finalizable {
     if (_finished || _reading || !_output.hasListener || _output.isPaused)
       return;
     _reading = true;
-    _read(_id);
+    _read(_handle);
   }
 
   // net/http first asks for data after the connection (including proxy and
@@ -528,7 +550,7 @@ final class _Exchange implements Finalizable {
       final input = _input ??= StreamIterator(source!);
       while (_chunk == null) {
         if (!await input.moveNext()) {
-          if (!_finished) _upload(_id, nullptr, 0);
+          if (!_finished) _upload(_handle, nullptr, 0);
           return;
         }
         if (_finished) return;
@@ -539,7 +561,7 @@ final class _Exchange implements Finalizable {
       final buffer = malloc<Uint8>(length);
       try {
         buffer.asTypedList(length).setRange(0, length, chunk, _offset);
-        _upload(_id, buffer, length);
+        _upload(_handle, buffer, length);
       } finally {
         malloc.free(buffer);
       }
@@ -550,7 +572,7 @@ final class _Exchange implements Finalizable {
       }
     } catch (error, stack) {
       if (!_finished) {
-        _cancel(_id);
+        _cancel(_handle);
         _fail(error, stack);
       }
     }
@@ -558,13 +580,13 @@ final class _Exchange implements Finalizable {
 
   void cancel() {
     if (_finished) return;
-    _cancel(_id);
+    _cancel(_handle);
     _fail(_exception(_Event.cancelled));
   }
 
   void _discard() {
     if (_finished) return;
-    _cancel(_id);
+    _cancel(_handle);
     _finish();
   }
 
@@ -582,7 +604,11 @@ final class _Exchange implements Finalizable {
     if (_finished) return;
     _finished = true;
     _port.close();
-    if (_id != 0) _finalizer.detach(this);
+    if (_handle != nullptr) {
+      _finalizer.detach(this);
+      _finishRequest(_handle);
+      _handle = nullptr;
+    }
     _input?.cancel().ignore();
     _chunk = null;
     unawaited(_body?.close());

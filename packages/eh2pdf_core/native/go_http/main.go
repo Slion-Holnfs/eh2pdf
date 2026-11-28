@@ -1,9 +1,12 @@
 package main
 
 /*
-#include <stdbool.h>
+#include <dart_native_api.h>
+#include <limits.h>
 #include <stdint.h>
-bool eh_http_post(uintptr_t entry, int64_t port, int kind, const uint8_t *data, intptr_t length);
+typedef bool (*EhDartPost)(Dart_Port, Dart_CObject *);
+typedef struct { uint64_t id; } EhHttpHandle;
+bool eh_http_post(EhDartPost post, int64_t port, int kind, const uint8_t *data, intptr_t length);
 */
 import "C"
 
@@ -16,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unsafe"
 )
 
 func init() {
@@ -27,7 +29,7 @@ func init() {
 
 type client struct {
 	transport *http.Transport
-	post      C.uintptr_t
+	post      C.EhDartPost
 	userAgent []string
 	closed    atomic.Bool
 	init      sync.Once
@@ -42,14 +44,25 @@ func (c *client) ready() *http.Transport {
 	return c.transport
 }
 
-// IDs cross the FFI boundary, Go pointers never do. Looking up an ID after a
-// cancellation or a late port event is harmless, including across isolates.
-var handles = struct {
+// C finalizer tokens contain only registry IDs. Late operations on a finished
+// exchange are harmless, including during isolate shutdown.
+type registry struct {
 	sync.Mutex
-	next     uintptr
-	clients  map[uintptr]*client
-	requests map[uintptr]*exchange
-}{clients: make(map[uintptr]*client), requests: make(map[uintptr]*exchange)}
+	next     uint64
+	clients  map[uint64]*client
+	requests map[uint64]*exchange
+}
+
+var handles = registry{clients: make(map[uint64]*client), requests: make(map[uint64]*exchange)}
+
+// Keep late finalizers distinct from every subsequently issued handle.
+func (h *registry) nextIDLocked() uint64 {
+	if h.next == ^uint64(0) {
+		return 0
+	}
+	h.next++
+	return h.next
+}
 
 // A local cancellation closes Dart's receive port immediately. Wait only for
 // a synchronous post in progress, never for network I/O. Later callbacks can
@@ -82,34 +95,47 @@ func (p *eventPort) detach() {
 	p.Unlock()
 }
 
-func findRequest(id C.uintptr_t) *exchange {
+func findRequest(id C.uint64_t) *exchange {
 	handles.Lock()
 	defer handles.Unlock()
-	return handles.requests[uintptr(id)]
+	return handles.requests[uint64(id)]
 }
 
-//export eh_http_open_v2
-func eh_http_open_v2(setting *C.char, post C.uintptr_t, agent *C.uint8_t, length C.intptr_t) C.uintptr_t {
-	transport, err := newTransport(C.GoString(setting))
-	if err != nil || agent == nil || length < 0 {
+// GoStringN takes a C int, while the Dart allocation size is an intptr_t.
+func validTextSize(n int64) bool { return n >= 0 && n <= C.INT_MAX }
+
+//export eh_http_register_client
+func eh_http_register_client(setting *C.char, post C.EhDartPost, agent *C.char, length C.intptr_t) C.uint64_t {
+	if setting == nil || post == nil || !validTextSize(int64(length)) || (length != 0 && agent == nil) {
 		return 0
+	}
+	transport, err := newTransport(C.GoString(setting))
+	if err != nil {
+		return 0
+	}
+	var userAgent string
+	if length > 0 {
+		userAgent = C.GoStringN(agent, C.int(length))
 	}
 	handles.Lock()
 	defer handles.Unlock()
-	handles.next++
-	handles.clients[handles.next] = &client{
+	key := handles.nextIDLocked()
+	if key == 0 {
+		return 0
+	}
+	handles.clients[key] = &client{
 		transport: transport,
 		post:      post,
-		userAgent: []string{string(unsafe.Slice((*byte)(unsafe.Pointer(agent)), int(length)))},
+		userAgent: []string{userAgent},
 	}
-	return C.uintptr_t(handles.next)
+	return C.uint64_t(key)
 }
 
 //export eh_http_close
-func eh_http_close(id C.uintptr_t) {
+func eh_http_close(id C.uint64_t) {
 	handles.Lock()
-	c := handles.clients[uintptr(id)]
-	delete(handles.clients, uintptr(id))
+	c := handles.clients[uint64(id)]
+	delete(handles.clients, uint64(id))
 	handles.Unlock()
 	if c != nil {
 		c.closed.Store(true)
@@ -117,28 +143,36 @@ func eh_http_close(id C.uintptr_t) {
 	}
 }
 
-//export eh_http_start_v2
-func eh_http_start_v2(id C.uintptr_t, port C.int64_t, data *C.uint8_t, length C.intptr_t, flags C.uint8_t, connectUS C.int64_t, sendUS C.int64_t, readUS C.int64_t) C.uintptr_t {
+//export eh_http_register_request
+func eh_http_register_request(id C.uint64_t, port C.int64_t, data *C.char, length C.intptr_t, flags C.uint8_t, connectUS C.int64_t, sendUS C.int64_t, readUS C.int64_t) C.uint64_t {
 	handles.Lock()
-	c := handles.clients[uintptr(id)]
-	if c == nil || data == nil || length <= 0 {
+	c := handles.clients[uint64(id)]
+	if c == nil || port == 0 || data == nil || length <= 0 || !validTextSize(int64(length)) {
+		handles.Unlock()
+		return 0
+	}
+	key := handles.nextIDLocked()
+	if key == 0 {
 		handles.Unlock()
 		return 0
 	}
 	r := newExchange(nil)
 	r.port.post = func(kind int, data []byte) bool {
-		return bool(C.eh_http_post(c.post, port, C.int(kind),
-			(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(data))), C.intptr_t(len(data))))
+		var first *C.uint8_t
+		if len(data) != 0 {
+			// Both element types are uint8. cgo pins the backing array for
+			// this synchronous post; the VM copies its bytes before return.
+			first = (*C.uint8_t)(&data[0])
+		}
+		return bool(C.eh_http_post(c.post, port, C.int(kind), first, C.intptr_t(len(data))))
 	}
 	r.emit = r.port.send
-	handles.next++
-	key := handles.next
 	handles.requests[key] = r
 	handles.Unlock()
 
 	// Dart owns the input only until this function returns. All decoded
 	// strings below share this Go-owned copy for the duration of the request.
-	metadata := string(unsafe.Slice((*byte)(unsafe.Pointer(data)), int(length)))
+	metadata := C.GoStringN(data, C.int(length))
 	go func() {
 		defer func() {
 			r.cancel(context.Canceled)
@@ -158,7 +192,7 @@ func eh_http_start_v2(id C.uintptr_t, port C.int64_t, data *C.uint8_t, length C.
 		spec.ConnectUS, spec.SendUS, spec.ReadUS = int64(connectUS), int64(sendUS), int64(readUS)
 		r.runSpec(c.ready(), spec)
 	}()
-	return C.uintptr_t(key)
+	return C.uint64_t(key)
 }
 
 func decodeRequestFields(data string, agent []string) (requestSpec, bool) {
@@ -173,9 +207,12 @@ func decodeRequestFields(data string, agent []string) (requestSpec, bool) {
 	return spec, ok
 }
 
-//export eh_http_read
-func eh_http_read(id C.uintptr_t) {
-	if r := findRequest(id); r != nil {
+//export eh_http_read_v3
+func eh_http_read_v3(handle *C.EhHttpHandle) {
+	if handle == nil {
+		return
+	}
+	if r := findRequest(handle.id); r != nil {
 		select {
 		case r.demandQueue() <- struct{}{}:
 		default:
@@ -183,12 +220,21 @@ func eh_http_read(id C.uintptr_t) {
 	}
 }
 
-//export eh_http_upload
-func eh_http_upload(id C.uintptr_t, data *C.uint8_t, n C.int) {
-	if r := findRequest(id); r != nil && n >= 0 && n <= chunkSize {
-		var chunk []byte
+//export eh_http_upload_v3
+func eh_http_upload_v3(handle *C.EhHttpHandle, data *C.char, n C.int) {
+	if handle == nil {
+		return
+	}
+	if r := findRequest(handle.id); r != nil {
+		if n < 0 || n > chunkSize || (n > 0 && data == nil) {
+			go r.cancel(errInvalidBody)
+			return
+		}
+		// A Go string owns arbitrary bytes, including NUL and non-UTF-8.
+		// The empty chunk is EOF. Dart can release its buffer on return.
+		var chunk string
 		if n > 0 {
-			chunk = C.GoBytes(unsafe.Pointer(data), n)
+			chunk = C.GoStringN(data, n)
 		}
 		select {
 		case r.uploadQueue() <- chunk:
@@ -197,9 +243,12 @@ func eh_http_upload(id C.uintptr_t, data *C.uint8_t, n C.int) {
 	}
 }
 
-//export eh_http_cancel
-func eh_http_cancel(id C.uintptr_t) {
-	if r := findRequest(id); r != nil {
+//export eh_http_cancel_v3
+func eh_http_cancel_v3(handle *C.EhHttpHandle) {
+	if handle == nil {
+		return
+	}
+	if r := findRequest(handle.id); r != nil {
 		r.port.detach()
 		// Some net/http cancellation paths close sockets. They run on Go's
 		// scheduler, never on the thread that made the FFI call.

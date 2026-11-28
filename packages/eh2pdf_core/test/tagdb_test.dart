@@ -94,6 +94,40 @@ void main() {
       expect(r.first.insert, 'artist:"somebody\$" ');
     });
 
+    test('limited namespace results retain ranking across all four match types', () {
+      final ranked = TagDb(namespaces: const {'artist': '画师', 'other': '其他'},
+        tags: {
+          for (var i = 90; i >= 0; i--) 'artist:artist-$i': '画师$i',
+          'artist:long-example': 'Ar译名', 'artist:star': '译名',
+          'artist:fallback': '译ar', 'other:ar': '其他',
+        }, version: 'test');
+      final expected = ranked.searchTags('ar', limit: 200)
+          .where((entry) => entry.namespace == 'artist').map((entry) => entry.key).toList();
+      for (final limit in [0, 1, 5, 50, 93, 200]) {
+        expect(ranked.searchTags('作者:ar', limit: limit).map((entry) => entry.key),
+            expected.take(limit));
+      }
+    });
+
+    test('unscoped suggestions preserve equal-key ordering and Unicode suffixes', () {
+      final tags = <String, String>{
+        for (final key in ['a', 'aa', 'a☆', 'a𠮷', 'aÉ', 'Ma', 'a🙂'])
+          for (final ns in ['artist', 'character', 'other', 'group']) '$ns:$key': key,
+      };
+      final ranked = TagDb(namespaces: const {}, tags: tags, version: 'fixture');
+      final expected = tags.keys.toList()..sort((a, b) {
+        final x = a.substring(a.indexOf(':') + 1), y = b.substring(b.indexOf(':') + 1);
+        final score = (x.toLowerCase().startsWith('a') ? 0 : 2)
+            .compareTo(y.toLowerCase().startsWith('a') ? 0 : 2);
+        if (score != 0) return score;
+        return x.length == y.length ? x.compareTo(y) : x.length.compareTo(y.length);
+      });
+      for (final limit in [1, 8, 17, 80]) {
+        expect(ranked.searchTags('a', limit: limit).map((e) => '${e.namespace}:${e.key}'),
+            expected.take(limit));
+      }
+    });
+
     test('中文命名空间(画师:)反查缩写', () {
       final r = db.searchTags('画师:some');
       expect(r, isNotEmpty);

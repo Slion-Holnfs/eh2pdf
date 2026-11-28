@@ -6,7 +6,6 @@ environment:
   sdk: ^3.10.0
 resolution: workspace
 dependencies:
-  archive: ^4.0.0
   characters: ^1.4.1
   crypto: ^3.0.7
   # Streaming downloads reuse this version's response-stream handler.
@@ -27,5 +26,6 @@ dependencies:
   # GalleryPdfWriter uses the object encoder supplied by this version.
   pdf: 3.13.0
 dev_dependencies:
+  archive: ^4.0.0
   lints: ^6.0.0
   test: ^1.25.0

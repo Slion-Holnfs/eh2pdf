@@ -10,13 +10,13 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
+import 'dart:isolate';
 
-import 'package:archive/archive.dart' as ar;
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 
 import '../client/eh.dart';
+import '../pdf/native_pdf.dart' show extractNativeGzip;
 
 class TagDb {
   const TagDb({
@@ -84,38 +84,63 @@ class TagDb {
   /// [proxy]/[userAgent] 复用全局 HTTP 设置(与 EhClient 同栈)。
   static Future<TagDb> fetch(String dataDir,
       {String? proxy, String? userAgent}) async {
-    final dio = EhClient.buildDio(proxy: proxy, userAgent: userAgent);
+    final directory = await Directory(dataDir).create(recursive: true);
+    final staging = await directory.createTemp('.eh2pdf-tags-');
+    Dio? dio;
     try {
-      final resp = await dio.get(
+      dio = EhClient.buildDio(proxy: proxy, userAgent: userAgent);
+      final resp = await dio.get<ResponseBody>(
         downloadUrl,
-        options: Options(responseType: ResponseType.bytes),
+        options: Options(responseType: ResponseType.stream),
       );
-      final raw =
-          utf8.decode(ar.GZipDecoder().decodeBytes(resp.data as Uint8List));
-      final json = jsonDecode(raw) as Map<String, dynamic>;
-      json['updated_at'] = DateTime.now().toIso8601String();
-      final db = TagDb.fromReleaseJson(json);
-      await db.save(dataDir);
-      return db;
+      final packed = File(p.join(staging.path, 'release.gz'));
+      const limit = 128 << 20;
+      var received = 0;
+      final sink = packed.openWrite();
+      try {
+        await sink.addStream(resp.data!.stream.map((chunk) {
+          received += chunk.length;
+          if (received > limit) {
+            throw StateError('Tag database download exceeds size limit');
+          }
+          return chunk;
+        }));
+      } finally {
+        await sink.close();
+      }
+      final output = p.join(staging.path, 'release.json');
+      return await _importRelease(packed.path, output, dataDir, limit);
     } finally {
-      dio.close(force: true);
+      dio?.close(force: true);
+      await staging.delete(recursive: true);
     }
   }
+
+  static Future<TagDb> _importRelease(String source, String output, String dataDir,
+      int limit) => Isolate.run(() async {
+    extractNativeGzip(utf8.encode(source), isPath: true, stagedOutput: output,
+        maxTotalBytes: limit);
+    final json = jsonDecode(await File(output).readAsString()) as Map<String, dynamic>;
+    json['updated_at'] = DateTime.now().toIso8601String();
+    final db = TagDb.fromReleaseJson(json);
+    await db.save(dataDir);
+    return db;
+  });
 
   /// 本地缓存路径。
   static File cacheFile(String dataDir) => File(p.join(dataDir, 'tagdb.json'));
 
   /// 读取本地缓存;不存在/损坏返回 null。
-  static Future<TagDb?> loadOrNull(String dataDir) async {
+  static Future<TagDb?> loadOrNull(String dataDir) => Isolate.run(() {
     final f = cacheFile(dataDir);
     if (!f.existsSync()) return null;
     try {
-      final json = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+      final json = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
       return TagDb.fromReleaseJson(json);
     } catch (_) {
       return null;
     }
-  }
+  });
 
   /// 优先本地,缺失时联网获取。
   static Future<TagDb> loadOrFetch(String dataDir,
@@ -130,6 +155,15 @@ class TagDb {
   Future<void> save(String dataDir) async {
     final dir = Directory(dataDir);
     await dir.create(recursive: true);
+    final byNamespace = <String, Map<String, Object?>>{
+      for (final ns in namespaces.keys.where((n) => n != 'rows')) ns: {},
+    };
+    tags.forEach((fullKey, value) {
+      final colon = fullKey.indexOf(':');
+      if (colon <= 0) return;
+      byNamespace[fullKey.substring(0, colon)]?[fullKey.substring(colon + 1)] =
+          {'name': value};
+    });
     final json = <String, dynamic>{
       'version': version,
       'updated_at': DateTime.now().toIso8601String(),
@@ -141,22 +175,23 @@ class TagDb {
             for (final e in namespaces.entries) e.key: {'name': e.value},
           },
         },
-        for (final ns in namespaces.keys.where((n) => n != 'rows'))
+        for (final group in byNamespace.entries)
           {
-            'namespace': ns,
-            'frontMatters': {'name': namespaces[ns]},
-            'data': {
-              for (final e
-                  in tags.entries.where((e) => e.key.startsWith('$ns:')))
-                e.key.substring(ns.length + 1): {'name': e.value},
-            },
+            'namespace': group.key,
+            'frontMatters': {'name': namespaces[group.key]},
+            'data': group.value,
           },
       ],
     };
     final f = cacheFile(dataDir);
-    final tmp = File('${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
-    await tmp.writeAsString(jsonEncode(json), flush: true);
-    await tmp.rename(f.path);
+    final staging = await dir.createTemp('.eh2pdf-tag-cache-');
+    try {
+      final tmp = File(p.join(staging.path, 'tagdb.json'));
+      await tmp.writeAsString(jsonEncode(json), flush: true);
+      await tmp.rename(f.path);
+    } finally {
+      await staging.delete(recursive: true);
+    }
   }
 
   // ------------------------------------------------------------ 搜索联想
@@ -170,54 +205,119 @@ class TagDb {
     // 键名未知的 namespace(拼写错误等)→ 不联想
     if (token.ns != null && nsKey == null) return const [];
 
+    if (limit < 0) throw RangeError.value(limit, 'limit');
+    if (limit == 0) return const [];
     final part = token.key.toLowerCase();
-    final nsZhReverse = <String, String>{};
-    for (final e in namespaces.entries) {
-      if (e.key != 'rows' && e.value != e.key) nsZhReverse[e.value] = e.key;
-    }
-
+    final prefix = nsKey == null ? null : '$nsKey:';
     final matches = <TagAutocomplete>[];
-    for (final e in tags.entries) {
-      // e.key = 'ns:tag'
-      final sep = e.key.indexOf(':');
-      if (sep <= 0) continue;
-      final ns = e.key.substring(0, sep);
-      if (nsKey != null && ns != nsKey) continue;
-      final key = e.key.substring(sep + 1);
-      final zh = e.value;
-      final lowerKey = key.toLowerCase();
-      final lowerZh = zh.toLowerCase();
-      int score;
-      if (lowerKey.startsWith(part)) {
-        score = 0;
-      } else if (lowerZh.startsWith(part)) {
-        score = 1;
-      } else if (lowerKey.contains(part)) {
-        score = 2;
-      } else if (lowerZh.contains(part)) {
-        score = 3;
-      } else {
-        continue;
-      }
-      matches.add(TagAutocomplete(
+    final fullKeys = <String>[];
+    final ranks = <int>[];
+    final order = <int>[];
+
+    TagAutocomplete materialize(
+        String ns, String fullKey, int start, String zh, int score) {
+      return TagAutocomplete(
         namespace: ns,
-        key: key,
+        key: fullKey.substring(start),
         nsZh: namespaces[ns] ?? ns,
         zh: zh,
         operator: token.operator,
         matchStart: token.start,
         matchEnd: token.end,
         score: score,
-      ));
+      );
     }
-    matches.sort((a, b) {
-      final byScore = a.score.compareTo(b.score);
-      if (byScore != 0) return byScore;
-      final byLen = a.key.length.compareTo(b.key.length);
-      if (byLen != 0) return byLen;
-      return a.key.compareTo(b.key);
+
+    tags.forEach((fullKey, zh) {
+      if (prefix != null && !fullKey.startsWith(prefix)) return;
+      final sep = prefix == null ? fullKey.indexOf(':') : prefix.length - 1;
+      if (sep <= 0) return;
+      final start = sep + 1;
+      final folded = fullKey.toLowerCase();
+      final foldedStart = identical(folded, fullKey) ? start : folded.indexOf(':') + 1;
+      final keyPos = folded.indexOf(part, foldedStart);
+      int score;
+      if (keyPos == foldedStart) {
+        score = 0;
+      } else {
+        final zhPos = zh.toLowerCase().indexOf(part);
+        if (zhPos == 0) {
+          score = 1;
+        } else if (keyPos >= 0) {
+          score = 2;
+        } else if (zhPos >= 0) {
+          score = 3;
+        } else {
+          return;
+        }
+      }
+      if (nsKey == null) {
+        // Each match keeps a reference to the database key. Its two low rank
+        // bits hold the score (0..3), and the rest hold the suffix length.
+        order.add(fullKeys.length);
+        fullKeys.add(fullKey);
+        ranks.add((fullKey.length - start) * 4 + score);
+        return;
+      }
+      // Within a namespace each key is unique. Keep its best K candidates.
+      if (matches.length == limit) {
+        final last = matches.last;
+        if (score > last.score ||
+            (score == last.score && fullKey.length - start > last.key.length)) {
+          return;
+        }
+      }
+      final match = materialize(nsKey, fullKey, start, zh, score);
+      var lo = 0, hi = matches.length;
+      while (lo < hi) {
+        final mid = (lo + hi) ~/ 2;
+        if (_compareMatches(matches[mid], match) < 0) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      if (lo < limit) {
+        if (matches.length == limit) matches.removeLast();
+        matches.insert(lo, match);
+      }
     });
-    return matches.take(limit).toList(growable: false);
+    if (nsKey != null) return matches.toList(growable: false);
+
+    // Sorting the full set from its original insertion order preserves the
+    // tie ordering of List.sort for equal keys across namespaces.
+    order.sort((i, j) {
+      final left = ranks[i], right = ranks[j];
+      final byScore = (left & 3) - (right & 3);
+      if (byScore != 0) return byScore;
+      if (left != right) return left.compareTo(right);
+      return _compareTagSuffix(fullKeys[i], fullKeys[j], left >> 2);
+    });
+    return order.take(limit).map((index) {
+      final fullKey = fullKeys[index], rank = ranks[index];
+      final start = fullKey.length - (rank >> 2);
+      return materialize(
+          fullKey.substring(0, start - 1), fullKey, start, tags[fullKey]!, rank & 3);
+    }).toList(growable: false);
+  }
+
+  // Both keys already have the same suffix length. Compare the UTF-16 code
+  // units in place so sorting does not allocate a substring per comparison.
+  static int _compareTagSuffix(String left, String right, int length) {
+    final startLeft = left.length - length, startRight = right.length - length;
+    for (var i = 0; i < length; i++) {
+      final difference =
+          left.codeUnitAt(startLeft + i) - right.codeUnitAt(startRight + i);
+      if (difference != 0) return difference;
+    }
+    return 0;
+  }
+
+  static int _compareMatches(TagAutocomplete a, TagAutocomplete b) {
+    final byScore = a.score.compareTo(b.score);
+    if (byScore != 0) return byScore;
+    final byLen = a.key.length.compareTo(b.key.length);
+    return byLen != 0 ? byLen : a.key.compareTo(b.key);
   }
 
   /// 解析末 token(操作符/命名空间/键),与 JHenTai 的

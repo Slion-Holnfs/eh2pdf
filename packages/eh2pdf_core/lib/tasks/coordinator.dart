@@ -435,7 +435,9 @@ class Coordinator {
   final bool _persistJobs;
   late final File _jobsFile;
 
-  final List<ConvertTask> _tasks = [];
+  // The insertion order is also the FIFO scheduling order.
+  final _tasksById = <String, ConvertTask>{};
+  Iterable<ConvertTask> get _tasks => _tasksById.values;
   final _reservedOutputs = <String>{};
   final _events = StreamController<CoordinatorEvent>.broadcast();
   final _pending = <String, Completer<bool>>{};
@@ -467,6 +469,9 @@ class Coordinator {
   final _buildQueue = Queue<({ConvertTask task, List<String> imagePaths})>();
   int _accountCursor = 0;
   int _seq = 0;
+  bool _inBatch = false;
+  bool _batchNeedsPersist = false;
+  bool _batchNeedsPump = false;
   DateTime _lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<TagDb?>? _tagDbFuture;
@@ -487,12 +492,7 @@ class Coordinator {
 
   List<ConvertTask> get tasks => List.unmodifiable(_tasks);
 
-  ConvertTask? taskById(String id) {
-    for (final t in _tasks) {
-      if (t.id == id) return t;
-    }
-    return null;
-  }
+  ConvertTask? taskById(String id) => _tasksById[id];
 
   /// 重新载入配置文件(UI 修改账号/密钥/设置后调用;新任务立即生效)。
   void reloadConfig() {
@@ -525,7 +525,7 @@ class Coordinator {
         results.add(existing);
         continue;
       }
-      _tasks.add(task);
+      _tasksById[task.id] = task;
       results.add(task);
       if (parsed == null) {
         task.state = TaskState.failed;
@@ -567,7 +567,7 @@ class Coordinator {
     for (final other in _tasks) {
       if (_isActive(other) && other._inputKey == task._inputKey) return other;
     }
-    _tasks.add(task);
+    _tasksById[task.id] = task;
     _emit(task);
     _persist(force: true);
     _pump();
@@ -773,8 +773,23 @@ class Coordinator {
     return true;
   }
 
+  // A bulk command is synchronous. Persist its final queue once and schedule
+  // only after every task has seen the command, including on partial failure.
+  int _batchTaskChanges(int Function() change) {
+    _inBatch = true;
+    try {
+      return change();
+    } finally {
+      _inBatch = false;
+      final save = _batchNeedsPersist, pump = _batchNeedsPump;
+      _batchNeedsPersist = _batchNeedsPump = false;
+      if (save) _persist(force: true);
+      if (pump) _pump();
+    }
+  }
+
   /// 重新尝试队列中全部失败任务。
-  int retryAllFailed() {
+  int retryAllFailed() => _batchTaskChanges(() {
     final ids = _tasks
         .where((t) => t.state == TaskState.failed)
         .map((t) => t.id)
@@ -784,25 +799,25 @@ class Coordinator {
       if (retryTask(id)) count++;
     }
     return count;
-  }
+  });
 
   /// 暂停全部活动任务(排队/运行/待确认),返回生效数量。
-  int pauseAll() {
+  int pauseAll() => _batchTaskChanges(() {
     var n = 0;
     for (final t in _tasks.toList()) {
       if (pause(t.id)) n++;
     }
     return n;
-  }
+  });
 
   /// 继续全部已暂停任务,返回生效数量。
-  int resumeAll() {
+  int resumeAll() => _batchTaskChanges(() {
     var n = 0;
     for (final t in _tasks.toList()) {
       if (resume(t.id)) n++;
     }
     return n;
-  }
+  });
 
   /// 删除任务:排队/待确认/暂停/终态立即移除;运行中的先请求取消,
   /// 到阶段边界结束后移除。
@@ -821,7 +836,7 @@ class Coordinator {
     if (deleteFiles) unawaited(_deleteTaskFiles(t));
     _pauseRequested.remove(taskId);
     _pending.remove(taskId)?.complete(false);
-    _tasks.remove(t);
+    _tasksById.remove(t.id);
     unawaited(_releaseImport(t));
     _emitRemoved(taskId);
     _persist(force: true);
@@ -832,7 +847,7 @@ class Coordinator {
   /// 清空所有终态任务(done/failed/cancelled),返回移除数量。
   int clearFinished() {
     final ids = <String>[];
-    _tasks.removeWhere((t) {
+    _tasksById.removeWhere((id, t) {
       final terminal = t.state == TaskState.done ||
           t.state == TaskState.failed ||
           t.state == TaskState.cancelled;
@@ -851,7 +866,7 @@ class Coordinator {
 
   /// 清空全部任务:非运行态立即移除,运行态取消后在阶段边界移除。
   /// 返回仍在排空中的运行态任务数。
-  int clearAll() {
+  int clearAll() => _batchTaskChanges(() {
     var draining = 0;
     for (final t in _tasks.toList()) {
       if (t.state == TaskState.queued ||
@@ -863,14 +878,14 @@ class Coordinator {
         _removeRequested[t.id] = false;
         draining++;
       } else {
-        _tasks.remove(t);
+        _tasksById.remove(t.id);
         unawaited(_releaseImport(t));
         _emitRemoved(t.id);
       }
     }
     _persist(force: true);
     return draining;
-  }
+  });
 
   // ---------------------------------------------------------------- 浏览
 
@@ -957,6 +972,10 @@ class Coordinator {
 
   void _pump() {
     if (_disposed) return;
+    if (_inBatch) {
+      _batchNeedsPump = true;
+      return;
+    }
     // 下载段:配额内的排队任务立即开始下载
     while (_active < _maxConcurrency) {
       ConvertTask? next;
@@ -992,7 +1011,7 @@ class Coordinator {
           .then((imagePaths) async {
         _active--;
         if (_disposed) return;
-        if (imagePaths != null && _tasks.contains(task)) {
+        if (imagePaths != null && identical(_tasksById[task.id], task)) {
           task.progressText = null;
           task.frac = null;
           // 下载完成 → 进入封装队列(独立槽位),下载槽立刻腾给下一画廊
@@ -1049,7 +1068,7 @@ class Coordinator {
     if (!_removeRequested.containsKey(task.id)) return;
     final deleteFiles = _removeRequested.remove(task.id) ?? false;
     if (deleteFiles) await _deleteTaskFiles(task);
-    if (_tasks.remove(task)) {
+    if (_tasksById.remove(task.id) != null) {
       await _releaseImport(task);
       _emitRemoved(task.id);
       _persist(force: true);
@@ -1322,7 +1341,7 @@ class Coordinator {
         final ok = await pending.future;
         _pending.remove(t.id);
         if (!ok) {
-          if (_tasks.contains(t)) {
+          if (identical(_tasksById[t.id], t)) {
             if (_pauseRequested.remove(t.id) &&
                 t.state != TaskState.cancelled) {
               _setPaused(t);
@@ -1905,6 +1924,10 @@ class Coordinator {
 
   void _persist({bool force = false}) {
     if (!_persistJobs || _disposed) return;
+    if (_inBatch) {
+      _batchNeedsPersist = true;
+      return;
+    }
     final now = DateTime.now();
     if (!force && now.difference(_lastPersist) < const Duration(seconds: 2)) {
       return;
@@ -1935,6 +1958,7 @@ class Coordinator {
           .cast<Map<String, dynamic>>();
       final activeInputs = <String>{};
       for (final m in list) {
+        if (_tasksById.containsKey(m['id'])) continue;
         final stateName = m['state'] ?? 'queued';
         final active = stateName == 'queued' ||
             stateName == 'running' ||
@@ -1971,7 +1995,7 @@ class Coordinator {
           // 旧快照仅有展示字段；/s/ 的 token 也不是画廊 token。
           t._needsMetadataRefresh = true;
         }
-        _tasks.add(t); // 保持 [旧→新] 顺序,与 submit 一致(FIFO 调度)
+        _tasksById[t.id] = t; // 保持 [旧→新] 顺序,与 submit 一致(FIFO 调度)
       }
     } on VaultException {
       rethrow;
@@ -1980,7 +2004,14 @@ class Coordinator {
     }
   }
 
-  String _newId() => '${DateTime.now().millisecondsSinceEpoch}-${_seq++}';
+  String _newId() {
+    final time = DateTime.now().millisecondsSinceEpoch;
+    var id = '$time-${_seq++}';
+    while (_tasksById.containsKey(id)) {
+      id = '$time-${_seq++}';
+    }
+    return id;
+  }
 
   bool _disposed = false;
 

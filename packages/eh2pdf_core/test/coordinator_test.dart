@@ -70,6 +70,26 @@ void main() {
     await pumpEventQueue();
     await core.dispose();
   });
+  test('bulk pause saves the final queue in FIFO order and clears the ID index', () async {
+    final dir = Directory(Config.dirOverride!);
+    final c = Coordinator(config: const Config(), jobsDir: dir.path);
+    addTearDown(c.dispose);
+    final jobs = c.submitBatch(List.generate(12, (i) => 'invalid-$i'), const ConvertOptions());
+    for (final job in jobs) {
+      job.state = TaskState.awaitingConfirm;
+      job.stage = 'review_pages';
+    }
+    expect(c.pauseAll(), jobs.length);
+    final rows = CredentialVault.readJson(File(p.join(dir.path, 'jobs.json')), 'jobs')['tasks'] as List;
+    expect(rows.map((r) => r['state']), everyElement('paused'));
+    expect(rows.map((r) => r['id']), jobs.map((t) => t.id));
+    expect(c.removeTask(jobs[3].id), isTrue);
+    expect(c.taskById(jobs[3].id), isNull);
+    expect(c.taskById(jobs[4].id), same(jobs[4]));
+    expect(c.clearAll(), 0);
+    expect(c.tasks, isEmpty);
+    expect(c.taskById(jobs[4].id), isNull);
+  });
   group('ConvertTask JSON', () {
     test('image compression is captured when a gallery is queued', () {
       expect(const ConvertOptions(compressImages: true).quality, 80);

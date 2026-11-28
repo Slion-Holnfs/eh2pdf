@@ -62,6 +62,10 @@ void main() {
       } else if (path == '/redirect') {
         res.statusCode = HttpStatus.found;
         res.headers.set('location', 'http://other.example.test/landing');
+      } else if (path == '/public/api/categories') {
+        res.write('[]');
+      } else if (path == '/private/api/categories') {
+        res.statusCode = HttpStatus.unauthorized;
       } else if (path == '/favorites.php') {
         res.write(
           '<div class="gtr0"><a href="https://e-hentai.org/g/42/0123456789/"><b class="glink">Garden</b></a>'
@@ -618,6 +622,28 @@ void main() {
 
   final officialScripts =
       Platform.environment['EH2PDF_VENERA_TEST_LOGIN_SOURCES'];
+  test('LANraragi can read public folders and surfaces a protected server response', () async {
+    final url = Uri.parse(defaultVeneraIndex).resolve('lanraragi.js').toString();
+    final source = VeneraSource('lanraragi', 'LANraragi', 'fixture', url);
+    cache(url, source.version, '''
+      class Library extends ComicSource {
+        key='lanraragi';
+        settings={base:{type:'input',title:'server',default:'$root/public'}};
+        account={loginWithCookies:{fields:['apiKey'],validate:()=>false}};
+        async init(){try {await Network.get(this.loadSetting('base')+'/api/categories');}catch(e){}}
+        favorites={multiFolder:true,loadFolders:()=>({folders:{shelf:'Shelf'}}),
+          loadComics:()=>({comics:[{id:'1',title:'Atlas',tags:['maps']}],maxPage:1})};
+      }
+    ''');
+    final guest = source.withProfile(VeneraLibrary.guestProfileId);
+    expect((await library.capabilities(guest)).publicFavoriteFolders, isTrue);
+    expect((await library.favoriteFolders(guest)).single.id, 'shelf');
+    expect((await library.favorites(guest, folder: 'shelf')).books.single.tags, ['maps']);
+    await library.saveSettings(source, {'base': '$root/private'});
+    await expectLater(library.favoriteFolders(source), throwsA(predicate((e) => e.toString().contains('401'))));
+    expect(library.isSignedIn(source), isFalse);
+  }, skip: sdk == null);
+
   test('source init can replace a setting definition with its live default', () async {
     final s = fixture('live_default', '''
       settings = {host:{type:'input',title:'host',default:'initial.test'}};

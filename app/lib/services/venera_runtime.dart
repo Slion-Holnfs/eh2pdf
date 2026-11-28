@@ -98,7 +98,8 @@ class _Runtime {
     ).firstMatch(scripts.last)?[1];
     if (name == null) throw const FormatException('未找到 ComicSource 类');
     vm.evaluate(
-      'const officialGallery = ${source.isEhGallery}, officialPicacg = ${source.isOfficialPicacg};\n$_bridge\n;void 0;',
+      'const officialGallery = ${source.isEhGallery}, officialPicacg = ${source.isOfficialPicacg}, '
+      'publicFavoriteFolders = ${source.hasPublicFavoriteFolders};\n$_bridge\n;void 0;',
     );
     vm.evaluate(
       '(() => {\n${scripts.last}\n;globalThis.__source = new $name();})(); void 0;',
@@ -138,6 +139,7 @@ class _Runtime {
     final json = await vm.evaluate(
       'runSource(${jsonEncode(op)},${jsonEncode(args)}).then(JSON.stringify)',
     );
+    if (host.folderReadFailure case final failure?) throw failure;
     return json == null ? null : jsonDecode(json);
   }
 
@@ -607,6 +609,7 @@ function capabilities(s) {
     tagSuggestions: !!(s.search?.load || s.search?.loadNext) && s.search.enableTagsSuggestions === true,
     archives: typeof comic?.archive?.getArchives === 'function' && typeof comic.archive.getDownloadUrl === 'function',
     favorites: !!(f?.loadComics || f?.loadNext),
+    publicFavoriteFolders: publicFavoriteFolders && !!f?.loadFolders,
     folders: !!(f?.multiFolder && f?.loadFolders),
     login: form || web, formLogin: form,
     webLogin: web, loggedIn: s.isLogged, settings: Object.keys(sourceSettings(settings, quality)).length !== 0, quality,
@@ -656,7 +659,7 @@ function favoritesPage(f, folder, page) {
 }
 
 async function signedInAction(s, action) {
-  if (s.account && !s.isLogged) throw Error('请先登录当前图源的账号');
+  if (!publicFavoriteFolders && s.account && !s.isLogged) throw Error('请先登录当前图源的账号');
   try {
     return await action();
   } catch (error) {

@@ -92,6 +92,7 @@ class _Host {
   }
 
   String operation = 'thumbnail';
+  Object? folderReadFailure;
   String get _logScope => source == null ? 'venera' : 'venera/${source!.key}';
   bool stopped = false;
   // Non-null only while a user-initiated availability probe runs.
@@ -643,7 +644,13 @@ class _Host {
   }) async {
     final watch = Stopwatch()..start();
     final method = m['http_method'];
-    final host = Uri.tryParse(m['url'] is String ? m['url'] : '')?.host ?? '';
+    final uri = Uri.tryParse(m['url'] is String ? m['url'] : '');
+    final host = uri?.host ?? '';
+    // LANraragi supports public categories. Its script catches a denied or
+    // failed category request during init and can return stale cached folders.
+    final readingFolders = source?.hasPublicFavoriteFolders == true &&
+        (operation == 'favoriteFolders' || operation == 'favorites') &&
+        uri?.path.endsWith('/api/categories') == true;
     try {
       final response = await _networkRequest(
         m,
@@ -651,6 +658,9 @@ class _Host {
         maxBytes: maxBytes,
         sameOrigin: sameOrigin,
       );
+      if (readingFolders && response['status'] != HttpStatus.ok) {
+        folderReadFailure = HttpException('HTTP ${response['status']}', uri: uri);
+      }
       Diagnostics.log(
         'debug',
         _logScope,
@@ -658,6 +668,7 @@ class _Host {
       );
       return response;
     } catch (e, st) {
+      if (readingFolders) folderReadFailure = e;
       if (!stopped && e is! DownloadInterrupt) {
         // Request headers, request/response bodies and login form values never enter this event.
         Diagnostics.log(

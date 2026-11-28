@@ -54,6 +54,7 @@ class VeneraSource {
           Uri.parse(defaultVeneraIndex).resolve('$id.js').toString();
   bool get isOfficialPicacg => _official('picacg');
   bool get isOfficialWnacg => _official('wnacg');
+  bool get hasPublicFavoriteFolders => _official('lanraragi');
   VeneraSource withProfile(String id) => VeneraSource(
     key,
     name,
@@ -194,6 +195,7 @@ class VeneraCapabilities {
       tagSuggestions = flags['tagSuggestions'] == true,
       archives = flags['archives'] == true,
       favorites = flags['favorites'] == true,
+      publicFavoriteFolders = flags['publicFavoriteFolders'] == true,
       folders = flags['folders'] == true,
       login = flags['login'] == true,
       formLogin = flags['formLogin'] == true,
@@ -207,6 +209,7 @@ class VeneraCapabilities {
       tagSuggestions,
       archives,
       favorites,
+      publicFavoriteFolders,
       folders,
       login,
       formLogin,

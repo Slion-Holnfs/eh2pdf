@@ -371,7 +371,7 @@ class _SourcePanelState extends State<SourcePanel> {
   ];
 
   bool _canBrowseFavorites(VeneraCapabilities c) =>
-      c.favorites && ((!_isGuest && c.loggedIn) || !_hasLoginCapability(c));
+      c.favorites && ((!_isGuest && c.loggedIn) || !_hasLoginCapability(c) || c.publicFavoriteFolders);
 
   void _clearDetailsState() {
     _detailsGen++;

@@ -49,14 +49,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.13.1"
-  avif_native:
-    dependency: transitive
-    description:
-      name: avif_native
-      sha256: fed1aad8f8e855abf40a16484dcbfacea89b65154832d6af8ad46bf9353faf7a
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.2.0"
   barcode:
     dependency: transitive
     description:

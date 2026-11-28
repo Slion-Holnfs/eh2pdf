@@ -143,14 +143,16 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     '-DEH_OUT=$out',
     ...flags,
   ]);
-  await run(['--build', buildDir, '--config', 'Release']);
-  final name = code.targetOS.dylibFileName('ehviewer_tls');
-  output.assets.code.add(
-    CodeAsset(
-      package: input.packageName,
-      name: 'ehviewer_tls',
-      linkMode: DynamicLoadingBundled(),
-      file: File(p.join(out, name)).uri,
-    ),
-  );
+  await run(['--build', buildDir, '--config', 'Release', '--parallel', '4',
+    '--target', 'ehviewer_tls', 'eh2pdf_avif']);
+  for (final target in ['ehviewer_tls', 'eh2pdf_avif']) {
+    output.assets.code.add(
+      CodeAsset(
+        package: input.packageName,
+        name: target,
+        linkMode: DynamicLoadingBundled(),
+        file: File(p.join(out, code.targetOS.dylibFileName(target))).uri,
+      ),
+    );
+  }
 });

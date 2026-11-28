@@ -14,7 +14,6 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:avif_native/avif_native.dart' show AvifDecoder;
 import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
@@ -29,6 +28,7 @@ import '../models.dart';
 import '../staged_files.dart';
 import '../tags/db.dart';
 import '../tasks/pools.dart';
+import 'avif.dart';
 import 'concurrency.dart';
 import 'cover.dart';
 import 'file_writer.dart';
@@ -68,12 +68,8 @@ double _pdfRasterScale(int width, int height) {
 /// 读取图片显示尺寸(像素,含 EXIF 方向校正;JPEG 只读头部不解码像素)。
 (int, int) imageDimensions(Uint8List bytes) {
   if (detectImageExt(bytes) == 'avif') {
-    final decoder = AvifDecoder(bytes);
-    try {
-      return (decoder.width, decoder.height);
-    } finally {
-      decoder.dispose();
-    }
+    final page = readAvifPage(bytes);
+    return (page.width, page.height);
   }
   final image = pw.MemoryImage(bytes);
   return (image.width!, image.height!);
@@ -103,23 +99,6 @@ PdfPageFormat imagePageFormatForDimensions(int width, int height) {
 // 同一 isolate 内一次只执行一个转码，复用 Huffman/量化查找表。
 final _jpegEncoder = img.JpegEncoder();
 
-img.Image _decodeAvifPage(Uint8List bytes) {
-  final decoder = AvifDecoder(bytes);
-  try {
-    final frame = decoder.getNextFrame();
-    return img.Image.fromBytes(
-      width: frame.width,
-      height: frame.height,
-      bytes: frame.rgba.buffer,
-      bytesOffset: frame.rgba.offsetInBytes,
-      numChannels: 4,
-      order: img.ChannelOrder.rgba,
-    );
-  } finally {
-    decoder.dispose();
-  }
-}
-
 /// 顶层函数(供 isolate 执行):解码任意图片 → JPEG 字节。
 Future<TransferableTypedData> _convertToJpeg(
   String path,
@@ -130,7 +109,7 @@ Future<TransferableTypedData> _convertToJpeg(
   // A PDF page uses the first frame. Other formats (including animated WebP)
   // may need the decoder to composite a partial frame onto the full canvas.
   final decoded = switch (detectImageExt(bytes)) {
-    'avif' => _decodeAvifPage(bytes),
+    'avif' => readAvifPage(bytes, decode: true).image,
     'gif' => img.decodeGif(bytes, frame: 0),
     'png' => img.decodePng(bytes, frame: 0),
     _ => img.decodeImage(bytes),

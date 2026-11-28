@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 project(ehviewer_tls LANGUAGES C CXX)
+include(avif.cmake)
 include("${EH_DEPS_ROOT}/cmake/EchHttpDeps.cmake")
 add_library(ehviewer_tls SHARED ehviewer_tls.cc)
 target_compile_features(ehviewer_tls PRIVATE cxx_std_17)

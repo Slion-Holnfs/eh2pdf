@@ -6,7 +6,3 @@ workspace:
   - packages/eh2pdf_core
   - packages/eh2pdf_cli
   - app
-hooks:
-  user_defines:
-    avif_native:
-      features: decode

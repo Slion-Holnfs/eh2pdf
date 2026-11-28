@@ -62,10 +62,26 @@ class CoverEmojiFont {
   final _ligatures = <int, List<(List<int>, int)>>{};
   final _images = <int, pw.MemoryImage>{};
 
-  List<pw.InlineSpan> spans(String text, pw.TextStyle style) {
-    // VS15/VS16 are presentation hints, not independent glyphs. The selected
-    // font supplies the color presentation; Noto ligatures omit these hints.
-    final runes = text.runes.where((r) => r != 0xfe0e && r != 0xfe0f).toList();
+  static final _defaultEmoji = RegExp(
+    r'^\p{Emoji_Presentation}$',
+    unicode: true,
+  );
+
+  List<pw.InlineSpan> spans(
+    String text,
+    pw.TextStyle style, {
+    bool Function(int rune)? canRenderText,
+  }) {
+    // GSUB does not include presentation selectors. Keep the user's choice
+    // alongside the base rune without handing either selector to the PDF font.
+    final runes = <int>[], hints = <int, int>{};
+    for (final r in text.runes) {
+      if (r == 0xfe0e || r == 0xfe0f) {
+        if (runes.isNotEmpty) hints[runes.length - 1] = r;
+      } else {
+        runes.add(r);
+      }
+    }
     final result = <pw.InlineSpan>[];
     var plain = StringBuffer();
     void flush() {
@@ -93,18 +109,32 @@ class CoverEmojiFont {
         }
       }
       final bitmap = _font.bitmapOffsets[selected];
-      // Keep ordinary text (including ASCII digits) in the text font.
-      if (bitmap != null && (runes[i] > 0x7f || count > 1)) {
+      // A plain heart or arrow is searchable text when the text font has it.
+      // Explicit emoji, default color emoji and joined sequences keep CBDT.
+      final rune = runes[i], hint = hints[i];
+      if (bitmap != null &&
+          (count > 1 ||
+              (rune > 0x7f &&
+                  (hint == 0xfe0f ||
+                      (hint != 0xfe0e &&
+                          _defaultEmoji.hasMatch(String.fromCharCode(rune))) ||
+                      canRenderText?.call(rune) == false)))) {
         flush();
         final metrics = bitmap.metrics * style.fontSize!;
-        result.add(pw.WidgetSpan(
-          baseline: metrics.ascent + metrics.descent - metrics.height,
-          child: pw.SizedBox(
-            height: style.fontSize,
-            child: pw.Image(_images.putIfAbsent(
-                selected!, () => pw.MemoryImage(bitmap.data))),
+        result.add(
+          pw.WidgetSpan(
+            baseline: metrics.ascent + metrics.descent - metrics.height,
+            child: pw.SizedBox(
+              height: style.fontSize,
+              child: pw.Image(
+                _images.putIfAbsent(
+                  selected!,
+                  () => pw.MemoryImage(bitmap.data),
+                ),
+              ),
+            ),
           ),
-        ));
+        );
       } else if (runes[i] != 0x200d) {
         plain.writeCharCode(runes[i]);
       }

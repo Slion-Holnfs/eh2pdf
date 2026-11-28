@@ -1,7 +1,10 @@
 /// Optional typographic title page for an exported gallery.
 library;
 
+import 'dart:convert';
+import 'dart:io' show zlib;
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:characters/characters.dart';
 import 'package:pdf/pdf.dart';
@@ -14,6 +17,13 @@ import '../tasks/book_metadata.dart';
 import 'emoji.dart';
 
 part 'cover_layout.dart';
+part 'symbol_font_data.dart';
+
+// Keep the same offline glyphs in Flutter, CLI and pack isolates. Each
+// document gets its own font object; only the decoded font bytes are reused.
+final _symbolBytes = ByteData.sublistView(
+  Uint8List.fromList(zlib.decode(base64Decode(_symbolFontData))),
+);
 
 String humanReadableSize(int bytes) {
   if (bytes < 1024) return '$bytes B';
@@ -61,43 +71,53 @@ Uri? _coverLink(String raw) {
 typedef _CoverField = ({String label, String value});
 
 class _CoverContent {
-  _CoverContent(this.meta, this.font, this.emoji, this.pageCount, TagDb? db) {
+  _CoverContent(
+    this.context,
+    this.meta,
+    this.font,
+    this.emoji,
+    this.pageCount,
+    TagDb? db,
+  ) {
     const empty = TagDb(namespaces: {}, tags: {}, version: '');
     for (final raw in meta.tags) {
       final rawTag = translateTag(raw, db ?? empty);
       final sourceLabel = _oneLine(meta.tagNames[raw]);
-      final tag =
-          sourceLabel.isEmpty ? rawTag : translateTag(sourceLabel, db ?? empty);
+      final tag = sourceLabel.isEmpty
+          ? rawTag
+          : translateTag(sourceLabel, db ?? empty);
       final value = _oneLine(tag.tagZh);
       if (value.isEmpty) continue;
-      tagCount++;
       final label = _oneLine(tag.nsZh.isEmpty ? rawTag.nsZh : tag.nsZh);
-      if (!tagGroups.containsKey(label) && tagGroups.length == 4) continue;
-      final values = tagGroups.putIfAbsent(label, () => []);
-      if (values.length < 4) values.add(value);
+      tagGroups.putIfAbsent(label, () => []).add(value);
     }
   }
 
+  final pw.Context context;
   final GalleryMeta meta;
   final int? pageCount;
   final pw.Font font;
   final CoverEmojiFont? emoji;
   final _latin = pw.Font.helvetica();
   final _latinBold = pw.Font.helveticaBold();
+  late final _symbols = pw.Font.ttf(_symbolBytes);
+  late final _primaryFace = font.getFont(context);
+  late final _symbolFace = _symbols.getFont(context);
 
   String get title => _oneLine(meta.title);
-  late final String authors = (meta.authors.isNotEmpty
-          ? meta.authors
-          : BookMetadata.authorsFromTags(meta.tags))
-      .map(_oneLine)
-      .where((s) => s.isNotEmpty)
-      .toSet()
-      .join('、');
+  late final String authors =
+      (meta.authors.isNotEmpty
+              ? meta.authors
+              : BookMetadata.authorsFromTags(meta.tags))
+          .map(_oneLine)
+          .where((s) => s.isNotEmpty)
+          .toSet()
+          .join('、');
   late final Uri? sourceLink = _coverLink(meta.galleryUrl);
   late final String sourceAddress = sourceLink == null
       ? ''
       : sourceLink!.authority +
-          sourceLink!.path.replaceFirst(RegExp(r'/+$'), '');
+            sourceLink!.path.replaceFirst(RegExp(r'/+$'), '');
   late final String sourceName = _sourceName();
 
   String _sourceName() {
@@ -109,7 +129,7 @@ class _CoverContent {
       uri.host,
       uri.authority,
       sourceAddress,
-      uri.toString()
+      uri.toString(),
     ]) {
       if (lower == address.toLowerCase()) return '';
     }
@@ -129,93 +149,220 @@ class _CoverContent {
     if (meta.rating case final double score when score.isFinite && score >= 0)
       (
         label: '评分',
-        value: score.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '')
+        value: score.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), ''),
       ),
   ];
   final tagGroups = <String, List<String>>{};
-  int tagCount = 0;
 
-  ({List<_CoverField> rows, int hidden}) fitTags(
-      pw.Context context, double width, int lines) {
-    final rows = <_CoverField>[];
-    var hidden = tagCount;
-    for (final group in tagGroups.entries) {
-      var count = group.value.length;
-      var value = group.value.join(' · ');
-      // Prefer complete tag names. A single unusually long tag can still
-      // use the same ellipsis as a long title without concealing later tags.
-      while (count > 1 &&
-          _textLines(context, value, width, 12, lines, PdfColors.black, false)
-              .clipped) {
-        count--;
-        value = group.value.take(count).join(' · ');
+  // The PDF library emits a drawing command per fallback character. Group
+  // consecutive glyphs from one font so a long tag remains a text run.
+  Iterable<pw.TextSpan> _textRuns(String value, pw.Font latin) sync* {
+    int start = 0, offset = 0;
+    pw.Font? active;
+    for (final rune in value.runes) {
+      var face = font;
+      if (!_primaryFace.isRuneSupported(rune)) {
+        if (rune <= 0xff) {
+          face = latin;
+        } else if (_symbolFace.isRuneSupported(rune)) {
+          face = _symbols;
+        }
       }
-      rows.add((label: group.key, value: value));
-      hidden -= count;
+      if (active != null && !identical(face, active)) {
+        yield pw.TextSpan(
+          text: value.substring(start, offset),
+          style: pw.TextStyle(font: active),
+        );
+        start = offset;
+      }
+      active = face;
+      offset += rune > 0xffff ? 2 : 1;
     }
-    return (rows: rows, hidden: hidden);
+    if (active != null) {
+      yield pw.TextSpan(
+        text: value.substring(start),
+        style: pw.TextStyle(font: active),
+      );
+    }
   }
 
-  pw.Widget text(String value,
-          {required double size,
-          required double width,
-          int lines = 1,
-          double? minSize,
-          PdfColor color = PdfColors.black,
-          bool bold = false}) =>
-      pw.LayoutBuilder(builder: (context, constraints) {
-        final available = math.min(width, constraints!.maxWidth);
-        if (available <= 0 || value.isEmpty) return pw.SizedBox();
-        var fontSize = size;
-        var fitted =
-            _textLines(context, value, available, fontSize, lines, color, bold);
-        while (fitted.clipped && minSize != null && fontSize > minSize) {
-          fontSize = math.max(minSize, fontSize - 2);
-          fitted = _textLines(
-              context, value, available, fontSize, lines, color, bold);
+  pw.RichText line(
+    String value, {
+    required double size,
+    PdfColor color = PdfColors.black,
+    bool bold = false,
+  }) {
+    final latin = bold ? _latinBold : _latin;
+    final style = pw.TextStyle(
+      font: font,
+      fontSize: size,
+      color: color,
+      fontFallback: [latin, _symbols],
+    );
+    final spans = emoji?.spans(
+      value,
+      style,
+      canRenderText: (rune) =>
+          rune <= 0xff ||
+          _primaryFace.isRuneSupported(rune) ||
+          _symbolFace.isRuneSupported(rune),
+    );
+    return pw.RichText(
+      text: pw.TextSpan(
+        style: style,
+        children: spans == null
+            ? _textRuns(
+                value.replaceAll(_presentationHints, ''),
+                latin,
+              ).toList()
+            : [
+                for (final span in spans)
+                  if (span is pw.TextSpan)
+                    ..._textRuns(span.text!, latin)
+                  else
+                    span,
+              ],
+      ),
+      softWrap: false,
+      overflow: pw.TextOverflow.clip,
+    );
+  }
+
+  static final _presentationHints = RegExp(r'[\uFE0E\uFE0F]');
+
+  /// Keep whole tags together whenever possible. Split an oversized tag only
+  /// at grapheme boundaries and measure it using exactly the font we paint.
+  Iterable<String> wrapTags(
+    pw.Context ctx,
+    Iterable<String> values,
+    double width,
+    double size,
+  ) sync* {
+    bool fits(String value) =>
+        (line(
+          value,
+          size: size,
+        )..layout(ctx, const pw.BoxConstraints())).box!.width <=
+        width;
+    var pending = '';
+    final window = math.max(1, (width / size * 8).ceil());
+    for (final value in values) {
+      if (value.isEmpty) continue;
+      if (pending.isNotEmpty) {
+        if (pending.length + value.length <= window) {
+          final combined = '$pending · $value';
+          if (fits(combined)) {
+            pending = combined;
+            continue;
+          }
         }
-        final rows = fitted.rows;
-        if (rows.length == 1) return rows.single;
-        return pw.Column(
-            mainAxisSize: pw.MainAxisSize.min,
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: rows);
-      });
+        yield pending;
+      }
+      if (value.length <= window && fits(value)) {
+        pending = value;
+        continue;
+      }
+      final chars = value.characters.toList(growable: false);
+      var start = 0;
+      while (start < chars.length) {
+        var end = start + 1;
+        var high = math.min(start + window, chars.length);
+        while (end < high) {
+          final mid = (end + high + 1) ~/ 2;
+          if (fits(chars.getRange(start, mid).join())) {
+            end = mid;
+          } else {
+            high = mid - 1;
+          }
+        }
+        if (end < chars.length && chars[end] != ' ') {
+          for (var i = end - 1; i > start; i--) {
+            if (chars[i] == ' ') {
+              end = i;
+              break;
+            }
+          }
+        }
+        pending = chars.getRange(start, end).join().trimRight();
+        start = end;
+        while (start < chars.length && chars[start] == ' ') {
+          start++;
+        }
+        if (start < chars.length) yield pending;
+      }
+    }
+    if (pending.isNotEmpty) yield pending;
+  }
+
+  pw.Widget text(
+    String value, {
+    required double size,
+    required double width,
+    int lines = 1,
+    double? minSize,
+    PdfColor color = PdfColors.black,
+    bool bold = false,
+  }) => pw.LayoutBuilder(
+    builder: (context, constraints) {
+      final available = math.min(width, constraints!.maxWidth);
+      if (available <= 0 || value.isEmpty) return pw.SizedBox();
+      var fontSize = size;
+      var fitted = _textLines(
+        context,
+        value,
+        available,
+        fontSize,
+        lines,
+        color,
+        bold,
+      );
+      while (fitted.clipped && minSize != null && fontSize > minSize) {
+        fontSize = math.max(minSize, fontSize - 2);
+        fitted = _textLines(
+          context,
+          value,
+          available,
+          fontSize,
+          lines,
+          color,
+          bold,
+        );
+      }
+      final rows = fitted.rows;
+      if (rows.length == 1) return rows.single;
+      return pw.Column(
+        mainAxisSize: pw.MainAxisSize.min,
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: rows,
+      );
+    },
+  );
 
   ({List<pw.Widget> rows, bool clipped}) _textLines(
-      pw.Context ctx,
-      String value,
-      double available,
-      double size,
-      int lines,
-      PdfColor color,
-      bool bold) {
-    final style = pw.TextStyle(
-        font: font,
-        fontSize: size,
-        color: color,
-        fontFallback: [bold ? _latinBold : _latin]);
-    pw.RichText line(String s) => pw.RichText(
-        text: emoji == null
-            ? pw.TextSpan(text: s, style: style)
-            : pw.TextSpan(style: style, children: emoji!.spans(s, style)),
-        softWrap: false,
-        overflow: pw.TextOverflow.clip);
+    pw.Context ctx,
+    String value,
+    double available,
+    double size,
+    int lines,
+    PdfColor color,
+    bool bold,
+  ) {
+    pw.RichText row(String s) => line(s, size: size, color: color, bold: bold);
 
-    // Only inspect a bounded prefix of an unusually long title or tag.
+    // Only inspect a bounded prefix of a size-limited title or fact.
     // Fit with the actual PDF font and emoji metrics before adding an ellipsis.
     final cap = (available / size * 8).ceil() * lines + 1;
     final glyphs = value.characters.take(cap + 1).toList();
     final ellipsis = font.getFont(ctx).isRuneSupported(0x2026) ? '…' : '...';
     bool fits(String s) =>
-        (line(s)..layout(ctx, const pw.BoxConstraints())).box!.width <=
+        (row(s)..layout(ctx, const pw.BoxConstraints())).box!.width <=
         available;
     final rows = <pw.Widget>[];
     var start = 0;
     while (rows.length < lines && start < glyphs.length) {
       final rest = glyphs.getRange(start, glyphs.length).join();
       if (glyphs.length <= cap && fits(rest)) {
-        rows.add(line(rest));
+        rows.add(row(rest));
         return (rows: rows, clipped: false);
       }
       final last = rows.length + 1 == lines;
@@ -232,7 +379,7 @@ class _CoverContent {
         }
       }
       if (end == start) {
-        if (fits(ellipsis)) rows.add(line(ellipsis));
+        if (fits(ellipsis)) rows.add(row(ellipsis));
         break;
       }
       if (!last &&
@@ -242,7 +389,7 @@ class _CoverContent {
         final space = glyphs.lastIndexOf(' ', end - 1);
         if (space > start) end = space;
       }
-      rows.add(line(prefix(end)));
+      rows.add(row(prefix(end)));
       start = end;
       while (start < glyphs.length && glyphs[start] == ' ') {
         start++;
@@ -257,6 +404,8 @@ class _CoverContent {
 class CoverBuilder {
   const CoverBuilder._();
 
+  /// A single insertable PDF widget. Overflowing tag groups add metadata
+  /// pages at the same insertion point before the gallery images.
   static pw.Page buildPage({
     required GalleryMeta meta,
     required pw.Font font,
@@ -267,28 +416,51 @@ class CoverBuilder {
     pw.ImageProvider? artwork,
     int? pageCount,
   }) {
-    final content = _CoverContent(meta, font, emojiFont, pageCount, tagDb);
     final scale = _pageScale(pageFormat);
     final width = math.min(1000.0, pageFormat.width / scale);
     final height = math.min(940.0, pageFormat.height / scale);
-    return pw.Page(
-        pageTheme: pw.PageTheme(
-            pageFormat: pageFormat,
-            margin: pw.EdgeInsets.zero,
-            buildBackground: (context) =>
-                _buildCoverPaper(context.page.pageFormat)),
-        build: (context) => pw.Align(
-            alignment: pageFormat.height > height * scale * 1.5
-                ? pw.Alignment.topCenter
-                : pw.Alignment.center,
-            child: pw.SizedBox(
-                width: width * scale,
-                height: height * scale,
-                child: pw.FittedBox(
+    return pw.MultiPage(
+      pageTheme: pw.PageTheme(
+        pageFormat: pageFormat,
+        margin: pw.EdgeInsets.zero,
+        buildBackground: (context) => _buildCoverPaper(context.page.pageFormat),
+      ),
+      build: (context) {
+        final content = _CoverContent(
+          context,
+          meta,
+          font,
+          emojiFont,
+          pageCount,
+          tagDb,
+        );
+        final pages = _buildCoverLayouts(content, context, width, height);
+        return [
+          for (var i = 0; i < pages.length; i++) ...[
+            if (i > 0) pw.NewPage(),
+            pw.SizedBox(
+              width: pageFormat.width,
+              height: pageFormat.height,
+              child: pw.Align(
+                alignment: pageFormat.height > height * scale * 1.5
+                    ? pw.Alignment.topCenter
+                    : pw.Alignment.center,
+                child: pw.SizedBox(
+                  width: width * scale,
+                  height: height * scale,
+                  child: pw.FittedBox(
                     child: pw.SizedBox(
-                        width: width,
-                        height: height,
-                        child: _buildCoverLayout(
-                            content, context, width, height))))));
+                      width: width,
+                      height: height,
+                      child: pages[i],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ];
+      },
+    );
   }
 }

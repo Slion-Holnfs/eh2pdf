@@ -27,7 +27,32 @@ pw.Widget _buildCoverPaper(PdfPageFormat page) => pw.Container(
       ),
     );
 
-pw.Widget _buildCoverLayout(
+class _TagRow {
+  _TagRow(
+    this.widget,
+    this.height,
+    this.isGroupStart, {
+    this.repeatLabel,
+    this.value,
+  });
+
+  final pw.Widget widget;
+  final double height;
+  final bool isGroupStart;
+  final String? repeatLabel;
+  final String? value;
+}
+
+double _measureHeight(pw.Widget widget, pw.Context context, double width) {
+  widget.layout(
+    context,
+    pw.BoxConstraints(maxWidth: width),
+    parentUsesSize: true,
+  );
+  return widget.box?.height ?? 0.0;
+}
+
+List<pw.Widget> _buildCoverLayouts(
   _CoverContent c,
   pw.Context context,
   double width,
@@ -43,113 +68,262 @@ pw.Widget _buildCoverLayout(
   final hasAuthors = c.authors.isNotEmpty;
   final hasHeader = hasTitle || hasAuthors;
   final hasFacts = c.facts.isNotEmpty;
-  final hasTags = c.tagGroups.isNotEmpty;
-  final hasTagLabels = c.tagGroups.keys.any((k) => k.isNotEmpty);
   final hasSource = c.sourceLink != null || c.sourceName.isNotEmpty;
 
   final smallGap = compact ? 10.0 : 14.0;
   final sectionGap = compact ? 14.0 : 20.0;
-  final tagRowGap = compact ? 6.5 : 9.0;
-  final titleSize = compact ? 24.0 : 28.0;
-  final titleLines = height >= 740 ? 4 : 3;
-  final authorSize = compact ? 13.5 : 15.0;
+  final tagLineGap = compact ? 2.0 : 2.5;
+  final tagGroupGap = compact ? 7.5 : 10.0;
+  final footerGap = compact ? 12.0 : 16.0;
 
+  final headerWidget = hasHeader
+      ? _buildHeader(c, contentWidth, height, smallGap, compact)
+      : null;
   final factCols =
       c.facts.length <= 3 ? c.facts.length : (c.facts.length == 4 ? 2 : 3);
-  final factRows = hasFacts ? (c.facts.length / factCols).ceil() : 0;
+  final factsWidget = hasFacts
+      ? _buildFactsGrid(c, contentWidth, factCols, smallGap, compact)
+      : null;
 
-  final headerHeight = !hasHeader
-      ? 0.0
-      : 2.2 +
-          smallGap +
-          (hasTitle ? titleLines * titleSize * 1.42 : 0.0) +
-          (hasAuthors
-              ? (hasTitle ? smallGap : 0.0) + 2 * authorSize * 1.42
-              : 0.0);
-  final primaryRuleHeight =
-      hasHeader && (hasFacts || hasTags) ? sectionGap * 2 + 0.7 : 0.0;
-  final factsHeight =
-      !hasFacts ? 0.0 : factRows * 36.0 + (factRows - 1) * smallGap + 16.0;
-  final softRuleHeight = hasFacts && hasTags ? smallGap * 2 + 0.5 : 0.0;
-  final sourceHeight = !hasSource
-      ? 0.0
-      : (compact ? 21.0 : 28.0) +
-          (c.sourceName.isNotEmpty && c.sourceLink != null ? 48.0 : 30.0);
-  final hintReserve = hasTags && c.tagCount > 1 ? 22.0 : 0.0;
-  final tagBudget = contentHeight -
-      headerHeight -
-      primaryRuleHeight -
-      factsHeight -
-      softRuleHeight -
-      sourceHeight -
-      hintReserve;
+  final hasRawTagLabels =
+      c.tagGroups.entries.any((e) => e.key.isNotEmpty && e.value.isNotEmpty);
+  final valueWidth = hasRawTagLabels
+      ? contentWidth - _leafTagLabelWidth - _leafColGap
+      : contentWidth;
+  final tagRows =
+      _prepareTagRows(c, context, contentWidth, valueWidth, hasRawTagLabels);
+  final hasTags = tagRows.isNotEmpty;
+  final footerLabelWidth =
+      hasTags && hasRawTagLabels ? _leafTagLabelWidth : 28.0;
 
-  final doubleLineHeight = 2 * 12.0 * 1.42 + tagRowGap;
-  final tagLines = !hasTags
-      ? 1
-      : (c.tagGroups.length == 1 && 3 * 12.0 * 1.42 <= tagBudget
-          ? 3
-          : (c.tagGroups.length * doubleLineHeight - tagRowGap <= tagBudget
-              ? 2
-              : 1));
-
-  final body = <pw.Widget>[
-    if (hasHeader) ...[
-      pw.Container(width: 28, height: 2.2, color: _leafAccent),
-      pw.SizedBox(height: smallGap),
-      if (hasTitle)
-        c.text(c.title,
-            size: titleSize,
-            minSize: 18,
+  pw.Widget wrapPage(List<pw.Widget> children) => pw.SizedBox(
+        width: width,
+        height: height,
+        child: pw.Center(
+          child: pw.SizedBox(
             width: contentWidth,
-            lines: titleLines,
-            color: _leafInk,
-            bold: true),
-      if (hasTitle && hasAuthors) pw.SizedBox(height: smallGap),
-      if (hasAuthors)
-        c.text(c.authors,
-            size: authorSize,
-            minSize: 12,
-            width: contentWidth,
-            lines: 2,
-            color: _leafSub),
-    ],
-    if (hasHeader && (hasFacts || hasTags)) ...[
-      pw.SizedBox(height: sectionGap),
-      pw.Container(width: contentWidth, height: 0.7, color: _leafRule),
-      pw.SizedBox(height: sectionGap),
-    ],
-    if (hasFacts) _buildFactsGrid(c, contentWidth, factCols, smallGap, compact),
-    if (hasFacts && hasTags) ...[
-      pw.SizedBox(height: smallGap),
-      pw.Container(width: contentWidth, height: 0.5, color: _leafSoftRule),
-      pw.SizedBox(height: smallGap),
-    ],
-    if (hasTags)
-      _buildTagsBlock(
-          c, context, contentWidth, hasTagLabels, tagLines, tagRowGap, compact),
-  ];
+            height: contentHeight,
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: children,
+            ),
+          ),
+        ),
+      );
 
-  return pw.Center(
-    child: pw.SizedBox(
-      width: contentWidth,
-      height: contentHeight,
-      child: pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.Spacer(flex: 2),
-          ...body,
-          pw.Spacer(flex: 3),
-          if (hasSource) ...[
-            pw.SizedBox(height: compact ? 12 : 16),
-            _buildSourceFooter(c, contentWidth,
-                hasTagLabels ? _leafTagLabelWidth : 28.0, compact),
-          ],
+  List<pw.Widget> page1Head(bool includeTags) => [
+        if (headerWidget != null) headerWidget,
+        if (hasHeader && (hasFacts || includeTags)) ...[
+          pw.SizedBox(height: sectionGap),
+          pw.Container(width: contentWidth, height: 0.7, color: _leafRule),
+          pw.SizedBox(height: sectionGap),
         ],
-      ),
-    ),
-  );
+        if (factsWidget != null) factsWidget,
+        if (hasFacts && includeTags) ...[
+          pw.SizedBox(height: smallGap),
+          pw.Container(width: contentWidth, height: 0.5, color: _leafSoftRule),
+          pw.SizedBox(height: smallGap),
+        ],
+      ];
+
+  List<pw.Widget> sourceFooter({bool flexible = false}) => hasSource
+      ? [
+          if (flexible) pw.Spacer(),
+          pw.SizedBox(height: footerGap),
+          _buildSourceFooter(c, contentWidth, footerLabelWidth, compact),
+        ]
+      : const <pw.Widget>[];
+
+  if (!hasTags) {
+    return [
+      wrapPage([
+        pw.Spacer(flex: 2),
+        ...page1Head(false),
+        pw.Spacer(flex: 3),
+        ...sourceFooter(),
+      ]),
+    ];
+  }
+
+  const fitEps = 0.5;
+  final firstHead = page1Head(true);
+  final firstHeadHeight = firstHead.isEmpty
+      ? 0.0
+      : _measureHeight(
+          pw.Column(
+            mainAxisSize: pw.MainAxisSize.min,
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: firstHead,
+          ),
+          context,
+          contentWidth,
+        );
+  final footerReserved = !hasSource
+      ? 0.0
+      : footerGap +
+          _measureHeight(
+            _buildSourceFooter(
+              c,
+              contentWidth,
+              footerLabelWidth,
+              compact,
+              linkable: false,
+            ),
+            context,
+            contentWidth,
+          );
+  final page1Budget = contentHeight - firstHeadHeight - footerReserved - fitEps;
+
+  final runningHead = hasTitle ? c.title : (hasAuthors ? c.authors : '');
+  double? cachedContBudget;
+  double contBudget() => cachedContBudget ??= contentHeight -
+      _measureHeight(
+        _buildContinuationHeader(c, contentWidth, runningHead, compact),
+        context,
+        contentWidth,
+      ) -
+      fitEps;
+
+  final hasPage1Content = hasHeader || hasFacts || hasSource;
+  final pages = <pw.Widget>[];
+  var cursor = 0;
+
+  while (cursor < tagRows.length) {
+    final isFirst = pages.isEmpty;
+    final budget = isFirst ? page1Budget : contBudget();
+
+    pw.Widget? leadWidget;
+    double? leadHeight;
+    final repeatLabel = tagRows[cursor].repeatLabel;
+    if (!isFirst && repeatLabel != null) {
+      final candidate = _buildTagRow(
+        c,
+        repeatLabel,
+        tagRows[cursor].value,
+        valueWidth,
+        true,
+      );
+      final h = _measureHeight(candidate, context, contentWidth);
+      if (h <= budget) {
+        leadWidget = candidate;
+        leadHeight = h;
+      }
+    }
+
+    var used = 0.0;
+    var end = cursor;
+    for (var i = cursor; i < tagRows.length; i++) {
+      final row = tagRows[i];
+      final gap =
+          i == cursor ? 0.0 : (row.isGroupStart ? tagGroupGap : tagLineGap);
+      final h = i == cursor && leadHeight != null ? leadHeight : row.height;
+      if (used + gap + h > budget) break;
+      used += gap + h;
+      end = i + 1;
+    }
+
+    if (end == cursor && (!isFirst || !hasPage1Content)) {
+      end = cursor + 1;
+    }
+
+    final hasPageTags = end > cursor;
+    final tagSlice = hasPageTags
+        ? _buildTagSlice(
+            tagRows,
+            cursor,
+            end,
+            tagLineGap,
+            tagGroupGap,
+            lead: leadWidget,
+          )
+        : null;
+
+    if (isFirst) {
+      final isSinglePage = end == tagRows.length;
+      pages.add(wrapPage(isSinglePage
+          ? [
+              pw.Spacer(flex: 2),
+              ...page1Head(true),
+              if (tagSlice != null) tagSlice,
+              pw.Spacer(flex: 3),
+              ...sourceFooter(),
+            ]
+          : [
+              ...page1Head(hasPageTags),
+              if (tagSlice != null) tagSlice,
+              ...sourceFooter(flexible: true),
+            ]));
+    } else {
+      pages.add(wrapPage([
+        _buildContinuationHeader(c, contentWidth, runningHead, compact),
+        if (tagSlice != null) tagSlice,
+      ]));
+    }
+
+    cursor = end;
+  }
+
+  return pages;
 }
+
+pw.Widget _buildHeader(
+  _CoverContent c,
+  double contentWidth,
+  double pageHeight,
+  double smallGap,
+  bool compact,
+) =>
+    pw.Column(
+      mainAxisSize: pw.MainAxisSize.min,
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.Container(width: 28, height: 2.2, color: _leafAccent),
+        pw.SizedBox(height: smallGap),
+        if (c.title.isNotEmpty)
+          c.text(c.title,
+              size: compact ? 24.0 : 28.0,
+              minSize: 18,
+              width: contentWidth,
+              lines: pageHeight >= 740 ? 4 : 3,
+              color: _leafInk,
+              bold: true),
+        if (c.title.isNotEmpty && c.authors.isNotEmpty)
+          pw.SizedBox(height: smallGap),
+        if (c.authors.isNotEmpty)
+          c.text(c.authors,
+              size: compact ? 13.5 : 15.0,
+              minSize: 12,
+              width: contentWidth,
+              lines: 2,
+              color: _leafSub),
+      ],
+    );
+
+pw.Widget _buildContinuationHeader(
+  _CoverContent c,
+  double contentWidth,
+  String title,
+  bool compact,
+) =>
+    pw.Column(
+      mainAxisSize: pw.MainAxisSize.min,
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.Container(width: 20, height: 1.8, color: _leafAccent),
+        if (title.isNotEmpty) ...[
+          pw.SizedBox(height: compact ? 5 : 6),
+          c.text(title,
+              size: 10.5,
+              minSize: 9.5,
+              width: contentWidth,
+              lines: 1,
+              color: _leafMuted),
+        ],
+        pw.SizedBox(height: compact ? 8 : 10),
+        pw.Container(width: contentWidth, height: 0.5, color: _leafSoftRule),
+        pw.SizedBox(height: compact ? 12 : 16),
+      ],
+    );
 
 pw.Widget _buildFactsGrid(
   _CoverContent c,
@@ -165,121 +339,133 @@ pw.Widget _buildFactsGrid(
           ? math.min((contentWidth - colGap) / 2, 220.0)
           : (contentWidth - colGap * (cols - 1)) / cols;
   final valueSize = compact ? 12.0 : 12.5;
-  final rows = <pw.Widget>[];
-  for (var i = 0; i < c.facts.length; i += cols) {
-    if (i > 0) rows.add(pw.SizedBox(height: rowGap));
-    final end = math.min(i + cols, c.facts.length);
-    final cells = <pw.Widget>[];
-    for (var j = i; j < end; j++) {
-      if (j > i) cells.add(pw.SizedBox(width: colGap));
-      final fact = c.facts[j];
-      cells.add(pw.SizedBox(
-        width: cellWidth,
-        child: pw.Column(
-          mainAxisSize: pw.MainAxisSize.min,
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            c.text(fact.label, size: 10.5, width: cellWidth, color: _leafMuted),
-            pw.SizedBox(height: 3),
-            c.text(fact.value,
-                size: valueSize,
-                minSize: 11,
-                width: cellWidth,
-                lines: 2,
-                color: _leafInk),
-          ],
-        ),
-      ));
-    }
-    rows.add(pw.Row(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: cells,
-    ));
-  }
   return pw.Column(
     mainAxisSize: pw.MainAxisSize.min,
     crossAxisAlignment: pw.CrossAxisAlignment.start,
-    children: rows,
+    children: [
+      for (var i = 0; i < c.facts.length; i += cols) ...[
+        if (i > 0) pw.SizedBox(height: rowGap),
+        pw.Row(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            for (var j = i; j < math.min(i + cols, c.facts.length); j++) ...[
+              if (j > i) pw.SizedBox(width: colGap),
+              pw.SizedBox(
+                width: cellWidth,
+                child: pw.Column(
+                  mainAxisSize: pw.MainAxisSize.min,
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    c.text(c.facts[j].label,
+                        size: 10.5, width: cellWidth, color: _leafMuted),
+                    pw.SizedBox(height: 3),
+                    c.text(c.facts[j].value,
+                        size: valueSize,
+                        minSize: 11,
+                        width: cellWidth,
+                        lines: 2,
+                        color: _leafInk),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ],
+    ],
   );
 }
 
-pw.Widget _buildTagsBlock(
+List<_TagRow> _prepareTagRows(
   _CoverContent c,
   pw.Context context,
   double contentWidth,
+  double valueWidth,
   bool hasLabels,
-  int tagLines,
-  double rowGap,
-  bool compact,
 ) {
-  final valueWidth = hasLabels
-      ? contentWidth - _leafTagLabelWidth - _leafColGap
-      : contentWidth;
-  final fitted = c.fitTags(context, valueWidth, tagLines);
-  final children = <pw.Widget>[];
-
-  for (var i = 0; i < fitted.rows.length; i++) {
-    if (i > 0) children.add(pw.SizedBox(height: rowGap));
-    final row = fitted.rows[i];
-    final valueWidget = pw.SizedBox(
-      width: valueWidth,
-      child: c.text(row.value,
-          size: 12, width: valueWidth, lines: tagLines, color: _leafBody),
-    );
-    children.add(!hasLabels
-        ? valueWidget
-        : pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.SizedBox(
-                width: _leafTagLabelWidth,
-                child: row.label.isEmpty
-                    ? pw.SizedBox()
-                    : pw.Padding(
-                        padding: pw.EdgeInsets.only(top: 1),
-                        child: c.text(row.label,
-                            size: 10.5,
-                            minSize: 9.5,
-                            width: _leafTagLabelWidth,
-                            color: _leafMuted),
-                      ),
-              ),
-              pw.SizedBox(width: _leafColGap),
-              valueWidget,
-            ],
-          ));
+  final rows = <_TagRow>[];
+  for (final entry in c.tagGroups.entries) {
+    if (entry.value.isEmpty) continue;
+    final wrapped = c.wrapTags(context, entry.value, valueWidth, 12).toList();
+    if (wrapped.isEmpty) continue;
+    final labelLines = hasLabels && entry.key.isNotEmpty
+        ? c.wrapTags(context, [entry.key], _leafTagLabelWidth, 10.5).toList()
+        : const <String>[];
+    final singleLabel = labelLines.length == 1 ? labelLines.first : null;
+    final count = math.max(labelLines.length, wrapped.length);
+    for (var i = 0; i < count; i++) {
+      final label = i < labelLines.length ? labelLines[i] : null;
+      final value = i < wrapped.length ? wrapped[i] : null;
+      final widget = _buildTagRow(c, label, value, valueWidth, hasLabels);
+      rows.add(_TagRow(
+        widget,
+        _measureHeight(widget, context, contentWidth),
+        i == 0,
+        repeatLabel: i > 0 && value != null ? singleLabel : null,
+        value: value,
+      ));
+    }
   }
+  return rows;
+}
 
-  if (fitted.hidden > 0) {
-    if (children.isNotEmpty) children.add(pw.SizedBox(height: compact ? 7 : 9));
-    final hint = c.text(
-      '另有 ${fitted.hidden} 项标签未列出（共 ${c.tagCount} 项）',
-      size: 10.5,
-      minSize: 9.5,
-      width: valueWidth,
-      color: _leafMuted,
-    );
-    children.add(hasLabels
-        ? pw.Padding(
-            padding: pw.EdgeInsets.only(left: _leafTagLabelWidth + _leafColGap),
-            child: hint,
-          )
-        : hint);
+pw.Widget _buildTagRow(
+  _CoverContent c,
+  String? label,
+  String? value,
+  double valueWidth,
+  bool hasLabels,
+) {
+  final valueWidget =
+      value == null ? null : c.line(value, size: 12, color: _leafBody);
+  if (!hasLabels) {
+    return pw.SizedBox(width: valueWidth, child: valueWidget);
   }
-
-  return pw.Column(
-    mainAxisSize: pw.MainAxisSize.min,
+  final labelWidget = label == null
+      ? null
+      : value == null
+          ? c.line(label, size: 10.5, color: _leafMuted)
+          : pw.Padding(
+              padding: pw.EdgeInsets.only(top: 1),
+              child: c.line(label, size: 10.5, color: _leafMuted),
+            );
+  return pw.Row(
     crossAxisAlignment: pw.CrossAxisAlignment.start,
-    children: children,
+    children: [
+      pw.SizedBox(width: _leafTagLabelWidth, child: labelWidget),
+      pw.SizedBox(width: _leafColGap),
+      pw.SizedBox(width: valueWidth, child: valueWidget),
+    ],
   );
 }
+
+pw.Widget _buildTagSlice(
+  List<_TagRow> rows,
+  int start,
+  int end,
+  double lineGap,
+  double groupGap, {
+  pw.Widget? lead,
+}) =>
+    pw.Column(
+      mainAxisSize: pw.MainAxisSize.min,
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        for (var i = start; i < end; i++) ...[
+          if (i > start)
+            pw.SizedBox(height: rows[i].isGroupStart ? groupGap : lineGap),
+          i == start && lead != null ? lead : rows[i].widget,
+        ],
+      ],
+    );
 
 pw.Widget _buildSourceFooter(
   _CoverContent c,
   double contentWidth,
   double labelWidth,
-  bool compact,
-) {
+  bool compact, {
+  bool linkable = true,
+}) {
   final rawUrl = c.sourceLink?.toString();
   final bodyWidth = contentWidth - labelWidth - _leafColGap;
   final pw.Widget detail;
@@ -287,15 +473,14 @@ pw.Widget _buildSourceFooter(
     detail = c.text(c.sourceName,
         size: 11, minSize: 9.5, width: bodyWidth, color: _leafBody);
   } else {
-    final link = pw.UrlLink(
-      destination: rawUrl,
-      child: c.text(c.sourceAddress,
-          size: 10.5,
-          minSize: 9.5,
-          width: bodyWidth,
-          lines: 2,
-          color: _leafLink),
-    );
+    final address = c.text(c.sourceAddress,
+        size: 10.5,
+        minSize: 9.5,
+        width: bodyWidth,
+        lines: 2,
+        color: _leafLink);
+    final link =
+        linkable ? pw.UrlLink(destination: rawUrl, child: address) : address;
     detail = c.sourceName.isNotEmpty
         ? pw.Column(
             mainAxisSize: pw.MainAxisSize.min,
@@ -309,7 +494,6 @@ pw.Widget _buildSourceFooter(
           )
         : link;
   }
-
   return pw.Column(
     mainAxisSize: pw.MainAxisSize.min,
     crossAxisAlignment: pw.CrossAxisAlignment.start,

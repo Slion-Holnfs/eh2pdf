@@ -228,35 +228,104 @@ void main() {
     }
   });
 
-  test('a clipped tag leaves an accurate count of completely omitted tags',
-      () async {
-    final font = await FontResolver().resolve();
-    if (font == null) {
-      markTestSkipped('需要 CJK 字体');
-      return;
-    }
-    final dir = await Directory.systemTemp.createTemp('pdf_cover_tags');
-    addTearDown(() => dir.delete(recursive: true));
-    final meta = GalleryMeta(
+  test(
+    'all tag groups and long tags are printed before the image pages',
+    () async {
+      final font = await FontResolver().resolve();
+      if (font == null) {
+        markTestSkipped('需要 CJK 字体');
+        return;
+      }
+      final dir = await Directory.systemTemp.createTemp('pdf_cover_tags');
+      addTearDown(() => dir.delete(recursive: true));
+      final tags = [
+        for (var g = 0; g < 8; g++)
+          for (var i = 0; i < 40; i++)
+            'group$g:Atlas-${g}_${i.toString().padLeft(2, '0')}',
+      ];
+      final longGroup = List.filled(170, 'GroupKey').join(' ');
+      final meta = GalleryMeta(
         gid: 0,
         token: '',
         site: EhSite.ehentai,
-        title: 'Catalogue',
+        title: 'Catalogue ☆ ★ ♡ ♪ →',
         sourceUrl: 'file:///example/archive',
         tags: [
-          'genre:${'W' * 250}',
-          for (var i = 0; i < 5; i++) 'genre:unlisted$i',
-        ]);
-    final file = await PdfBuilder.build(
-        imagePaths: const [],
-        outPath: '${dir.path}/summary.pdf',
-        meta: meta,
-        coverPage: CoverBuilder.buildPage(meta: meta, font: font));
-    final raw = latin1.decode(await file.readAsBytes());
-    final printed = _extractPdfEvidence(raw)['literals'] as String;
-    expect(printed, contains('WWW'));
-    expect(printed, isNot(contains('unlisted')));
-    expect(printed, contains('5'));
-    expect(raw, isNot(contains('/URI')));
+          ...tags,
+          'genre:LongStart${'W' * 250}LongEnd',
+          '$longGroup:SingleEntry',
+        ],
+      );
+      final pool = IsolatePool(size: 1);
+      addTearDown(pool.dispose);
+      final page = File('${dir.path}/page.png')..writeAsBytesSync(_png(96, 64));
+      final file = await PdfBuilder.buildInWorker(
+        packPool: pool,
+        options: PdfBuildOptions(
+          imagePaths: [page.path],
+          coverEnabled: true,
+          outPath: '${dir.path}/summary.pdf',
+          meta: meta,
+        ),
+      );
+      final raw = latin1.decode(await file.readAsBytes());
+      final evidence = _extractPdfEvidence(raw);
+      final printed = evidence['literals'] as String;
+      for (final tag in tags) {
+        final value = tag.split(':').last;
+        expect(value.allMatches(printed), hasLength(1), reason: value);
+      }
+      expect(printed, contains('LongStart'));
+      expect(printed, contains('LongEnd'));
+      expect('GroupKey'.allMatches(printed), hasLength(170));
+      expect('SingleEntry'.allMatches(printed), hasLength(1));
+      expect(
+        evidence['uni'] as Set<String>,
+        containsAll(['2606', '2605', '2661', '266A', '2192']),
+      );
+      final objects = {
+        for (final m in RegExp(
+          r'(\d+) 0 obj\b(.*?)endobj',
+          dotAll: true,
+        ).allMatches(raw))
+          m[1]!: m[2]!,
+      };
+      final kids = RegExp(r'/Kids\s*\[([^\]]+)\]').firstMatch(raw)![1]!;
+      final pages = [
+        for (final ref in RegExp(r'(\d+) 0 R').allMatches(kids))
+          objects[ref[1]]!,
+      ];
+      expect(pages.length, greaterThan(2));
+      expect(pages.last, contains('/XObject'));
+      expect(
+        pages
+            .take(pages.length - 1)
+            .where((s) => RegExp(r'/I\d+\s+\d+ 0 R').hasMatch(s)),
+        isEmpty,
+      );
+      expect(raw, isNot(contains('/URI')));
+    },
+  );
+
+  test('text symbols remain selectable without a CJK or emoji font', () async {
+    final doc = pw.Document(compress: false);
+    doc.addPage(
+      CoverBuilder.buildPage(
+        meta: const GalleryMeta(
+          gid: 0,
+          token: '',
+          site: EhSite.ehentai,
+          title: '☆︎ ★ ♡ ♫ →',
+          sourceUrl: '',
+        ),
+        font: pw.Font.helvetica(),
+      ),
+    );
+    final raw = latin1.decode(await doc.save());
+    expect(
+      _extractPdfEvidence(raw)['uni'] as Set<String>,
+      containsAll(['2606', '2605', '2661', '266B', '2192']),
+    );
+    expect(raw, isNot(contains('/Subtype/Image')));
   });
 }

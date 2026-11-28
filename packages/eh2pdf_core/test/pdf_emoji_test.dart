@@ -28,6 +28,13 @@ void main() {
     final text = emoji.spans('中文 ABC 123!?', style);
     expect(text, hasLength(1));
     expect((text.single as pw.TextSpan).text, '中文 ABC 123!?');
+    final symbols = emoji.spans(
+      '☆︎ ♡ ♥︎ ❤ ↔',
+      style,
+      canRenderText: (_) => true,
+    );
+    expect((symbols.single as pw.TextSpan).text, '☆ ♡ ♥ ❤ ↔');
+    expect(emoji.spans('♥️', style).single, isA<pw.WidgetSpan>());
   });
 
   test('worker 封面嵌入彩色 emoji，原文与汉化标签均不替换成问号', () async {

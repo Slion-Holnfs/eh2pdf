@@ -560,6 +560,7 @@ Future<File> _packWorker(
       dataDir: o.fontDataDir,
       proxy: o.proxy,
       userAgent: o.userAgent,
+      allowDownload: o.meta!.comicInfo == null,
     );
     final font = await resolver.resolve(configured: o.cjkFont);
     if (font != null) {

@@ -2,9 +2,11 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:flutter/services.dart' show rootBundle;
 
 import '../services/venera_library.dart';
 import '../platform/network_route.dart';
@@ -79,6 +81,16 @@ class CoordinatorHost {
       }
     });
     try {
+      try {
+        await FontResolver.installBundledFont(Config.dataDirPath, () async {
+          final data = await rootBundle.load('assets/fonts/DroidSansFallbackFull.ttf.gz');
+          final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+          return Isolate.run(() => gzip.decode(bytes));
+        });
+      } catch (error, stack) {
+        Diagnostics.log('warning', 'pdf', '安装内置 PDF 字体失败',
+            error: error, stackTrace: stack);
+      }
       await Isolate.spawn(
         _worker,
         [

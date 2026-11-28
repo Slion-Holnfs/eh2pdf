@@ -85,13 +85,14 @@ List<pw.Widget> _buildCoverLayouts(
       ? _buildFactsGrid(c, contentWidth, factCols, smallGap, compact)
       : null;
 
+  final sections = _coverSections(c).toList(growable: false);
   final hasRawTagLabels =
-      c.tagGroups.entries.any((e) => e.key.isNotEmpty && e.value.isNotEmpty);
+      sections.any((e) => e.key.isNotEmpty && e.value.isNotEmpty);
   final valueWidth = hasRawTagLabels
       ? contentWidth - _leafTagLabelWidth - _leafColGap
       : contentWidth;
   final tagRows =
-      _prepareTagRows(c, context, contentWidth, valueWidth, hasRawTagLabels);
+      _prepareTagRows(c, context, contentWidth, valueWidth, hasRawTagLabels, sections);
   final hasTags = tagRows.isNotEmpty;
   final footerLabelWidth =
       hasTags && hasRawTagLabels ? _leafTagLabelWidth : 28.0;
@@ -382,9 +383,10 @@ List<_TagRow> _prepareTagRows(
   double contentWidth,
   double valueWidth,
   bool hasLabels,
+  List<MapEntry<String, List<String>>> sections,
 ) {
   final rows = <_TagRow>[];
-  for (final entry in c.tagGroups.entries) {
+  for (final entry in sections) {
     if (entry.value.isEmpty) continue;
     final wrapped = c.wrapTags(context, entry.value, valueWidth, 12).toList();
     if (wrapped.isEmpty) continue;
@@ -517,4 +519,52 @@ pw.Widget _buildSourceFooter(
       ),
     ],
   );
+}
+
+Iterable<MapEntry<String, List<String>>> _coverSections(_CoverContent c) sync* {
+  final info = c.meta.comicInfo;
+  if (info != null) {
+    final scalars = <(String, String?)>[
+      ('系列', info['Series']),
+      ('卷号', info['Volume']),
+      ('编号', info['Number']),
+      ('出版社', info['Publisher']),
+      ('出版品牌', info['Imprint']),
+      ('语言', info['LanguageISO']),
+      ('发行日期', info.publicationDate),
+    ];
+    for (final (label, raw) in scalars) {
+      final value = _oneLine(raw);
+      if (value.isNotEmpty) {
+        yield MapEntry(label, [value]);
+      }
+    }
+    const listFields = <String, String>{
+      'Inker': '描线',
+      'Colorist': '上色',
+      'Letterer': '嵌字',
+      'CoverArtist': '封面',
+      'Editor': '编辑',
+      'Translator': '翻译',
+      'Characters': '角色',
+      'Teams': '团队',
+      'Locations': '地点',
+      'StoryArc': '故事线',
+    };
+    for (final entry in listFields.entries) {
+      final values = info
+          .list(entry.key)
+          .map(_oneLine)
+          .where((v) => v.isNotEmpty)
+          .toList();
+      if (values.isNotEmpty) {
+        yield MapEntry(entry.value, values);
+      }
+    }
+    final summary = _oneLine(info['Summary']);
+    if (summary.isNotEmpty) {
+      yield MapEntry('简介', [summary]);
+    }
+  }
+  yield* c.tagGroups.entries;
 }

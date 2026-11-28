@@ -1,12 +1,31 @@
 import 'dart:io';
 
 import 'package:eh2pdf_app/services/local_folder.dart';
+import 'package:eh2pdf_core/eh2pdf_core.dart' show FontResolver;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('a fresh offline install can use the packaged PDF cover font', () async {
+    final root = await Directory.systemTemp.createTemp('eh2pdf-bundled-font-');
+    addTearDown(() => root.delete(recursive: true));
+    var loads = 0;
+    Future<List<int>> load() async {
+      loads++;
+      final asset = await rootBundle.load('assets/fonts/DroidSansFallbackFull.ttf.gz');
+      return gzip.decode(asset.buffer.asUint8List(asset.offsetInBytes, asset.lengthInBytes));
+    }
+    await FontResolver.installBundledFont(root.path, load);
+    await FontResolver.installBundledFont(root.path, load);
+    expect(loads, 1);
+    final cached = Directory(p.join(root.path, 'fonts')).listSync().single;
+    final font = await FontResolver(allowDownload: false).resolve(configured: cached.path);
+    expect(font, isNotNull);
+    expect(await (cached as File).openRead(0, 4).first, [0, 1, 0, 0]);
+  });
+
   test(
     'folder settings preserve existing paths with trailing spaces',
     () async {

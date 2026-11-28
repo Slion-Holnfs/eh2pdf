@@ -19,6 +19,7 @@ class FontResolver {
     this.dataDir,
     this.proxy,
     this.userAgent,
+    this.allowDownload = true,
   });
 
   /// 系统常见 CJK 字体候选(跨平台)。
@@ -46,6 +47,19 @@ class FontResolver {
   /// 全局代理/UA(与 EhClient 同栈,否则配置了代理的联网下载失败)。
   final String? proxy;
   final String? userAgent;
+  final bool allowDownload;
+
+  static File _bundledFont(String dir) =>
+      File(p.join(dir, 'fonts', 'DroidSansFallback-bundled.ttf'));
+
+  /// Make the Flutter asset available to pure Dart pack isolates. Atomic
+  /// installation keeps simultaneous launches and interrupted writes safe.
+  static Future<void> installBundledFont(
+      String dataDir, Future<List<int>> Function() load) async {
+    final file = _bundledFont(dataDir);
+    if (await file.exists()) return;
+    await _cacheFont(file.path, await load());
+  }
 
   /// CBDT/CBLC 位图字体由 pdf 包作为内嵌彩色图片绘制。
   /// 不使用 Apple/Windows 的其他彩色字体格式（pdf 不支持）。
@@ -68,6 +82,7 @@ class FontResolver {
     final target = p.join(dataDir!, 'fonts', 'NotoColorEmoji.ttf');
     final cached = await _tryLoadEmoji(target);
     if (cached != null) return cached;
+    if (!allowDownload) return null;
     try {
       final dio = EhClient.buildDio(proxy: proxy, userAgent: userAgent);
       try {
@@ -111,6 +126,8 @@ class FontResolver {
       final target = p.join(dataDir!, 'fonts', 'DroidSansFallbackFull.ttf');
       var font = await _tryLoad(target);
       if (font != null) return font;
+      font = await _tryLoad(_bundledFont(dataDir!).path);
+      if (font != null || !allowDownload) return font;
       try {
         final dio = EhClient.buildDio(proxy: proxy, userAgent: userAgent);
         try {
@@ -130,7 +147,7 @@ class FontResolver {
     return null;
   }
 
-  Future<void> _cacheFont(String path, Uint8List bytes) async {
+  static Future<void> _cacheFont(String path, List<int> bytes) async {
     final parent = File(path).parent;
     await parent.create(recursive: true);
     final staging = await parent.createTemp('.eh2pdf-font-');

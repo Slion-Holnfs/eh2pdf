@@ -181,13 +181,14 @@ impl<'a> Samples<'a> {
             if self.bits() == 16 && self.bytes.as_ptr().align_offset(2) != 0 {
                 self.bytes.to_mut();
             }
+            let has_alpha = self.has_alpha();
             self.bytes = Cow::Owned(resize_box(
-                &self.bytes,
+                self.bytes,
                 self.width,
                 self.height,
                 pixel_type,
                 target,
-                self.has_alpha(),
+                has_alpha,
             )?);
             (self.width, self.height) = (target.width, target.height);
         }

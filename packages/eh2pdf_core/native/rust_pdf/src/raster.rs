@@ -14,6 +14,8 @@ use crate::{
     jpeg, Result,
 };
 
+mod shrink;
+
 pub(crate) fn probe_image(path: &str) -> Result<ImageInfo> {
     let input = File::open(path)?;
     let bytes = input.metadata()?.len();
@@ -190,18 +192,24 @@ impl Target {
 }
 
 pub(crate) fn resize_box(
-    samples: &[u8],
+    samples: Cow<'_, [u8]>,
     width: u32,
     height: u32,
     pixel_type: PixelType,
     target: &Target,
     has_alpha: bool,
 ) -> Result<Vec<u8>> {
-    let input = ImageRef::new(width, height, samples, pixel_type)?;
-    let mut output = Image::new(target.width, target.height, pixel_type);
     let options = ResizeOptions::new()
         .resize_alg(ResizeAlg::Convolution(FilterType::Box))
         .use_alpha(has_alpha);
+    let samples = match samples {
+        Cow::Owned(data) if width >= target.width && height >= target.height => {
+            return shrink::resize(data, width, height, pixel_type, target, options);
+        }
+        other => other,
+    };
+    let input = ImageRef::new(width, height, &samples, pixel_type)?;
+    let mut output = Image::new(target.width, target.height, pixel_type);
     Resizer::new().resize(&input, &mut output, &options)?;
     Ok(output.into_vec())
 }
@@ -219,40 +227,39 @@ impl<'a> Raster<'a> {
         Ok(())
     }
 
-    fn resize(mut self, target: &Target) -> Result<Cow<'a, [u8]>> {
-        if self.width != target.width || self.height != target.height {
-            match &mut self.pixels {
-                Cow::Owned(data) if self.width <= target.width && self.height <= target.height => {
-                    let width = self.width as usize;
-                    let height = self.height as usize;
-                    let dst_width = target.width as usize;
-                    let dst_height = target.height as usize;
-                    match self.pixel_type {
-                        PixelType::U8 => {
-                            enlarge_box::<1>(data, width, height, dst_width, dst_height)?
-                        }
-                        PixelType::U8x3 => {
-                            enlarge_box::<3>(data, width, height, dst_width, dst_height)?
-                        }
-                        PixelType::U8x4 => {
-                            enlarge_box::<4>(data, width, height, dst_width, dst_height)?
-                        }
-                        _ => return Err("unsupported PDF pixel layout".into()),
-                    }
-                }
-                pixels => {
-                    return Ok(Cow::Owned(resize_box(
-                        pixels,
-                        self.width,
-                        self.height,
-                        self.pixel_type,
-                        target,
-                        false,
-                    )?));
-                }
-            }
+    fn resize(self, target: &Target) -> Result<Cow<'a, [u8]>> {
+        if (self.width, self.height) == (target.width, target.height) {
+            return Ok(self.pixels);
         }
-        Ok(self.pixels)
+        match self.pixels {
+            Cow::Owned(mut data) if self.width <= target.width && self.height <= target.height => {
+                let width = self.width as usize;
+                let height = self.height as usize;
+                let dst_width = target.width as usize;
+                let dst_height = target.height as usize;
+                match self.pixel_type {
+                    PixelType::U8 => {
+                        enlarge_box::<1>(&mut data, width, height, dst_width, dst_height)?
+                    }
+                    PixelType::U8x3 => {
+                        enlarge_box::<3>(&mut data, width, height, dst_width, dst_height)?
+                    }
+                    PixelType::U8x4 => {
+                        enlarge_box::<4>(&mut data, width, height, dst_width, dst_height)?
+                    }
+                    _ => return Err("unsupported PDF pixel layout".into()),
+                }
+                Ok(Cow::Owned(data))
+            }
+            pixels => Ok(Cow::Owned(resize_box(
+                pixels,
+                self.width,
+                self.height,
+                self.pixel_type,
+                target,
+                false,
+            )?)),
+        }
     }
 
     fn encode(

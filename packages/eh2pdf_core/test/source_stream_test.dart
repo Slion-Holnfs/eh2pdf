@@ -4,7 +4,15 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/client/eh.dart';
+import 'package:eh2pdf_core/client/source_redirects.dart';
 import 'package:test/test.dart';
+
+class _CustomRequestOptions extends RequestOptions {
+  _CustomRequestOptions() : super(path: 'https://example.com/raw');
+
+  @override
+  Uri get uri => Uri.https('example.com', '/overridden');
+}
 
 void main() {
   late HttpServer server;
@@ -23,6 +31,50 @@ void main() {
   tearDown(() async {
     client.close(force: true);
     await server.close(force: true);
+  });
+
+  test('source URL resolution matches Dio for complete and composed URLs', () {
+    for (final request in [
+      RequestOptions(path: 'https://[::1]:8080/a/../雪%2Fb?q=%2F%2B#part'),
+      RequestOptions(path: 'http://example.com/a/./b/../?'),
+      RequestOptions(
+        baseUrl: 'https://example.com/catalog/',
+        path: 'a/../entry?tag=A',
+        queryParameters: {
+          'tag': ['B C', '雪'],
+        },
+      ),
+      _CustomRequestOptions(),
+    ]) {
+      expect(sourceRequestUri(request).toString(), request.uri.toString());
+    }
+  });
+
+  test('redirects resolve against the URI sent on the preceding hop', () async {
+    final tags = ['before'];
+    final received = <Uri>[];
+    server.listen((request) async {
+      received.add(request.uri);
+      if (received.length == 1) {
+        tags[0] = 'after';
+        await request.response.redirect(Uri.parse('#final'));
+      } else {
+        request.response
+          ..contentLength = 2
+          ..write('ok');
+        await request.response.close();
+      }
+    });
+    final response = await client.get<ResponseBody>(
+      '$origin/dir/../image?part=A%2FB',
+      queryParameters: {'tag': tags},
+      options: streamOptions(),
+    );
+    expect(await utf8.decodeStream(response.data!.stream), 'ok');
+    expect(received, hasLength(2));
+    expect(received.first, Uri.parse('/image?part=A%2FB&tag=before'));
+    expect(received.last, received.first);
+    expect(response.realUri.fragment, 'final');
   });
 
   test(

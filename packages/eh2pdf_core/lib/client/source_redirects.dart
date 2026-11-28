@@ -3,6 +3,20 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+Uri sourceRequestUri(RequestOptions options) {
+  // An absolute URL with its query already attached only needs Dio's final
+  // URI parse and path normalization. Keep Dio's composition and overrides
+  // for relative paths, separate query parameters and custom request options.
+  if (options.runtimeType == RequestOptions &&
+      options.queryParameters.isEmpty) {
+    final path = options.path;
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      return Uri.parse(path).normalizePath();
+    }
+  }
+  return options.uri;
+}
+
 Future<ResponseBody> followSourceRedirects(
   RequestOptions options,
   Stream<Uint8List>? requestStream,
@@ -13,13 +27,31 @@ Future<ResponseBody> followSourceRedirects(
     Future<void>?,
   )
   send,
+) => followResolvedSourceRedirects(
+  options,
+  requestStream,
+  cancelFuture,
+  (hop, stream, cancel, uri) => send(hop, stream, cancel),
+);
+
+Future<ResponseBody> followResolvedSourceRedirects(
+  RequestOptions options,
+  Stream<Uint8List>? requestStream,
+  Future<void>? cancelFuture,
+  Future<ResponseBody> Function(
+    RequestOptions,
+    Stream<Uint8List>?,
+    Future<void>?,
+    Uri,
+  )
+  send,
 ) async {
   var current = options.copyWith(followRedirects: false);
   var stream = requestStream;
   final redirects = <RedirectRecord>[];
   while (true) {
-    final uri = current.uri;
-    final result = await send(current, stream, cancelFuture);
+    final uri = sourceRequestUri(current);
+    final result = await send(current, stream, cancelFuture, uri);
     final location = result.headers['location']?.firstOrNull;
     final get = current.method == 'GET' || current.method == 'HEAD';
     final seeOther = result.statusCode == 303 && current.method == 'POST';

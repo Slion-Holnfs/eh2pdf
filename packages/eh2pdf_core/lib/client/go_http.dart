@@ -209,7 +209,7 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
     _pending++;
     try {
       if (options.followRedirects) {
-        return await followSourceRedirects(
+        return await followResolvedSourceRedirects(
           options,
           requestStream,
           cancelFuture,
@@ -225,8 +225,9 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
   Future<ResponseBody> _send(
     RequestOptions options,
     Stream<Uint8List>? stream,
-    Future<void>? cancel,
-  ) {
+    Future<void>? cancel, [
+    Uri? resolved,
+  ]) {
     final token = options.cancelToken;
     if (token != null && token.isCancelled) throw token.cancelError!;
     if (_forceClosed)
@@ -237,7 +238,7 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
     final client = _nativeClient;
     final request = _Exchange(options, stream, _requests.remove);
     _requests.add(request);
-    return request.start(client, cancel);
+    return request.start(client, cancel, resolved);
   }
 
   void _closeNative() {
@@ -305,9 +306,13 @@ final class _Exchange implements Finalizable {
   Uint8List? _chunk;
   int _offset = 0;
 
-  Future<ResponseBody> start(Pointer<Void> client, Future<void>? cancelFuture) {
+  Future<ResponseBody> start(
+    Pointer<Void> client,
+    Future<void>? cancelFuture,
+    Uri? resolved,
+  ) {
     try {
-      final spec = _metadata();
+      final spec = _metadata(resolved);
       final bytes = malloc<Uint8>(spec.length);
       try {
         bytes.asTypedList(spec.length).setAll(0, spec);
@@ -342,7 +347,7 @@ final class _Exchange implements Finalizable {
 
   // HTTP fields cannot contain NUL or SOH. NUL terminates one text field,
   // SOH terminates a header and its values, including an empty value list.
-  Uint8List _metadata() {
+  Uint8List _metadata(Uri? resolved) {
     final fields = StringBuffer();
     void field(String value) {
       if (value.contains('\x00') || value.contains('\x01')) {
@@ -357,7 +362,7 @@ final class _Exchange implements Finalizable {
     }
 
     field(options.method);
-    field(options.uri.toString());
+    field((resolved ?? sourceRequestUri(options)).toString());
     for (final entry in options.headers.entries) {
       final value = entry.value;
       if (value == null) continue;

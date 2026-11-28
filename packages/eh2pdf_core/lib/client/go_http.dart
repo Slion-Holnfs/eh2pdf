@@ -40,20 +40,42 @@ enum _Event {
   resetError,
 }
 
-@Native<UintPtr Function(Pointer<Utf8>)>(
-  symbol: 'eh_http_open',
+@Native<UintPtr Function(Pointer<Utf8>, UintPtr, Pointer<Uint8>, IntPtr)>(
+  symbol: 'eh_http_open_v2',
   assetId: _asset,
 )
-external int _open(Pointer<Utf8> setting);
+external int _open(
+  Pointer<Utf8> setting,
+  int post,
+  Pointer<Uint8> userAgent,
+  int length,
+);
 
 @Native<Void Function(UintPtr)>(symbol: 'eh_http_close', assetId: _asset)
 external void _close(int client);
 
-@Native<UintPtr Function(UintPtr, UintPtr, Int64, Pointer<Utf8>)>(
-  symbol: 'eh_http_start',
-  assetId: _asset,
-)
-external int _start(int client, int post, int port, Pointer<Utf8> request);
+@Native<
+  UintPtr Function(
+    UintPtr,
+    Int64,
+    Pointer<Uint8>,
+    IntPtr,
+    Uint8,
+    Int64,
+    Int64,
+    Int64,
+  )
+>(symbol: 'eh_http_start_v2', assetId: _asset)
+external int _start(
+  int client,
+  int port,
+  Pointer<Uint8> metadata,
+  int length,
+  int flags,
+  int connectMicros,
+  int sendMicros,
+  int readMicros,
+);
 
 @Native<Void Function(UintPtr)>(symbol: 'eh_http_read', assetId: _asset)
 external void _read(int request);
@@ -112,6 +134,11 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
   final String? proxy;
   final bool systemProxy;
   final String? userAgent;
+
+  /// Whether the native response delivered all body bytes with its headers.
+  static bool hasCompleteBody(ResponseBody body) =>
+      body is _GoResponse && body.completeBody;
+
   final _requests = <_Exchange>{};
   static final _finalizer = NativeFinalizer(
     Native.addressOf<NativeFunction<_Release>>(_releaseClient),
@@ -130,7 +157,17 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
 
   int get _nativeClient {
     if (_client == 0) {
-      _client = using((a) => _open(_setting.toNativeUtf8(allocator: a)));
+      final ua = utf8.encode(userAgent ?? _defaultAgent);
+      _client = using((a) {
+        final bytes = a<Uint8>(ua.length + 1);
+        bytes.asTypedList(ua.length).setAll(0, ua);
+        return _open(
+          _setting.toNativeUtf8(allocator: a),
+          NativeApi.postCObject.address,
+          bytes,
+          ua.length,
+        );
+      });
       if (_client == 0) {
         throw const FormatException('Invalid HTTP proxy configuration');
       }
@@ -138,6 +175,9 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
     }
     return _client;
   }
+
+  static final _defaultAgent =
+      'Dart/${Platform.version.split(' ').first} (dart:io)';
 
   @override
   Future<ResponseBody> fetch(
@@ -166,7 +206,7 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
     RequestOptions options,
     Stream<Uint8List>? stream,
     Future<void>? cancel,
-  ) async {
+  ) {
     final token = options.cancelToken;
     if (token != null && token.isCancelled) throw token.cancelError!;
     if (_forceClosed)
@@ -177,7 +217,7 @@ final class GoHttpClientAdapter implements HttpClientAdapter, Finalizable {
     final client = _nativeClient;
     final request = _Exchange(options, stream, _requests.remove);
     _requests.add(request);
-    return request.start(client, userAgent, cancel);
+    return request.start(client, cancel);
   }
 
   void _closeNative() {
@@ -210,7 +250,10 @@ class _GoResponse extends ResponseBody {
     required super.statusMessage,
     required super.isRedirect,
     required super.onClose,
+    required this.completeBody,
   });
+
+  final bool completeBody;
 
   @override
   bool get isRedirect => super.isRedirect || redirects?.isNotEmpty == true;
@@ -223,7 +266,12 @@ final class _Exchange implements Finalizable {
   final Stream<Uint8List>? source;
   final void Function(_Exchange) onDone;
   final _headers = Completer<ResponseBody>();
-  final _output = StreamController<Uint8List>(sync: true);
+  StreamController<Uint8List>? _body;
+  StreamController<Uint8List> get _output =>
+      _body ??= (StreamController<Uint8List>(sync: true)
+        ..onListen = _requestRead
+        ..onResume = _requestRead
+        ..onCancel = _discard);
   static final _finalizer = NativeFinalizer(
     Native.addressOf<NativeFunction<_Release>>(_releaseRequest),
   );
@@ -237,58 +285,73 @@ final class _Exchange implements Finalizable {
   Uint8List? _chunk;
   int _offset = 0;
 
-  Future<ResponseBody> start(
-    int client,
-    String? userAgent,
-    Future<void>? cancelFuture,
-  ) {
+  Future<ResponseBody> start(int client, Future<void>? cancelFuture) {
     try {
-      final headers = <String, List<String>>{};
-      for (final entry in options.headers.entries) {
-        final value = entry.value;
-        if (value == null) continue;
-        final values = value is Iterable ? value : [value];
-        headers[entry.key] = [
-          for (final v in values)
-            v is DateTime ? HttpDate.format(v.toUtc()) : v.toString(),
-        ];
-      }
-      if (!headers.keys.any((key) => key.toLowerCase() == 'user-agent')) {
-        headers['User-Agent'] = [
-          userAgent ?? 'Dart/${Platform.version.split(' ').first} (dart:io)',
-        ];
-      }
-      final spec = jsonEncode({
-        'Method': options.method,
-        'URL': options.uri.toString(),
-        'Headers': headers,
-        'HasBody': source != null,
-        'Persistent': options.persistentConnection,
-        'PreserveCase': options.preserveHeaderCase,
-        'ConnectUS': options.connectTimeout?.inMicroseconds ?? 0,
-        'SendUS': options.sendTimeout?.inMicroseconds ?? 0,
-        'ReadUS': options.receiveTimeout?.inMicroseconds ?? 0,
-      });
-      _output
-        ..onListen = _requestRead
-        ..onResume = _requestRead
-        ..onCancel = _discard;
-      _id = using(
-        (a) => _start(
+      final spec = _metadata();
+      final bytes = malloc<Uint8>(spec.length);
+      try {
+        bytes.asTypedList(spec.length).setAll(0, spec);
+        _id = _start(
           client,
-          NativeApi.postCObject.address,
           _port.sendPort.nativePort,
-          spec.toNativeUtf8(allocator: a),
-        ),
-      );
+          bytes,
+          spec.length,
+          (source == null ? 0 : 1) |
+              (options.persistentConnection ? 2 : 0) |
+              (options.preserveHeaderCase ? 4 : 0),
+          options.connectTimeout?.inMicroseconds ?? 0,
+          options.sendTimeout?.inMicroseconds ?? 0,
+          options.receiveTimeout?.inMicroseconds ?? 0,
+        );
+      } finally {
+        malloc.free(bytes);
+      }
       if (_id == 0) throw StateError('The HTTP adapter has been closed');
       _finalizer.attach(this, Pointer.fromAddress(_id), detach: this);
-      final weak = WeakReference(this);
-      cancelFuture?.then((_) => weak.target?.cancel());
+      if (cancelFuture != null) {
+        final weak = WeakReference(this);
+        cancelFuture.then((_) => weak.target?.cancel());
+      }
     } catch (error, stack) {
       _fail(error, stack);
     }
     return _headers.future;
+  }
+
+  // HTTP fields cannot contain NUL or SOH. NUL terminates one text field,
+  // SOH terminates a header and its values, including an empty value list.
+  Uint8List _metadata() {
+    final fields = StringBuffer();
+    void field(String value) {
+      if (value.contains('\x00') || value.contains('\x01')) {
+        throw DioException(
+          requestOptions: options,
+          error: const HttpException('Invalid HTTP field'),
+        );
+      }
+      fields
+        ..write(value)
+        ..writeCharCode(0);
+    }
+
+    field(options.method);
+    field(options.uri.toString());
+    for (final entry in options.headers.entries) {
+      final value = entry.value;
+      if (value == null) continue;
+      field(entry.key);
+      void add(dynamic v) =>
+          field(v is DateTime ? HttpDate.format(v.toUtc()) : v.toString());
+      if (value is Iterable) {
+        for (final element in value) {
+          add(element);
+        }
+      } else {
+        add(value);
+      }
+      fields.writeCharCode(1);
+    }
+    return utf8.encode(fields.toString());
   }
 
   void _event(dynamic message) {
@@ -307,8 +370,10 @@ final class _Exchange implements Finalizable {
           final end =
               4 +
               ByteData.sublistView(packet, 0, 4).getUint32(0, Endian.little);
-          _receiveHeaders(Uint8List.sublistView(packet, 4, end));
-          _output.add(Uint8List.sublistView(packet, end));
+          _receiveHeaders(
+            Uint8List.sublistView(packet, 4, end),
+            completeBody: Uint8List.sublistView(packet, end),
+          );
           _finish();
         case _Event.lastData:
           _output.add(message[1] as Uint8List);
@@ -330,25 +395,62 @@ final class _Exchange implements Finalizable {
     }
   }
 
-  void _receiveHeaders(Uint8List bytes) {
-    final meta = jsonDecode(utf8.decode(bytes)) as Map;
-    final status = meta['Status'] as int;
+  void _receiveHeaders(Uint8List bytes, {Uint8List? completeBody}) {
+    final wire = ByteData.sublistView(bytes);
+    final status = wire.getUint16(0, Endian.little);
+    final major = bytes[2];
+    final minor = bytes[3];
+    var offset = 4;
+    int uint32() {
+      final value = wire.getUint32(offset, Endian.little);
+      offset += 4;
+      return value;
+    }
+
+    String field({bool ascii = false}) {
+      final size = uint32();
+      final start = offset;
+      offset += size;
+      if (ascii) return String.fromCharCodes(bytes, start, offset);
+      final value = utf8.decoder.convert(bytes, start, offset);
+      // A UTF-8 BOM in an HTTP field is data. Dart's decoder strips it at
+      // the start of an input slice.
+      if (size >= 3 &&
+          bytes[start] == 0xef &&
+          bytes[start + 1] == 0xbb &&
+          bytes[start + 2] == 0xbf) {
+        return '\ufeff$value';
+      }
+      return value;
+    }
+
+    final reason = field();
+    final headers = <String, List<String>>{};
+    while (offset < bytes.length) {
+      final name = field(ascii: true);
+      headers[name] = List.generate(uint32(), (_) => field());
+    }
     final method = options.method.toUpperCase();
     final response = _GoResponse(
-      _output.stream,
+      completeBody == null ? _output.stream : Stream.value(completeBody),
       status,
-      headers: {
-        for (final e in (meta['Headers'] as Map).entries)
-          e.key as String: List<String>.from(e.value as List),
-      },
-      statusMessage: meta['Reason'] as String,
+      headers: headers,
+      statusMessage: reason,
       isRedirect:
           (method == 'POST' && status == 303) ||
           ((method == 'GET' || method == 'HEAD') &&
               const {301, 302, 303, 307, 308}.contains(status)),
-      onClose: _discard,
+      onClose: completeBody == null ? _discard : null,
+      completeBody: completeBody != null,
     );
-    response.extra[HttpClientAdapter.extraKeyHttpVersion] = meta['Version'];
+    response.extra[HttpClientAdapter.extraKeyHttpVersion] = switch ((
+      major,
+      minor,
+    )) {
+      (1, 1) => '1.1',
+      (2, 0) => '2.0',
+      _ => '$major.$minor',
+    };
     _headers.complete(response);
   }
 
@@ -483,7 +585,7 @@ final class _Exchange implements Finalizable {
     if (_id != 0) _finalizer.detach(this);
     _input?.cancel().ignore();
     _chunk = null;
-    unawaited(_output.close());
+    unawaited(_body?.close());
     onDone(this);
   }
 }

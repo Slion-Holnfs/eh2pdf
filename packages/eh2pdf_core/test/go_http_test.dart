@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -21,7 +22,132 @@ Uri _uri(HttpServer server, [String path = '/']) =>
 Matcher _failure(DioExceptionType type) =>
     isA<DioException>().having((e) => e.type, 'type', type);
 
+Future<void> _waitForHeaders(String url) async {
+  final adapter = GoHttpClientAdapter(proxy: 'direct');
+  try {
+    final response = await adapter.fetch(RequestOptions(path: url), null, null);
+    await response.stream.drain<void>();
+  } finally {
+    adapter.close(force: true);
+  }
+}
+
 void main() {
+  test(
+    'request fields and default user agents are isolated per adapter',
+    () async {
+      final received = <String>[];
+      final server = await _server((r) async {
+        received.add(r.headers.value('user-agent')!);
+        expect(r.headers['x-empty'], ['']);
+        r.response.write('ok');
+        await r.response.close();
+      });
+      final one = GoHttpClientAdapter(proxy: 'direct', userAgent: 'one');
+      final two = GoHttpClientAdapter(proxy: 'direct', userAgent: 'two');
+      addTearDown(() {
+        one.close(force: true);
+        two.close(force: true);
+      });
+      Future<String> read(
+        GoHttpClientAdapter adapter,
+        Map<String, dynamic> headers,
+      ) async {
+        final reply = await adapter.fetch(
+          RequestOptions(
+            path: _uri(server).toString(),
+            headers: {'x-empty': '', ...headers},
+          ),
+          null,
+          null,
+        );
+        return utf8.decodeStream(reply.stream);
+      }
+
+      for (final separator in ['\x00', '\x01']) {
+        await expectLater(
+          read(one, {'x-bad': 'secret${separator}x-injected'}),
+          throwsA(
+            isA<DioException>().having(
+              (e) => '${e.error}',
+              'message',
+              isNot(contains('secret')),
+            ),
+          ),
+        );
+      }
+      await Future.wait([
+        read(one, {}),
+        read(two, {}),
+        read(one, {'uSeR-AGEnt': 'explicit'}),
+      ]);
+      expect(received, unorderedEquals(['one', 'two', 'explicit']));
+    },
+  );
+
+  test(
+    'killing an isolate closes a socket waiting for response headers',
+    () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      final entered = Completer<void>();
+      final peerClosed = Completer<void>();
+      server.listen((socket) {
+        addTearDown(socket.destroy);
+        socket.listen(
+          (_) {
+            if (!entered.isCompleted) entered.complete();
+          },
+          onDone: () {
+            socket.destroy();
+            peerClosed.complete();
+          },
+        );
+      });
+      final worker = await Isolate.spawn(
+        _waitForHeaders,
+        'http://127.0.0.1:${server.port}/',
+      );
+      addTearDown(() => worker.kill(priority: Isolate.immediate));
+      await entered.future.timeout(const Duration(seconds: 5));
+      worker.kill(priority: Isolate.immediate);
+      await peerClosed.future.timeout(const Duration(seconds: 5));
+    },
+  );
+
+  test(
+    'response preserves UTF-8 fields, empty values and repeated headers',
+    () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((socket) {
+        socket.listen((_) {
+          socket.add(
+            utf8.encode(
+              'HTTP/1.1 200 雪\r\n'
+              'X-Test: \ufeffstart\r\nX-Test: 雪\r\nX-Empty:\r\nX-Invalid: ',
+            ),
+          );
+          socket.add([0xe2, 0x82]);
+          socket.add(ascii.encode('\r\nContent-Length: 2\r\n\r\nok'));
+          socket.close();
+        });
+      });
+      final a = GoHttpClientAdapter(proxy: 'direct');
+      addTearDown(() => a.close(force: true));
+      final reply = await a.fetch(
+        RequestOptions(path: 'http://127.0.0.1:${server.port}/'),
+        null,
+        null,
+      );
+      expect(reply.statusMessage, '雪');
+      expect(reply.headers['x-test'], ['\ufeffstart', '雪']);
+      expect(reply.headers['x-empty'], ['']);
+      expect(reply.headers['x-invalid'], ['\ufffd\ufffd']);
+      expect(await utf8.decodeStream(reply.stream), 'ok');
+    },
+  );
+
   test(
     'refused proxy connections retain their cause and redact credentials',
     () async {
@@ -120,6 +246,7 @@ void main() {
         null,
         null,
       );
+      expect(GoHttpClientAdapter.hasCompleteBody(response), isTrue);
       expect(await utf8.decodeStream(response.stream), 'ok');
       expect(
         await wire.future,
@@ -251,6 +378,7 @@ void main() {
       null,
       token.future,
     );
+    expect(GoHttpClientAdapter.hasCompleteBody(slow), isFalse);
     final other = a.fetch(
       RequestOptions(path: _uri(server).toString()),
       null,

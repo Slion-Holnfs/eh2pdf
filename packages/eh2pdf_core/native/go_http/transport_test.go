@@ -2,9 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/x509"
-	"encoding/json"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -13,11 +14,56 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestResponseMetadataWire(t *testing.T) {
+	packet := responseMetadata(&http.Response{
+		Status: "201 Created", StatusCode: 201, ProtoMajor: 1, ProtoMinor: 1,
+		Header:           http.Header{"Set-Cookie": {"", "a=雪", "b=\xe2\x82;"}},
+		TransferEncoding: []string{"chunked"},
+	})
+	reader := bytes.NewReader(packet)
+	var prefix [4]byte
+	if _, err := io.ReadFull(reader, prefix[:]); err != nil || prefix != [4]byte{201, 0, 1, 1} {
+		t.Fatalf("invalid status/version prefix %v: %v", prefix, err)
+	}
+	count := func() uint32 {
+		var n uint32
+		if err := binary.Read(reader, binary.LittleEndian, &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	checkString := func(want string) {
+		n := count()
+		if n != uint32(len(want)) {
+			t.Fatalf("length %d, expected %d for %q", n, len(want), want)
+		}
+		text := make([]byte, n)
+		if _, err := io.ReadFull(reader, text); err != nil || string(text) != want {
+			t.Fatalf("got %q, expected %q: %v", text, want, err)
+		}
+	}
+	checkString("Created")
+	checkString("set-cookie")
+	if n := count(); n != 3 {
+		t.Fatalf("cookie field has %d values", n)
+	}
+	checkString("")
+	checkString("a=雪")
+	checkString("b=\ufffd\ufffd;")
+	checkString("transfer-encoding")
+	if n := count(); n != 1 {
+		t.Fatalf("transfer-encoding has %d values", n)
+	}
+	checkString("chunked")
+	if reader.Len() != 0 {
+		t.Fatal("unexpected trailing metadata")
+	}
+}
 
 type packet struct {
 	kind int
@@ -37,13 +83,10 @@ func fixtureRequest(t *testing.T, transport *http.Transport, url string, hasBody
 		return true
 	})
 	t.Cleanup(func() { r.cancel(context.Canceled) })
-	spec, err := json.Marshal(requestSpec{
+	spec := requestSpec{
 		Method: "GET", URL: url, Persistent: true, HasBody: hasBody, ConnectUS: 2e6,
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	go r.run(transport, string(spec))
+	go r.runSpec(transport, spec)
 	return r, events
 }
 
@@ -87,15 +130,15 @@ func TestVerifiedH2AndReuse(t *testing.T) {
 	for range 4 {
 		r, events := fixtureRequest(t, trusted, s.URL, false)
 		head := nextEvent(t, events)
-		if head.kind != headersEvent || !strings.Contains(head.data, `"Version":"2.0"`) {
+		if head.kind != headersEvent || len(head.data) < 4 || head.data[2] != 2 || head.data[3] != 0 {
 			t.Fatalf("HTTP/2 headers: %+v", head)
 		}
 		// Each round of demand grants exactly one body chunk.
-		r.demand <- struct{}{}
+		r.demandQueue() <- struct{}{}
 		if msg := nextEvent(t, events); msg != (packet{dataEvent, "HTTP/2.0"}) {
 			t.Fatalf("HTTP/2 body: %+v", msg)
 		}
-		r.demand <- struct{}{}
+		r.demandQueue() <- struct{}{}
 		if msg := nextEvent(t, events); msg.kind != doneEvent {
 			t.Fatalf("HTTP/2 EOF: %+v", msg)
 		}
@@ -105,6 +148,89 @@ func TestVerifiedH2AndReuse(t *testing.T) {
 	peers.Range(func(_, _ any) bool { count++; return true })
 	if count != 1 {
 		t.Fatalf("expected a single HTTP/2 connection, got %d", count)
+	}
+}
+
+func TestSmallHeadersBeforeDelayedBody(t *testing.T) {
+	for _, http2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("http2=%t", http2), func(t *testing.T) {
+			release := make(chan struct{})
+			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "2")
+				w.(http.Flusher).Flush()
+				<-release
+				io.WriteString(w, "ok")
+			}))
+			s.EnableHTTP2 = http2
+			s.StartTLS()
+			defer s.Close()
+			var resume sync.Once
+			unblock := func() { resume.Do(func() { close(release) }) }
+			defer unblock()
+			tr, err := newTransport("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr.TLSClientConfig = s.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+			defer tr.CloseIdleConnections()
+			r, events := fixtureRequest(t, tr, s.URL, false)
+			if msg := nextEvent(t, events); msg.kind != prefetchHeadersEvent {
+				t.Fatalf("expected headers before the body, got %d", msg.kind)
+			}
+			unblock()
+			if msg := nextEvent(t, events); msg != (packet{dataEvent, "ok"}) {
+				t.Fatalf("unexpected body: %+v", msg)
+			}
+			r.demandQueue() <- struct{}{}
+			if msg := nextEvent(t, events); msg.kind != doneEvent {
+				t.Fatalf("unexpected terminal event %d", msg.kind)
+			}
+		})
+	}
+}
+
+func TestSmallH2BodyBeforeDelayedEndStream(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("abort=%t", abort), func(t *testing.T) {
+			release := make(chan struct{})
+			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "2")
+				io.WriteString(w, "ok")
+				w.(http.Flusher).Flush()
+				<-release
+				if abort {
+					panic(http.ErrAbortHandler)
+				}
+			}))
+			s.EnableHTTP2 = true
+			s.StartTLS()
+			defer s.Close()
+			var resume sync.Once
+			unblock := func() { resume.Do(func() { close(release) }) }
+			defer unblock()
+			tr, err := newTransport("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr.TLSClientConfig = s.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+			defer tr.CloseIdleConnections()
+			r, events := fixtureRequest(t, tr, s.URL, false)
+			if msg := nextEvent(t, events); msg.kind != prefetchHeadersEvent {
+				t.Fatalf("missing headers before END_STREAM: %d", msg.kind)
+			}
+			if msg := nextEvent(t, events); msg != (packet{dataEvent, "ok"}) {
+				t.Fatalf("missing body before END_STREAM: %+v", msg)
+			}
+			r.demandQueue() <- struct{}{}
+			unblock()
+			expected := doneEvent
+			if abort {
+				expected = responseError
+			}
+			if msg := nextEvent(t, events); msg.kind != expected {
+				t.Fatalf("terminal event %d, expected %d", msg.kind, expected)
+			}
+		})
 	}
 }
 
@@ -140,7 +266,7 @@ func TestSOCKSResolution(t *testing.T) {
 			if msg := nextEvent(t, events); msg.kind != headersEvent {
 				t.Fatalf("SOCKS response %d, peer error: %v", msg.kind, <-result)
 			}
-			r.demand <- struct{}{}
+			r.demandQueue() <- struct{}{}
 			if msg := nextEvent(t, events); msg != (packet{dataEvent, "ok"}) {
 				t.Fatalf("SOCKS response body: %+v", msg)
 			}

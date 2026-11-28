@@ -5,12 +5,12 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,20 +58,28 @@ type requestSpec struct {
 }
 
 type exchange struct {
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	emit    func(int, []byte) bool
-	demand  chan struct{}
-	upload  chan []byte
-	gotConn chan struct{}
+	ctx                    context.Context
+	cancel                 context.CancelCauseFunc
+	emit                   func(int, []byte) bool
+	demand                 chan struct{}
+	upload                 chan []byte
+	gotConn                chan struct{}
+	initDemand, initUpload sync.Once
 }
 
 func newExchange(emit func(int, []byte) bool) *exchange {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	return &exchange{
-		ctx: ctx, cancel: cancel, emit: emit, demand: make(chan struct{}, 1),
-		upload: make(chan []byte, 1), gotConn: make(chan struct{}),
-	}
+	return &exchange{ctx: ctx, cancel: cancel, emit: emit}
+}
+
+func (r *exchange) demandQueue() chan struct{} {
+	r.initDemand.Do(func() { r.demand = make(chan struct{}, 1) })
+	return r.demand
+}
+
+func (r *exchange) uploadQueue() chan []byte {
+	r.initUpload.Do(func() { r.upload = make(chan []byte, 1) })
+	return r.upload
 }
 
 type timeoutCause int
@@ -82,9 +90,10 @@ func (timeoutCause) Error() string { return "request timed out" }
 // RoundTrip returns (e.g. an early response during a streamed upload).
 type phaseTimer struct {
 	sync.Mutex
-	phase  int
-	timer  *time.Timer
-	cancel context.CancelCauseFunc
+	phase    int
+	timer    *time.Timer
+	deadline time.Time
+	cancel   context.CancelCauseFunc
 }
 
 func (t *phaseTimer) advance(phase int, micros int64) {
@@ -94,17 +103,29 @@ func (t *phaseTimer) advance(phase int, micros int64) {
 		return
 	}
 	t.phase = phase
-	if t.timer != nil {
-		t.timer.Stop()
+	if micros <= 0 {
+		t.deadline = time.Time{}
+		if t.timer != nil {
+			t.timer.Stop()
+		}
+		return
 	}
-	if micros > 0 {
-		t.timer = time.AfterFunc(time.Duration(micros)*time.Microsecond, func() {
-			t.Lock()
-			defer t.Unlock()
-			if t.phase == phase {
-				t.cancel(timeoutCause(phase))
-			}
-		})
+	timeout := time.Duration(micros) * time.Microsecond
+	t.deadline = time.Now().Add(timeout)
+	if t.timer == nil {
+		t.timer = time.AfterFunc(timeout, t.expire)
+	} else {
+		t.timer.Reset(timeout)
+	}
+}
+
+func (t *phaseTimer) expire() {
+	t.Lock()
+	defer t.Unlock()
+	// A callback from the preceding phase may already be waiting for this
+	// lock when Reset schedules the new deadline.
+	if !t.deadline.IsZero() && !time.Now().Before(t.deadline) {
+		t.cancel(timeoutCause(t.phase))
 	}
 }
 
@@ -142,7 +163,7 @@ func (b *uploadBody) Read(dst []byte) (int, error) {
 			return 0, io.ErrClosedPipe
 		case <-b.r.ctx.Done():
 			return 0, context.Cause(b.r.ctx)
-		case b.current = <-b.r.upload:
+		case b.current = <-b.r.uploadQueue():
 			b.eof = b.current == nil
 		}
 	}
@@ -157,6 +178,7 @@ func (b *uploadBody) Read(dst []byte) (int, error) {
 func (r *exchange) request(spec requestSpec) (*http.Request, error) {
 	var body io.Reader
 	if spec.HasBody {
+		r.gotConn = make(chan struct{})
 		body = &uploadBody{r: r, closed: make(chan struct{})}
 	}
 	ctx := context.WithValue(r.ctx, dialContextKey{}, r.ctx)
@@ -181,7 +203,11 @@ func (r *exchange) request(spec requestSpec) (*http.Request, error) {
 				key = name
 			}
 		}
-		req.Header[key] = append(req.Header[key], values...)
+		if previous, duplicate := req.Header[key]; duplicate {
+			req.Header[key] = slices.Concat(previous, values)
+		} else {
+			req.Header[key] = values
+		}
 	}
 	if host := req.Header.Get("Host"); host != "" {
 		req.Host = host
@@ -210,12 +236,7 @@ func (r *exchange) request(spec requestSpec) (*http.Request, error) {
 	return req, nil
 }
 
-func (r *exchange) run(tr *http.Transport, metadata string) {
-	var spec requestSpec
-	if err := json.Unmarshal([]byte(metadata), &spec); err != nil {
-		r.emit(requestError, nil)
-		return
-	}
+func (r *exchange) runSpec(tr *http.Transport, spec requestSpec) {
 	req, err := r.request(spec)
 	if err != nil {
 		r.emit(requestError, nil)
@@ -235,27 +256,41 @@ func (r *exchange) run(tr *http.Transport, metadata string) {
 			req = req.WithContext(context.WithValue(req.Context(), proxyHeaderKey{}, auth))
 		}
 	}
-	timer := &phaseTimer{cancel: r.cancel}
+	type traceState struct {
+		timer                 phaseTimer
+		got                   sync.Once
+		connecting, connected atomic.Bool
+		handshake             atomic.Int32
+		conn                  atomic.Pointer[pendingConn]
+	}
+	state := &traceState{timer: phaseTimer{cancel: r.cancel}}
+	timer := &state.timer
 	timer.advance(connectTimeout, spec.ConnectUS)
-	var got sync.Once
-	var connecting, connected atomic.Bool
-	var handshake atomic.Int32
 	trace := &httptrace.ClientTrace{
-		GetConn: func(string) { connecting.Store(true) },
-		GotConn: func(info httptrace.GotConnInfo) {
-			releaseDial(info.Conn)
-			connected.Store(true)
-			if spec.HasBody {
-				timer.advance(sendTimeout, spec.SendUS)
-			} else {
-				timer.advance(receiveTimeout, spec.ReadUS)
+		GetConn: func(string) { state.connecting.Store(true) },
+		// Body.Read may still be returning its final EOF while net/http
+		// starts peeking for the *next* response on this idle connection.
+		PutIdleConn: func(error) {
+			if c := state.conn.Load(); c != nil {
+				if h := c.beforeRead.Load(); h != nil && h.r == r {
+					c.beforeRead.CompareAndSwap(h, nil)
+				}
 			}
-			got.Do(func() {
+		},
+		GotConn: func(info httptrace.GotConnInfo) {
+			state.conn.Store(releaseDial(info.Conn))
+			state.connected.Store(true)
+			if !spec.HasBody {
+				timer.advance(receiveTimeout, spec.ReadUS)
+				return
+			}
+			timer.advance(sendTimeout, spec.SendUS)
+			state.got.Do(func() {
 				close(r.gotConn)
 				// A non-nil net/http Body with length zero means unknown
 				// length. Check the stream here so an explicit zero stays
 				// zero on the wire and a failed dial still consumes nothing.
-				if spec.HasBody && req.Body == http.NoBody {
+				if req.Body == http.NoBody {
 					body := &uploadBody{r: r, closed: make(chan struct{})}
 					if n, err := body.Read(make([]byte, 1)); n != 0 || err != io.EOF {
 						r.cancel(errInvalidBody)
@@ -271,7 +306,7 @@ func (r *exchange) run(tr *http.Transport, metadata string) {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
 				kind = earlyTLSError
 			}
-			handshake.Store(int32(kind))
+			state.handshake.Store(int32(kind))
 		},
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
@@ -279,7 +314,9 @@ func (r *exchange) run(tr *http.Transport, metadata string) {
 			}
 		},
 	}
-	resp, err := tr.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	// The request is owned by this exchange until RoundTrip begins.
+	*req = *req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	resp, err := tr.RoundTrip(req)
 	timer.advance(receiveTimeout+1, 0)
 	if err != nil {
 		var cert *tls.CertificateVerificationError
@@ -287,34 +324,22 @@ func (r *exchange) run(tr *http.Transport, metadata string) {
 		switch {
 		case errors.As(err, &cert):
 			kind = certificateError
-		case !connected.Load() && handshake.Load() != 0:
-			kind = int(handshake.Load())
-		case !connected.Load() && connecting.Load():
+		case !state.connected.Load() && state.handshake.Load() != 0:
+			kind = int(state.handshake.Load())
+		case !state.connected.Load() && state.connecting.Load():
 			kind = connectionFailure(err)
-		case !connecting.Load():
+		case !state.connecting.Load():
 			kind = requestError
 		}
 		r.failed(kind)
 		return
 	}
 	defer resp.Body.Close()
-	headers := make(map[string][]string, len(resp.Header)+1)
-	for key, values := range resp.Header {
-		headers[strings.ToLower(key)] = values
-	}
-	if len(resp.TransferEncoding) != 0 {
-		headers["transfer-encoding"] = resp.TransferEncoding
-	}
-	_, reason, _ := strings.Cut(resp.Status, " ")
-	encoded, _ := json.Marshal(struct {
-		Status          int
-		Reason, Version string
-		Headers         map[string][]string
-	}{resp.StatusCode, reason, strings.TrimPrefix(resp.Proto, "HTTP/"), headers})
+	encoded := responseMetadata(resp)
 	timeout := time.Duration(spec.ReadUS) * time.Microsecond
 	if resp.ContentLength > 0 && resp.ContentLength <= 8192 && resp.Body != http.NoBody &&
 		req.Method != "HEAD" && resp.StatusCode != 304 && resp.Header.Get("Content-Encoding") == "" {
-		r.readSmall(resp, encoded, timeout)
+		r.readSmall(resp, encoded, timeout, state.conn.Load())
 		return
 	}
 	if !r.emit(headersEvent, encoded) {
@@ -324,7 +349,7 @@ func (r *exchange) run(tr *http.Transport, metadata string) {
 		r.emit(doneEvent, nil)
 		return
 	}
-	r.readBody(resp, timeout)
+	r.readBody(resp, timeout, nil)
 }
 
 func connectionFailure(err error) int {
@@ -343,52 +368,79 @@ func connectionFailure(err error) int {
 	}
 }
 
-// A short response often arrives with its headers in net/http's buffer.
-// Publish both in one port message when available. An independent goroutine
-// publishes the headers if the first read blocks; an unfinished response
-// then resumes the usual one-chunk demand protocol.
-func (r *exchange) readSmall(resp *http.Response, head []byte, timeout time.Duration) {
-	var once sync.Once
-	var open bool
-	sendHeaders := func() {
-		once.Do(func() {
-			open = r.emit(prefetchHeadersEvent, head)
-			if !open {
-				r.cancel(context.Canceled)
-			}
-		})
+type smallHeaders struct {
+	once    sync.Once
+	r       *exchange
+	head    []byte
+	timeout time.Duration
+	timer   *time.Timer
+	sent    bool
+}
+
+func (h *smallHeaders) publish() {
+	h.once.Do(func() {
+		if h.timeout > 0 {
+			h.timer = time.AfterFunc(h.timeout, func() { h.r.cancel(timeoutCause(receiveTimeout)) })
+		}
+		h.sent = h.r.emit(prefetchHeadersEvent, h.head)
+		if !h.sent {
+			h.r.cancel(context.Canceled)
+		}
+	})
+}
+
+// Most small HTTP responses fit with their metadata in one 4 KiB packet.
+// The native port sender copies it synchronously. Larger headers get a
+// request-local allocation and never enlarge the shared pool.
+var smallPackets = sync.Pool{New: func() any { return new([4096]byte) }}
+
+// HTTP/1 owns its connection until the body ends. If the body already sits
+// in net/http's input buffer, the entire response needs one port message.
+// Otherwise publish headers just before net/http reads the socket. HTTP/2
+// multiplexes the socket and must deliver headers independently of its read.
+func (r *exchange) readSmall(resp *http.Response, head []byte, timeout time.Duration, conn *pendingConn) {
+	h := &smallHeaders{r: r, head: head, timeout: timeout}
+	if conn != nil && resp.ProtoMajor == 1 {
+		conn.beforeRead.Store(h)
+		defer conn.beforeRead.CompareAndSwap(h, nil)
+	} else {
+		go h.publish()
 	}
-	go sendHeaders()
-	data := make([]byte, resp.ContentLength)
-	var timer *time.Timer
-	if timeout > 0 {
-		timer = time.AfterFunc(timeout, func() { r.cancel(timeoutCause(receiveTimeout)) })
+	prefix := 4 + len(head)
+	size := prefix + int(resp.ContentLength)
+	var message []byte
+	if size <= 4096 {
+		buffer := smallPackets.Get().(*[4096]byte)
+		defer smallPackets.Put(buffer)
+		message = buffer[:size]
+	} else {
+		message = make([]byte, size)
 	}
+	data := message[prefix:]
 	var n int
 	var err error
 	for n == 0 && err == nil {
 		n, err = resp.Body.Read(data)
 	}
-	if timer != nil {
-		timer.Stop()
-	}
 	if n != 0 && err == io.EOF && r.ctx.Err() == nil {
-		combined := false
-		once.Do(func() {
-			combined = true
-			message := make([]byte, 4+len(head)+n)
+		h.once.Do(func() {
 			binary.LittleEndian.PutUint32(message, uint32(len(head)))
 			copy(message[4:], head)
-			copy(message[4+len(head):], data[:n])
-			r.emit(completeSmallEvent, message)
+			r.emit(completeSmallEvent, message[:prefix+n])
 		})
-		if !combined && open {
+		if h.timer != nil {
+			h.timer.Stop()
+		}
+		if h.sent {
 			r.emit(lastDataEvent, data[:n])
 		}
 		return
 	}
-	sendHeaders()
-	if !open {
+	h.publish()
+	if h.timer != nil {
+		h.timer.Stop()
+	}
+	if !h.sent {
 		return
 	}
 	if n != 0 && !r.emit(dataEvent, data[:n]) {
@@ -402,7 +454,9 @@ func (r *exchange) readSmall(resp *http.Response, head []byte, timeout time.Dura
 		}
 		return
 	}
-	r.readBody(resp, timeout)
+	// A short HTTP/2 body often needs one more read to observe END_STREAM.
+	// Its existing buffer also bounds the remainder of a partial response.
+	r.readBody(resp, timeout, data)
 }
 
 func (r *exchange) failed(fallback int) {
@@ -421,9 +475,12 @@ func (r *exchange) failed(fallback int) {
 	r.emit(kind, nil)
 }
 
-func (r *exchange) readBody(resp *http.Response, timeout time.Duration) {
-	buf := buffers.Get().(*[chunkSize]byte)
-	defer buffers.Put(buf)
+func (r *exchange) readBody(resp *http.Response, timeout time.Duration, data []byte) {
+	if data == nil {
+		buf := buffers.Get().(*[chunkSize]byte)
+		defer buffers.Put(buf)
+		data = buf[:]
+	}
 	var reader io.Reader = resp.Body
 	compressed := strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip")
 	for {
@@ -431,7 +488,7 @@ func (r *exchange) readBody(resp *http.Response, timeout time.Duration) {
 		case <-r.ctx.Done():
 			r.failed(responseError)
 			return
-		case <-r.demand:
+		case <-r.demandQueue():
 		}
 		var timer *time.Timer
 		if timeout > 0 {
@@ -449,17 +506,17 @@ func (r *exchange) readBody(resp *http.Response, timeout time.Duration) {
 			}
 		}
 		for n == 0 && err == nil {
-			n, err = reader.Read(buf[:])
+			n, err = reader.Read(data)
 		}
 		if timer != nil {
 			timer.Stop()
 		}
 		if n != 0 {
 			if err == io.EOF && r.ctx.Err() == nil {
-				r.emit(lastDataEvent, buf[:n])
+				r.emit(lastDataEvent, data[:n])
 				return
 			}
-			if !r.emit(dataEvent, buf[:n]) {
+			if !r.emit(dataEvent, data[:n]) {
 				return
 			}
 		}

@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -25,9 +26,11 @@ func init() {
 }
 
 type client struct {
-	transport *http.Transport
-	closed    atomic.Bool
-	init      sync.Once
+	transport      *http.Transport
+	post           C.uintptr_t
+	defaultHeaders map[string][]string
+	closed         atomic.Bool
+	init           sync.Once
 }
 
 func (c *client) ready() *http.Transport {
@@ -54,16 +57,22 @@ func findRequest(id C.uintptr_t) *exchange {
 	return handles.requests[uintptr(id)]
 }
 
-//export eh_http_open
-func eh_http_open(setting *C.char) C.uintptr_t {
+//export eh_http_open_v2
+func eh_http_open_v2(setting *C.char, post C.uintptr_t, agent *C.uint8_t, length C.intptr_t) C.uintptr_t {
 	transport, err := newTransport(C.GoString(setting))
-	if err != nil {
+	if err != nil || agent == nil || length < 0 {
 		return 0
 	}
 	handles.Lock()
 	defer handles.Unlock()
 	handles.next++
-	handles.clients[handles.next] = &client{transport: transport}
+	handles.clients[handles.next] = &client{
+		transport: transport,
+		post:      post,
+		defaultHeaders: map[string][]string{
+			"User-Agent": {string(unsafe.Slice((*byte)(unsafe.Pointer(agent)), int(length)))},
+		},
+	}
 	return C.uintptr_t(handles.next)
 }
 
@@ -79,16 +88,16 @@ func eh_http_close(id C.uintptr_t) {
 	}
 }
 
-//export eh_http_start
-func eh_http_start(id C.uintptr_t, post C.uintptr_t, port C.int64_t, spec *C.char) C.uintptr_t {
+//export eh_http_start_v2
+func eh_http_start_v2(id C.uintptr_t, port C.int64_t, data *C.uint8_t, length C.intptr_t, flags C.uint8_t, connectUS C.int64_t, sendUS C.int64_t, readUS C.int64_t) C.uintptr_t {
 	handles.Lock()
 	c := handles.clients[uintptr(id)]
-	if c == nil {
+	if c == nil || data == nil || length <= 0 {
 		handles.Unlock()
 		return 0
 	}
 	r := newExchange(func(kind int, data []byte) bool {
-		return bool(C.eh_http_post(post, port, C.int(kind),
+		return bool(C.eh_http_post(c.post, port, C.int(kind),
 			(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(data))), C.intptr_t(len(data))))
 	})
 	handles.next++
@@ -96,7 +105,9 @@ func eh_http_start(id C.uintptr_t, post C.uintptr_t, port C.int64_t, spec *C.cha
 	handles.requests[key] = r
 	handles.Unlock()
 
-	metadata := C.GoString(spec)
+	// Dart owns the input only until this function returns. All decoded
+	// strings below share this Go-owned copy for the duration of the request.
+	metadata := string(unsafe.Slice((*byte)(unsafe.Pointer(data)), int(length)))
 	go func() {
 		defer func() {
 			r.cancel(context.Canceled)
@@ -104,19 +115,73 @@ func eh_http_start(id C.uintptr_t, post C.uintptr_t, port C.int64_t, spec *C.cha
 			delete(handles.requests, key)
 			handles.Unlock()
 			if c.closed.Load() {
-				c.transport.CloseIdleConnections()
+				c.ready().CloseIdleConnections()
 			}
 		}()
-		r.run(c.ready(), metadata)
+		spec, ok := decodeRequestFields(metadata, c.defaultHeaders)
+		if !ok {
+			r.emit(requestError, nil)
+			return
+		}
+		spec.HasBody, spec.Persistent, spec.PreserveCase = flags&1 != 0, flags&2 != 0, flags&4 != 0
+		spec.ConnectUS, spec.SendUS, spec.ReadUS = int64(connectUS), int64(sendUS), int64(readUS)
+		r.runSpec(c.ready(), spec)
 	}()
 	return C.uintptr_t(key)
+}
+
+func decodeRequestFields(data string, defaults map[string][]string) (requestSpec, bool) {
+	var spec requestSpec
+	var ok bool
+	spec.Method, data, ok = strings.Cut(data, "\x00")
+	if !ok {
+		return spec, false
+	}
+	spec.URL, data, ok = strings.Cut(data, "\x00")
+	if !ok {
+		return spec, false
+	}
+	if len(data) == 0 {
+		spec.Headers = defaults
+		return spec, true
+	}
+	spec.Headers = make(map[string][]string)
+	haveAgent := false
+	for len(data) > 0 {
+		var record, name string
+		record, data, ok = strings.Cut(data, "\x01")
+		if !ok {
+			return spec, false
+		}
+		name, record, ok = strings.Cut(record, "\x00")
+		if !ok || len(name) == 0 {
+			return spec, false
+		}
+		var values []string
+		for len(record) > 0 {
+			var value string
+			value, record, ok = strings.Cut(record, "\x00")
+			if !ok {
+				return spec, false
+			}
+			values = append(values, value)
+		}
+		spec.Headers[name] = values
+		if strings.EqualFold(name, "User-Agent") {
+			haveAgent = true
+		}
+	}
+	if !haveAgent {
+		spec.Headers["User-Agent"] = defaults["User-Agent"]
+	}
+	return spec, true
 }
 
 //export eh_http_read
 func eh_http_read(id C.uintptr_t) {
 	if r := findRequest(id); r != nil {
 		select {
-		case r.demand <- struct{}{}:
+		case r.demandQueue() <- struct{}{}:
 		default:
 		}
 	}
@@ -130,7 +195,7 @@ func eh_http_upload(id C.uintptr_t, data *C.uint8_t, n C.int) {
 			chunk = C.GoBytes(unsafe.Pointer(data), n)
 		}
 		select {
-		case r.upload <- chunk:
+		case r.uploadQueue() <- chunk:
 		default:
 		}
 	}

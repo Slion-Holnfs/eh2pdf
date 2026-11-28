@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -69,8 +70,16 @@ func newTransport(setting string) (*http.Transport, error) {
 
 type pendingConn struct {
 	net.Conn
-	once sync.Once
-	stop func() bool
+	once       sync.Once
+	stop       func() bool
+	beforeRead atomic.Pointer[smallHeaders]
+}
+
+func (c *pendingConn) Read(p []byte) (int, error) {
+	if pending := c.beforeRead.Load(); pending != nil {
+		pending.publish()
+	}
+	return c.Conn.Read(p)
 }
 
 // net/http detaches speculative dials from the request context for possible
@@ -92,7 +101,7 @@ func pendingDial(ctx context.Context, network, addr string, dial func(context.Co
 	return &pendingConn{Conn: conn, stop: context.AfterFunc(request, func() { conn.Close() })}, nil
 }
 
-func releaseDial(conn net.Conn) {
+func releaseDial(conn net.Conn) *pendingConn {
 	for {
 		switch current := conn.(type) {
 		case *tls.Conn:
@@ -102,9 +111,9 @@ func releaseDial(conn net.Conn) {
 				current.stop()
 				current.stop = nil
 			})
-			return
+			return current
 		default:
-			return
+			return nil
 		}
 	}
 }

@@ -16,13 +16,11 @@ pub(super) struct Spellings(Arc<Mutex<Option<Names>>>);
 impl Spellings {
     pub(super) fn set(&self, values: Vec<(HeaderName, String)>) {
         let mut names = Names::new();
-        if values.iter().any(|(key, name)| key.as_str() != name) {
-            for (key, spelling) in values {
-                // Only ASCII letter case may change. This also excludes
-                // delimiters, whitespace and values from the substitution.
-                if key.as_str().eq_ignore_ascii_case(&spelling) {
-                    names.entry(key).or_default().push_back(spelling);
-                }
+        for (key, spelling) in values {
+            // Hyper's default wire spelling here is title case. A caller can
+            // explicitly request lowercase as well as mixed case.
+            if key.as_str().eq_ignore_ascii_case(&spelling) {
+                names.entry(key).or_default().push_back(spelling);
             }
         }
         *self.0.lock().unwrap() = (!names.is_empty()).then_some(names);
@@ -175,6 +173,18 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for SpelledIo<T> {
 mod tests {
     use super::*;
     use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn explicitly_lowercase_field_keeps_its_spelling() {
+        let spellings = Spellings::default();
+        spellings.set(vec![(HeaderName::from_static("x-test"), "x-test".into())]);
+        let mut io = SpelledIo::new(Vec::new(), spellings);
+        io.write_all(b"GET / HTTP/1.1\r\nX-Test: a\r\n\r\n")
+            .await
+            .unwrap();
+        io.flush().await.unwrap();
+        assert_eq!(io.io, b"GET / HTTP/1.1\r\nx-test: a\r\n\r\n");
+    }
 
     #[tokio::test]
     async fn split_fields_and_backpressure_keep_upload_bytes_and_per_request_spelling() {

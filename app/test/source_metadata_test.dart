@@ -66,6 +66,11 @@ void main() {
         res.write('[]');
       } else if (path == '/private/api/categories') {
         res.statusCode = HttpStatus.unauthorized;
+      } else if (path == '/art-page') {
+        res.write('<img class="comic-thumb" src="$root/art-1.png">'
+            '<img class="comic-thumb" data-src="$root/art-2.png">');
+      } else if (path.startsWith('/art-') && path.endsWith('.png')) {
+        res.add(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='));
       } else if (path == '/favorites.php') {
         res.write(
           '<div class="gtr0"><a href="https://e-hentai.org/g/42/0123456789/"><b class="glink">Garden</b></a>'
@@ -622,6 +627,37 @@ void main() {
 
   final officialScripts =
       Platform.environment['EH2PDF_VENERA_TEST_LOGIN_SOURCES'];
+  for (final key in ['hitomi', 'jcomic']) {
+    test('$key downloads every page in the reader in a fresh worker', () async {
+      final url = Uri.parse(defaultVeneraIndex).resolve('$key.js').toString();
+      final reader = key == 'hitomi' ? '''
+        galleryCache=[];
+        comic={
+          loadInfo:async id=>{
+            await Network.get('$root/art-info');
+            this.galleryCache={gid:id,files:['$root/art-1.png','$root/art-2.png']};
+            return {title:'Atlas'};
+          },
+          loadEp:()=>({images:this.galleryCache.files.map(x=>x)})
+        };
+      ''' : '''
+        comic={loadEp:async()=>{
+          const doc=new HtmlDocument((await Network.get('$root/art-page')).body);
+          return {images:doc.querySelectorAll('img.comic-thumb').map(e=>e.attributes.src)};
+        }};
+      ''';
+      cache(url, 'fixture', "class Atlas extends ComicSource {key='$key'; $reader}");
+      final images = await library.download(
+        SourceRequest(scriptUrl: url, key: key, version: 'fixture', comicId: '7', title: 'Atlas'),
+        Directory(p.join(dir.path, 'images')), CancelToken(), (_, _) {},
+      );
+      expect(images, hasLength(2));
+      expect(received['/art-1.png'], hasLength(1));
+      expect(received['/art-2.png'], hasLength(1));
+      if (key == 'hitomi') expect(received['/art-info'], hasLength(1));
+    }, skip: sdk == null);
+  }
+
   test('LANraragi can read public folders and surfaces a protected server response', () async {
     final url = Uri.parse(defaultVeneraIndex).resolve('lanraragi.js').toString();
     final source = VeneraSource('lanraragi', 'LANraragi', 'fixture', url);

@@ -115,6 +115,9 @@ class _Runtime {
     if (source.isOfficialWnacg) {
       vm.evaluate('installWnacgBrowser(__source); void 0;');
     }
+    if (source._official('hitomi')) {
+      vm.evaluate('prepareHitomiChapter(__source); void 0;');
+    }
     if (source._official('jm')) {
       vm.evaluate(
         'preserveListCounts(__source,"total_photos"); preserveJmCounts(__source); void 0;',
@@ -262,6 +265,20 @@ function installWnacgBrowser(source) {
       method:'wnacg_session', url:loginOrigin(), page:page ?? null
     }),
     onLoginSuccess: () => source.saveData('_browserOrigin', loginOrigin()),
+  };
+}
+// Hitomi's page manifest lives on the source instance populated by loadInfo.
+// The download worker has a fresh instance even after the UI opened details.
+function prepareHitomiChapter(source) {
+  const comic = source.comic;
+  if (!('galleryCache' in source) || !comic?.loadInfo || !comic.loadEp) return;
+  const loadEp = comic.loadEp.bind(comic);
+  comic.loadEp = async (id, chapter) => {
+    const cache = source.galleryCache;
+    if (String(cache?.gid) !== String(id) || !Array.isArray(cache?.files)) {
+      await comic.loadInfo(id);
+    }
+    return loadEp(id, chapter);
   };
 }
 const storedSetting = ComicSource.prototype.loadSetting;

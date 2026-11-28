@@ -287,6 +287,13 @@ class _Host {
           final body = m['data'] as String;
           final document = html.parse(body);
           gallery?.parsed(body, document);
+          if (source?._official('jcomic') == true) {
+            for (final image in document.querySelectorAll('img.comic-thumb[data-src]')) {
+              if ((image.attributes['src'] ?? '').trim().isEmpty) {
+                image.attributes['src'] = image.attributes['data-src']!;
+              }
+            }
+          }
           docs[id] = _Html(document);
           return null;
         }

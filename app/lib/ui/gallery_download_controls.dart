@@ -29,18 +29,48 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
 
   String? _inputError;
   bool _submitting = false;
+  late HomeSettings _home;
   int _archiveConcurrency = 4;
   int? _archiveConcurrencyDraft;
   bool _savingArchiveConcurrency = false;
   bool _archiveAdvancedExpanded = false;
-
-  HomeSettings get _home => AppState.instance.homeSettings;
+  bool _tickersEnabled = true;
+  bool _homeDirtyWhileHidden = false;
+  bool _concurrencyDirtyWhileHidden = false;
 
   @override
   void initState() {
     super.initState();
-    AppState.instance.addListener(_onState);
+    _home = AppState.instance.homeSettings;
     _archiveConcurrency = _readArchiveConcurrency();
+    AppState.instance.homeSettingsListenable.addListener(
+      _onHomeSettingsChanged,
+    );
+    AppState.instance.archiveConcurrencyVersion.addListener(
+      _onArchiveConcurrencyChanged,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    final resumed = enabled && !_tickersEnabled;
+    _tickersEnabled = enabled;
+    if (resumed) {
+      if (_homeDirtyWhileHidden) {
+        _homeDirtyWhileHidden = false;
+        _home = AppState.instance.homeSettings;
+      }
+      if (_concurrencyDirtyWhileHidden) {
+        _concurrencyDirtyWhileHidden = false;
+        if (!_savingArchiveConcurrency && _archiveConcurrencyDraft == null) {
+          _archiveConcurrency = _readArchiveConcurrency(
+            fallback: _archiveConcurrency,
+          );
+        }
+      }
+    }
   }
 
   @override
@@ -55,20 +85,38 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
 
   @override
   void dispose() {
-    AppState.instance.removeListener(_onState);
+    AppState.instance.homeSettingsListenable.removeListener(
+      _onHomeSettingsChanged,
+    );
+    AppState.instance.archiveConcurrencyVersion.removeListener(
+      _onArchiveConcurrencyChanged,
+    );
     _urlFocus.dispose();
     _urlController.dispose();
     super.dispose();
   }
 
-  void _onState() {
+  void _onHomeSettingsChanged() {
     if (!mounted) return;
-    if (!_savingArchiveConcurrency && _archiveConcurrencyDraft == null) {
-      _archiveConcurrency = _readArchiveConcurrency(
-        fallback: _archiveConcurrency,
-      );
+    final next = AppState.instance.homeSettings;
+    if (next == _home) return;
+    if (!_tickersEnabled) {
+      _homeDirtyWhileHidden = true;
+      return;
     }
-    setState(() {});
+    setState(() => _home = next);
+  }
+
+  void _onArchiveConcurrencyChanged() {
+    if (!mounted) return;
+    if (_savingArchiveConcurrency || _archiveConcurrencyDraft != null) return;
+    if (!_tickersEnabled) {
+      _concurrencyDirtyWhileHidden = true;
+      return;
+    }
+    final next = _readArchiveConcurrency(fallback: _archiveConcurrency);
+    if (next == _archiveConcurrency) return;
+    setState(() => _archiveConcurrency = next);
   }
 
   void _snack(String msg) {

@@ -1134,7 +1134,11 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
     );
   }
 
-  Widget _buildSelectableBookTile(ThemeData theme, VeneraBook book) {
+  Widget _buildSelectableBookTile(
+    ThemeData theme,
+    VeneraBook book, {
+    required String profileId,
+  }) {
     final cs = theme.colorScheme;
     final opened = _detailsInput == book.id;
     final checked = _selectedBooks.containsKey(book.id);
@@ -1176,9 +1180,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                         child: SourceBookLabel(
                           source: _activeSource,
                           book: book,
-                          profileId: VeneraLibrary.instance.thumbnailSessionKey(
-                            _activeSource,
-                          ),
+                          profileId: profileId,
                         ),
                       ),
                       const SizedBox(width: 6),

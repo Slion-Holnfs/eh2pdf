@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:share_plus/share_plus.dart';
@@ -32,6 +33,25 @@ bool selectionHasCancellableTasks(Iterable<ConvertTask> tasks) => tasks.any(
 
 enum _QueueFilter { all, active, confirm, paused, done, failed }
 
+List<String> _idsForFilter(TaskQueueMeta meta, _QueueFilter filter) =>
+    switch (filter) {
+      _QueueFilter.all => meta.allIds,
+      _QueueFilter.active => meta.activeIds,
+      _QueueFilter.confirm => meta.confirmIds,
+      _QueueFilter.paused => meta.pausedIds,
+      _QueueFilter.done => meta.doneIds,
+      _QueueFilter.failed => meta.failedIds,
+    };
+
+bool _sameStringList(List<String> a, List<String> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -42,8 +62,11 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final _mobileScrollController = ScrollController();
   final _queueHeaderKey = GlobalKey();
-  final Set<String> _selected = {};
-  _QueueFilter _filter = _QueueFilter.all;
+  final ValueNotifier<_QueueFilter> _filterNotifier =
+      ValueNotifier<_QueueFilter>(_QueueFilter.all);
+  final ValueNotifier<Set<String>> _selectedNotifier =
+      ValueNotifier<Set<String>>(const <String>{});
+  final ValueNotifier<bool> _hasSelectionNotifier = ValueNotifier<bool>(false);
 
   bool _pickingFolder = false;
   VeneraSource? _selectedSource;
@@ -61,7 +84,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    AppState.instance.addListener(_onState);
+    AppState.instance.queueMetaListenable.addListener(_pruneSelection);
     _refreshRecentSources(notify: false);
     _subscribeDailyNotices();
   }
@@ -70,15 +93,28 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     unawaited(_dailyNoticeSub?.cancel());
     _dailyNoticeSub = null;
-    AppState.instance.removeListener(_onState);
+    AppState.instance.queueMetaListenable.removeListener(_pruneSelection);
+    _filterNotifier.dispose();
+    _selectedNotifier.dispose();
+    _hasSelectionNotifier.dispose();
     _mobileScrollController.dispose();
     super.dispose();
   }
 
-  void _onState() {
-    if (mounted) {
-      _selected.removeWhere((id) => AppState.instance.taskById(id) == null);
-      setState(() {});
+  void _setSelection(Set<String> next) {
+    final frozen = Set<String>.unmodifiable(next);
+    _selectedNotifier.value = frozen;
+    _hasSelectionNotifier.value = frozen.isNotEmpty;
+  }
+
+  void _pruneSelection() {
+    final current = _selectedNotifier.value;
+    if (current.isEmpty) return;
+    final next = current
+        .where((id) => AppState.instance.taskById(id) != null)
+        .toSet();
+    if (next.length != current.length) {
+      _setSelection(next);
     }
   }
 
@@ -310,28 +346,43 @@ class _HomePageState extends State<HomePage> {
   // ------------------------------------------------------------ 批量操作
 
   void _toggleSelect(String id, bool? v) {
-    setState(() {
-      if (v == true) {
-        _selected.add(id);
-      } else {
-        _selected.remove(id);
-      }
-    });
+    final next = Set<String>.of(_selectedNotifier.value);
+    if (v == true) {
+      next.add(id);
+    } else {
+      next.remove(id);
+    }
+    _setSelection(next);
   }
 
-  void _selectAll(List<ConvertTask> currentTasks) {
-    setState(() {
-      final ids = currentTasks.map((t) => t.id).toSet();
-      if (ids.isNotEmpty && ids.every(_selected.contains)) {
-        _selected.removeAll(ids);
-      } else {
-        _selected.addAll(ids);
-      }
-    });
+  void _selectAllVisible(List<String> visibleIds) {
+    if (visibleIds.isEmpty) return;
+    final next = Set<String>.of(_selectedNotifier.value);
+    final ids = visibleIds.toSet();
+    if (ids.every(next.contains)) {
+      next.removeAll(ids);
+    } else {
+      next.addAll(ids);
+    }
+    _setSelection(next);
+  }
+
+  void _clearSelection() {
+    if (_selectedNotifier.value.isNotEmpty) {
+      _setSelection(const <String>{});
+    }
+  }
+
+  void _setFilter(_QueueFilter value) {
+    _filterNotifier.value = value;
+  }
+
+  void _resetFilter() {
+    _filterNotifier.value = _QueueFilter.all;
   }
 
   Future<void> _batchAction(String op) async {
-    final ids = _selected.toList();
+    final ids = _selectedNotifier.value.toList();
     if (ids.isEmpty) {
       _snack('请先选择任务');
       return;
@@ -371,7 +422,7 @@ class _HomePageState extends State<HomePage> {
       case 'delete':
         state.batchRemove(ids, deleteFiles: deleteFiles);
     }
-    setState(() => _selected.removeAll(ids));
+    _setSelection(Set<String>.of(_selectedNotifier.value)..removeAll(ids));
   }
 
   // ------------------------------------------------------------ 路由与菜单
@@ -440,59 +491,8 @@ class _HomePageState extends State<HomePage> {
     },
   );
 
-  List<ConvertTask> _filterTasks(List<ConvertTask> all) {
-    return switch (_filter) {
-      _QueueFilter.all => all,
-      _QueueFilter.active =>
-        all
-            .where(
-              (t) =>
-                  t.state == TaskState.queued || t.state == TaskState.running,
-            )
-            .toList(growable: false),
-      _QueueFilter.confirm =>
-        all
-            .where((t) => t.state == TaskState.awaitingConfirm)
-            .toList(growable: false),
-      _QueueFilter.paused =>
-        all.where((t) => t.state == TaskState.paused).toList(growable: false),
-      _QueueFilter.done =>
-        all.where((t) => t.state == TaskState.done).toList(growable: false),
-      _QueueFilter.failed =>
-        all
-            .where(
-              (t) =>
-                  t.state == TaskState.failed || t.state == TaskState.cancelled,
-            )
-            .toList(growable: false),
-    };
-  }
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final state = AppState.instance;
-    final tasks = state.tasks;
-    final visibleTasks = _filterTasks(tasks);
-    final visibleIds = visibleTasks.map((t) => t.id).toSet();
-    final selectedVisibleCount = visibleIds.where(_selected.contains).length;
-    final hasHiddenSelected = _selected.length > selectedVisibleCount;
-    final selectedTasks = tasks.where((t) => _selected.contains(t.id));
-    final canPause = selectedTasks.any(
-      (t) =>
-          t.state == TaskState.queued ||
-          (t.state == TaskState.running &&
-              t.stage != 'building' &&
-              t.stage != 'waiting_build') ||
-          t.state == TaskState.awaitingConfirm,
-    );
-    final canResume = selectedTasks.any((t) => t.state == TaskState.paused);
-    final canCancel = selectionHasCancellableTasks(selectedTasks);
-    final selectionSummary = hasHiddenSelected
-        ? '已选 ${_selected.length} 项（本页 $selectedVisibleCount）'
-        : '已选 ${_selected.length} 项';
-
     return LayoutBuilder(
       builder: (context, constraints) {
         final desktop = constraints.maxWidth >= AppBreakpoints.wide;
@@ -501,283 +501,87 @@ class _HomePageState extends State<HomePage> {
             (constraints.maxWidth >= AppBreakpoints.medium &&
                 constraints.maxHeight < AppBreakpoints.shortHeight);
 
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('图源工作台'),
-            actions: [
-              if (!splitView && tasks.isNotEmpty)
-                TextButton.icon(
-                  onPressed: _scrollToQueue,
-                  icon: const Icon(
-                    Icons.format_list_bulleted_rounded,
-                    size: 18,
+        final body = desktop
+            ? Row(
+                children: [
+                  NavigationRail(
+                    selectedIndex: 0,
+                    minWidth: 76,
+                    scrollable: true,
+                    leading: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: SvgPicture.asset(
+                        'assets/icons/small.svg',
+                        width: 32,
+                        height: 32,
+                        excludeFromSemantics: true,
+                      ),
+                    ),
+                    destinations: const [
+                      NavigationRailDestination(
+                        icon: Icon(Icons.dashboard_outlined),
+                        selectedIcon: Icon(Icons.dashboard_rounded),
+                        label: Text('工作台'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.tune_outlined),
+                        selectedIcon: Icon(Icons.tune_rounded),
+                        label: Text('设置'),
+                      ),
+                    ],
+                    onDestinationSelected: (i) {
+                      if (i == 1) {
+                        _openPage(const SettingsPage());
+                      }
+                    },
                   ),
-                  label: Text('队列 ${tasks.length}'),
-                ),
-              if (!desktop)
-                IconButton(
-                  tooltip: '设置',
-                  icon: const Icon(Icons.tune_rounded),
-                  onPressed: () => _openPage(const SettingsPage()),
-                ),
-              const SizedBox(width: 4),
-            ],
+                  const VerticalDivider(width: 1),
+                  Expanded(
+                    child: _buildWorkspace(desktop: true, splitView: true),
+                  ),
+                ],
+              )
+            : _buildWorkspace(desktop: false, splitView: splitView);
+
+        return ValueListenableBuilder<bool>(
+          valueListenable: _hasSelectionNotifier,
+          child: body,
+          builder: (context, hasSelection, child) => Scaffold(
+            appBar: AppBar(
+              title: const Text('图源工作台'),
+              actions: [
+                if (!splitView) _AppBarQueueButton(onPressed: _scrollToQueue),
+                if (!desktop)
+                  IconButton(
+                    tooltip: '设置',
+                    icon: const Icon(Icons.tune_rounded),
+                    onPressed: () => _openPage(const SettingsPage()),
+                  ),
+                const SizedBox(width: 4),
+              ],
+            ),
+            body: child,
+            bottomNavigationBar: hasSelection
+                ? _SelectionActionBar(
+                    selectedListenable: _selectedNotifier,
+                    filterListenable: _filterNotifier,
+                    onClearSelection: _clearSelection,
+                    onBatchAction: _batchAction,
+                  )
+                : null,
           ),
-          body: desktop
-              ? Row(
-                  children: [
-                    NavigationRail(
-                      selectedIndex: 0,
-                      minWidth: 76,
-                      scrollable: true,
-                      leading: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: SvgPicture.asset(
-                          'assets/icons/small.svg',
-                          width: 32,
-                          height: 32,
-                          excludeFromSemantics: true,
-                        ),
-                      ),
-                      destinations: const [
-                        NavigationRailDestination(
-                          icon: Icon(Icons.dashboard_outlined),
-                          selectedIcon: Icon(Icons.dashboard_rounded),
-                          label: Text('工作台'),
-                        ),
-                        NavigationRailDestination(
-                          icon: Icon(Icons.tune_outlined),
-                          selectedIcon: Icon(Icons.tune_rounded),
-                          label: Text('设置'),
-                        ),
-                      ],
-                      onDestinationSelected: (i) {
-                        if (i == 1) {
-                          _openPage(const SettingsPage());
-                        }
-                      },
-                    ),
-                    const VerticalDivider(width: 1),
-                    Expanded(
-                      child: _buildWorkspace(
-                        state,
-                        tasks,
-                        desktop: true,
-                        splitView: true,
-                      ),
-                    ),
-                  ],
-                )
-              : _buildWorkspace(
-                  state,
-                  tasks,
-                  desktop: false,
-                  splitView: splitView,
-                ),
-          bottomNavigationBar: _selected.isEmpty
-              ? null
-              : Material(
-                  color: colors.surfaceContainerHigh,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border(
-                        top: BorderSide(color: colors.outlineVariant),
-                      ),
-                    ),
-                    child: SafeArea(
-                      top: false,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  selectionSummary,
-                                  style: theme.textTheme.labelLarge,
-                                ),
-                                TextButton(
-                                  onPressed: () => setState(_selected.clear),
-                                  child: Text(
-                                    hasHiddenSelected ? '清空全部已选' : '清除选择',
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Wrap(
-                              spacing: 4,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                IconButton(
-                                  tooltip: '批量暂停',
-                                  icon: const Icon(Icons.pause_circle_outline),
-                                  onPressed: canPause
-                                      ? () => _batchAction('pause')
-                                      : null,
-                                ),
-                                IconButton(
-                                  tooltip: '批量继续',
-                                  icon: const Icon(Icons.play_circle_outline),
-                                  onPressed: canResume
-                                      ? () => _batchAction('resume')
-                                      : null,
-                                ),
-                                if (canCancel)
-                                  IconButton(
-                                    tooltip: '批量取消任务',
-                                    style: IconButton.styleFrom(
-                                      foregroundColor: colors.error,
-                                    ),
-                                    icon: const Icon(Icons.close),
-                                    onPressed: () => _batchAction('cancel'),
-                                  ),
-                                IconButton(
-                                  tooltip: '删除所选',
-                                  style: IconButton.styleFrom(
-                                    foregroundColor: colors.error,
-                                  ),
-                                  icon: const Icon(Icons.delete_outline),
-                                  onPressed: () => _batchAction('delete'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
         );
       },
     );
   }
 
-  Widget _buildWorkspace(
-    AppState state,
-    List<ConvertTask> tasks, {
-    required bool desktop,
-    required bool splitView,
-  }) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    var active = 0;
-    var awaiting = 0;
-    var paused = 0;
-    var done = 0;
-    var failed = 0;
-    for (final t in tasks) {
-      switch (t.state) {
-        case TaskState.queued:
-        case TaskState.running:
-          active++;
-        case TaskState.awaitingConfirm:
-          active++;
-          awaiting++;
-        case TaskState.paused:
-          paused++;
-        case TaskState.done:
-          done++;
-        case TaskState.failed:
-        case TaskState.cancelled:
-          failed++;
-      }
-    }
-
-    final visibleTasks = _filterTasks(tasks);
-    final visibleIds = visibleTasks.map((t) => t.id).toSet();
-    final selectedVisibleCount = visibleIds.where(_selected.contains).length;
-    final allVisibleSelected =
-        visibleIds.isNotEmpty && selectedVisibleCount == visibleIds.length;
-    final hasHiddenSelected = _selected.length > selectedVisibleCount;
-    final selectionMode = _selected.isNotEmpty;
-    final showHeaderSelectToggle =
-        visibleTasks.isNotEmpty && (!allVisibleSelected || hasHiddenSelected);
-    final headerSelectLabel = allVisibleSelected
-        ? '取消本页选中'
-        : (_filter == _QueueFilter.all ? '全选' : '全选本页');
-
-    final header = Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Wrap(
-                spacing: 10,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text('任务队列', style: theme.textTheme.titleMedium),
-                  Text(
-                    '进行 $active · 完成 $done'
-                    '${paused > 0 ? ' · 暂停 $paused' : ''}'
-                    '${failed > 0 ? ' · 异常 $failed' : ''}',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: colors.onSurfaceVariant,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (showHeaderSelectToggle)
-                    TextButton(
-                      onPressed: () => _selectAll(visibleTasks),
-                      child: Text(headerSelectLabel),
-                    ),
-                  _queueMenu(),
-                ],
-              ),
-            ],
-          ),
-          if (tasks.length > 1 &&
-              (active > 0 ||
-                  awaiting > 0 ||
-                  paused > 0 ||
-                  done > 0 ||
-                  failed > 0))
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.only(top: 4, bottom: 2),
-              child: Row(
-                children: [
-                  _filterChip('全部 (${tasks.length})', _QueueFilter.all),
-                  if (active - awaiting > 0)
-                    _filterChip(
-                      '进行中 (${active - awaiting})',
-                      _QueueFilter.active,
-                    ),
-                  if (awaiting > 0)
-                    _filterChip('待确认 ($awaiting)', _QueueFilter.confirm),
-                  if (paused > 0)
-                    _filterChip('已暂停 ($paused)', _QueueFilter.paused),
-                  if (done > 0) _filterChip('已完成 ($done)', _QueueFilter.done),
-                  if (failed > 0)
-                    _filterChip('异常 ($failed)', _QueueFilter.failed),
-                ],
-              ),
-            ),
-        ],
-      ),
+  Widget _buildWorkspace({required bool desktop, required bool splitView}) {
+    final header = _QueueHeader(
+      filterListenable: _filterNotifier,
+      selectedListenable: _selectedNotifier,
+      onFilterChanged: _setFilter,
+      onSelectAllVisible: _selectAllVisible,
+      queueMenu: _queueMenu(),
     );
 
     final workspacePane = _buildWorkspacePane(context);
@@ -797,74 +601,12 @@ class _HomePageState extends State<HomePage> {
               ? header
               : KeyedSubtree(key: _queueHeaderKey, child: header),
         ),
-        if (visibleTasks.isEmpty)
-          SliverToBoxAdapter(
-            child: Card(
-              margin: const EdgeInsets.only(top: 4, bottom: 16),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 26,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      tasks.isEmpty
-                          ? Icons.inbox_outlined
-                          : Icons.filter_list_off_rounded,
-                      size: 28,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      tasks.isEmpty
-                          ? (state.ready ? '队列空闲' : '正在启动')
-                          : '当前筛选下无任务',
-                      style: theme.textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      tasks.isEmpty
-                          ? (state.ready ? '选择图源或导入本地文件夹后即可开始转换' : '正在恢复持久化队列…')
-                          : '切换到「全部」查看其余 ${tasks.length} 个任务',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                        height: 1.5,
-                      ),
-                    ),
-                    if (tasks.isNotEmpty && _filter != _QueueFilter.all) ...[
-                      const SizedBox(height: 10),
-                      TextButton(
-                        onPressed: () =>
-                            setState(() => _filter = _QueueFilter.all),
-                        child: const Text('查看全部任务'),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          )
-        else
-          SliverPadding(
-            padding: const EdgeInsets.only(bottom: 20),
-            sliver: SliverList.builder(
-              addAutomaticKeepAlives: false,
-              itemCount: visibleTasks.length,
-              itemBuilder: (_, i) {
-                final task = visibleTasks[i];
-                return _TaskCard(
-                  key: ValueKey(task.id),
-                  task: task,
-                  selected: _selected.contains(task.id),
-                  selectionMode: selectionMode,
-                  onSelectChanged: (v) => _toggleSelect(task.id, v),
-                );
-              },
-            ),
-          ),
+        _TaskQueueBodySliver(
+          filterListenable: _filterNotifier,
+          selectedListenable: _selectedNotifier,
+          onSelectChanged: _toggleSelect,
+          onResetFilter: _resetFilter,
+        ),
       ],
     );
 
@@ -916,19 +658,6 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _filterChip(String label, _QueueFilter value) {
-    final selected = _filter == value;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: ChoiceChip(
-        label: Text(label),
-        selected: selected,
-        showCheckmark: false,
-        onSelected: (_) => setState(() => _filter = value),
-      ),
-    );
-  }
-
   Widget _buildWorkspacePane(BuildContext context) {
     final selectedSource = _selectedSource;
     return Column(
@@ -941,7 +670,7 @@ class _HomePageState extends State<HomePage> {
           _buildSourceWorkspace(selectedSource),
         ],
         const SizedBox(height: 12),
-        _buildSharedOutputCard(context),
+        const _SharedOutputCard(),
       ],
     );
   }
@@ -1104,10 +833,67 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildSharedOutputCard(BuildContext context) {
+  Widget _buildSourceWorkspace(VeneraSource source) {
+    return KeyedSubtree(
+      key: ValueKey('${source.key}:${source.identityUrl}'),
+      child: SourcePanel(source: source),
+    );
+  }
+}
+
+class _SharedOutputCard extends StatefulWidget {
+  const _SharedOutputCard();
+
+  @override
+  State<_SharedOutputCard> createState() => _SharedOutputCardState();
+}
+
+class _SharedOutputCardState extends State<_SharedOutputCard> {
+  late HomeSettings _options;
+  bool _tickersEnabled = true;
+  bool _dirtyWhileHidden = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _options = AppState.instance.homeSettings;
+    AppState.instance.homeSettingsListenable.addListener(_onSettingsChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    final resumed = enabled && !_tickersEnabled;
+    _tickersEnabled = enabled;
+    if (resumed && _dirtyWhileHidden) {
+      _dirtyWhileHidden = false;
+      _options = AppState.instance.homeSettings;
+    }
+  }
+
+  @override
+  void dispose() {
+    AppState.instance.homeSettingsListenable.removeListener(_onSettingsChanged);
+    super.dispose();
+  }
+
+  void _onSettingsChanged() {
+    if (!mounted) return;
+    final next = AppState.instance.homeSettings;
+    if (next == _options) return;
+    if (!_tickersEnabled) {
+      _dirtyWhileHidden = true;
+      return;
+    }
+    setState(() => _options = next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final options = _home;
+    final options = _options;
     final update = AppState.instance.updateHomeSettings;
 
     return Card(
@@ -1203,21 +989,837 @@ class _HomePageState extends State<HomePage> {
       ),
     );
   }
+}
 
-  Widget _buildSourceWorkspace(VeneraSource source) {
-    return KeyedSubtree(
-      key: ValueKey('${source.key}:${source.identityUrl}'),
-      child: SourcePanel(source: source),
+class _AppBarQueueButton extends StatefulWidget {
+  const _AppBarQueueButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  State<_AppBarQueueButton> createState() => _AppBarQueueButtonState();
+}
+
+class _AppBarQueueButtonState extends State<_AppBarQueueButton> {
+  late int _total;
+  bool _tickersEnabled = true;
+  bool _dirtyWhileHidden = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _total = AppState.instance.queueMetaListenable.value.total;
+    AppState.instance.queueMetaListenable.addListener(_onMetaChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    final resumed = enabled && !_tickersEnabled;
+    _tickersEnabled = enabled;
+    if (resumed && _dirtyWhileHidden) {
+      _dirtyWhileHidden = false;
+      _total = AppState.instance.queueMetaListenable.value.total;
+    }
+  }
+
+  @override
+  void dispose() {
+    AppState.instance.queueMetaListenable.removeListener(_onMetaChanged);
+    super.dispose();
+  }
+
+  void _onMetaChanged() {
+    if (!mounted) return;
+    final nextTotal = AppState.instance.queueMetaListenable.value.total;
+    if (nextTotal == _total) return;
+    if (!_tickersEnabled) {
+      _dirtyWhileHidden = true;
+      return;
+    }
+    setState(() => _total = nextTotal);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_total <= 0) return const SizedBox.shrink();
+    return TextButton.icon(
+      onPressed: widget.onPressed,
+      icon: const Icon(Icons.format_list_bulleted_rounded, size: 18),
+      label: Text('队列 $_total'),
+    );
+  }
+}
+
+typedef _SelectionBarSnapshot = ({
+  int selectedCount,
+  int selectedVisibleCount,
+  bool hasHiddenSelected,
+  bool canPause,
+  bool canResume,
+  bool canCancel,
+});
+
+class _SelectionActionBar extends StatefulWidget {
+  const _SelectionActionBar({
+    required this.selectedListenable,
+    required this.filterListenable,
+    required this.onClearSelection,
+    required this.onBatchAction,
+  });
+
+  final ValueListenable<Set<String>> selectedListenable;
+  final ValueListenable<_QueueFilter> filterListenable;
+  final VoidCallback onClearSelection;
+  final Future<void> Function(String op) onBatchAction;
+
+  @override
+  State<_SelectionActionBar> createState() => _SelectionActionBarState();
+}
+
+class _SelectionActionBarState extends State<_SelectionActionBar> {
+  late _SelectionBarSnapshot _snapshot;
+  bool _tickersEnabled = true;
+  bool _dirtyWhileHidden = false;
+
+  _SelectionBarSnapshot _computeSnapshot() {
+    final selected = widget.selectedListenable.value;
+    final meta = AppState.instance.queueMetaListenable.value;
+    final filter = widget.filterListenable.value;
+    final visibleIds = _idsForFilter(meta, filter);
+    var selectedVisibleCount = 0;
+    for (final id in visibleIds) {
+      if (selected.contains(id)) selectedVisibleCount++;
+    }
+    final selectedTasks = <ConvertTask>[
+      for (final id in selected)
+        ?AppState.instance.taskById(id),
+    ];
+    return (
+      selectedCount: selected.length,
+      selectedVisibleCount: selectedVisibleCount,
+      hasHiddenSelected: selected.length > selectedVisibleCount,
+      canPause: selectedTasks.any(taskIsBatchPausable),
+      canResume: selectedTasks.any((t) => t.state == TaskState.paused),
+      canCancel: selectionHasCancellableTasks(selectedTasks),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _snapshot = _computeSnapshot();
+    AppState.instance.queueMetaListenable.addListener(_onChanged);
+    AppState.instance.taskActionStateVersion.addListener(_onChanged);
+    widget.selectedListenable.addListener(_onChanged);
+    widget.filterListenable.addListener(_onChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    final resumed = enabled && !_tickersEnabled;
+    _tickersEnabled = enabled;
+    if (resumed && _dirtyWhileHidden) {
+      _dirtyWhileHidden = false;
+      _snapshot = _computeSnapshot();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _SelectionActionBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    var changed = false;
+    if (oldWidget.selectedListenable != widget.selectedListenable) {
+      oldWidget.selectedListenable.removeListener(_onChanged);
+      widget.selectedListenable.addListener(_onChanged);
+      changed = true;
+    }
+    if (oldWidget.filterListenable != widget.filterListenable) {
+      oldWidget.filterListenable.removeListener(_onChanged);
+      widget.filterListenable.addListener(_onChanged);
+      changed = true;
+    }
+    if (changed) {
+      _snapshot = _computeSnapshot();
+    }
+  }
+
+  @override
+  void dispose() {
+    AppState.instance.queueMetaListenable.removeListener(_onChanged);
+    AppState.instance.taskActionStateVersion.removeListener(_onChanged);
+    widget.selectedListenable.removeListener(_onChanged);
+    widget.filterListenable.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (!mounted) return;
+    final next = _computeSnapshot();
+    if (next == _snapshot) return;
+    if (!_tickersEnabled) {
+      _dirtyWhileHidden = true;
+      return;
+    }
+    setState(() => _snapshot = next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final s = _snapshot;
+    final selectionSummary = s.hasHiddenSelected
+        ? '已选 ${s.selectedCount} 项（本页 ${s.selectedVisibleCount}）'
+        : '已选 ${s.selectedCount} 项';
+
+    return Material(
+      color: colors.surfaceContainerHigh,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: colors.outlineVariant)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(selectionSummary, style: theme.textTheme.labelLarge),
+                    TextButton(
+                      onPressed: widget.onClearSelection,
+                      child: Text(s.hasHiddenSelected ? '清空全部已选' : '清除选择'),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: '批量暂停',
+                      icon: const Icon(Icons.pause_circle_outline),
+                      onPressed: s.canPause
+                          ? () => widget.onBatchAction('pause')
+                          : null,
+                    ),
+                    IconButton(
+                      tooltip: '批量继续',
+                      icon: const Icon(Icons.play_circle_outline),
+                      onPressed: s.canResume
+                          ? () => widget.onBatchAction('resume')
+                          : null,
+                    ),
+                    if (s.canCancel)
+                      IconButton(
+                        tooltip: '批量取消任务',
+                        style: IconButton.styleFrom(
+                          foregroundColor: colors.error,
+                        ),
+                        icon: const Icon(Icons.close),
+                        onPressed: () => widget.onBatchAction('cancel'),
+                      ),
+                    IconButton(
+                      tooltip: '删除所选',
+                      style: IconButton.styleFrom(
+                        foregroundColor: colors.error,
+                      ),
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => widget.onBatchAction('delete'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+typedef _QueueHeaderSnapshot = ({
+  int total,
+  int active,
+  int awaiting,
+  int paused,
+  int done,
+  int failed,
+  _QueueFilter filter,
+  bool hasVisible,
+  bool allVisibleSelected,
+  bool hasHiddenSelected,
+});
+
+class _QueueHeader extends StatefulWidget {
+  const _QueueHeader({
+    required this.filterListenable,
+    required this.selectedListenable,
+    required this.onFilterChanged,
+    required this.onSelectAllVisible,
+    required this.queueMenu,
+  });
+
+  final ValueListenable<_QueueFilter> filterListenable;
+  final ValueListenable<Set<String>> selectedListenable;
+  final ValueChanged<_QueueFilter> onFilterChanged;
+  final ValueChanged<List<String>> onSelectAllVisible;
+  final Widget queueMenu;
+
+  @override
+  State<_QueueHeader> createState() => _QueueHeaderState();
+}
+
+class _QueueHeaderState extends State<_QueueHeader> {
+  late _QueueHeaderSnapshot _snapshot;
+  bool _tickersEnabled = true;
+  bool _dirtyWhileHidden = false;
+
+  _QueueHeaderSnapshot _computeSnapshot() {
+    final meta = AppState.instance.queueMetaListenable.value;
+    final filter = widget.filterListenable.value;
+    final selected = widget.selectedListenable.value;
+    final visibleIds = _idsForFilter(meta, filter);
+    var selectedVisibleCount = 0;
+    for (final id in visibleIds) {
+      if (selected.contains(id)) selectedVisibleCount++;
+    }
+    return (
+      total: meta.total,
+      active: meta.active,
+      awaiting: meta.awaiting,
+      paused: meta.paused,
+      done: meta.done,
+      failed: meta.failed,
+      filter: filter,
+      hasVisible: visibleIds.isNotEmpty,
+      allVisibleSelected:
+          visibleIds.isNotEmpty && selectedVisibleCount == visibleIds.length,
+      hasHiddenSelected: selected.length > selectedVisibleCount,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _snapshot = _computeSnapshot();
+    AppState.instance.queueMetaListenable.addListener(_onChanged);
+    widget.filterListenable.addListener(_onChanged);
+    widget.selectedListenable.addListener(_onChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    final resumed = enabled && !_tickersEnabled;
+    _tickersEnabled = enabled;
+    if (resumed && _dirtyWhileHidden) {
+      _dirtyWhileHidden = false;
+      _snapshot = _computeSnapshot();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _QueueHeader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    var changed = false;
+    if (oldWidget.filterListenable != widget.filterListenable) {
+      oldWidget.filterListenable.removeListener(_onChanged);
+      widget.filterListenable.addListener(_onChanged);
+      changed = true;
+    }
+    if (oldWidget.selectedListenable != widget.selectedListenable) {
+      oldWidget.selectedListenable.removeListener(_onChanged);
+      widget.selectedListenable.addListener(_onChanged);
+      changed = true;
+    }
+    if (changed) {
+      _snapshot = _computeSnapshot();
+    }
+  }
+
+  @override
+  void dispose() {
+    AppState.instance.queueMetaListenable.removeListener(_onChanged);
+    widget.filterListenable.removeListener(_onChanged);
+    widget.selectedListenable.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (!mounted) return;
+    final next = _computeSnapshot();
+    if (next == _snapshot) return;
+    if (!_tickersEnabled) {
+      _dirtyWhileHidden = true;
+      return;
+    }
+    setState(() => _snapshot = next);
+  }
+
+  Widget _filterChip(String label, _QueueFilter value) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ChoiceChip(
+        label: Text(label),
+        selected: _snapshot.filter == value,
+        showCheckmark: false,
+        onSelected: (_) => widget.onFilterChanged(value),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final s = _snapshot;
+    final showHeaderSelectToggle =
+        s.hasVisible && (!s.allVisibleSelected || s.hasHiddenSelected);
+    final headerSelectLabel = s.allVisibleSelected
+        ? '取消本页选中'
+        : (s.filter == _QueueFilter.all ? '全选' : '全选本页');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 10,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('任务队列', style: theme.textTheme.titleMedium),
+                  Text(
+                    '进行 ${s.active} · 完成 ${s.done}'
+                    '${s.paused > 0 ? ' · 暂停 ${s.paused}' : ''}'
+                    '${s.failed > 0 ? ' · 异常 ${s.failed}' : ''}',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: colors.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (showHeaderSelectToggle)
+                    TextButton(
+                      onPressed: () => widget.onSelectAllVisible(
+                        _idsForFilter(
+                          AppState.instance.queueMetaListenable.value,
+                          widget.filterListenable.value,
+                        ),
+                      ),
+                      child: Text(headerSelectLabel),
+                    ),
+                  widget.queueMenu,
+                ],
+              ),
+            ],
+          ),
+          if (s.total > 1 &&
+              (s.active > 0 ||
+                  s.awaiting > 0 ||
+                  s.paused > 0 ||
+                  s.done > 0 ||
+                  s.failed > 0))
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.only(top: 4, bottom: 2),
+              child: Row(
+                children: [
+                  _filterChip('全部 (${s.total})', _QueueFilter.all),
+                  if (s.active - s.awaiting > 0)
+                    _filterChip(
+                      '进行中 (${s.active - s.awaiting})',
+                      _QueueFilter.active,
+                    ),
+                  if (s.awaiting > 0)
+                    _filterChip('待确认 (${s.awaiting})', _QueueFilter.confirm),
+                  if (s.paused > 0)
+                    _filterChip('已暂停 (${s.paused})', _QueueFilter.paused),
+                  if (s.done > 0)
+                    _filterChip('已完成 (${s.done})', _QueueFilter.done),
+                  if (s.failed > 0)
+                    _filterChip('异常 (${s.failed})', _QueueFilter.failed),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TaskQueueBodySliver extends StatefulWidget {
+  const _TaskQueueBodySliver({
+    required this.filterListenable,
+    required this.selectedListenable,
+    required this.onSelectChanged,
+    required this.onResetFilter,
+  });
+
+  final ValueListenable<_QueueFilter> filterListenable;
+  final ValueListenable<Set<String>> selectedListenable;
+  final void Function(String id, bool? value) onSelectChanged;
+  final VoidCallback onResetFilter;
+
+  @override
+  State<_TaskQueueBodySliver> createState() => _TaskQueueBodySliverState();
+}
+
+class _TaskQueueBodySliverState extends State<_TaskQueueBodySliver> {
+  late List<String> _visibleIds;
+  late int _totalCount;
+  late _QueueFilter _filter;
+  Map<String, int> _indexById = const <String, int>{};
+  bool _tickersEnabled = true;
+  bool _dirtyWhileHidden = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final meta = AppState.instance.queueMetaListenable.value;
+    final filter = widget.filterListenable.value;
+    _applySnapshot(_idsForFilter(meta, filter), meta.total, filter);
+    AppState.instance.queueMetaListenable.addListener(_onChanged);
+    widget.filterListenable.addListener(_onChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    final resumed = enabled && !_tickersEnabled;
+    _tickersEnabled = enabled;
+    if (resumed && _dirtyWhileHidden) {
+      _dirtyWhileHidden = false;
+      final meta = AppState.instance.queueMetaListenable.value;
+      final filter = widget.filterListenable.value;
+      _applySnapshot(_idsForFilter(meta, filter), meta.total, filter);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _TaskQueueBodySliver oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.filterListenable != widget.filterListenable) {
+      oldWidget.filterListenable.removeListener(_onChanged);
+      widget.filterListenable.addListener(_onChanged);
+      _dirtyWhileHidden = false;
+      final meta = AppState.instance.queueMetaListenable.value;
+      final filter = widget.filterListenable.value;
+      _applySnapshot(_idsForFilter(meta, filter), meta.total, filter);
+    }
+  }
+
+  @override
+  void dispose() {
+    AppState.instance.queueMetaListenable.removeListener(_onChanged);
+    widget.filterListenable.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _applySnapshot(
+    List<String> visibleIds,
+    int totalCount,
+    _QueueFilter filter,
+  ) {
+    _visibleIds = visibleIds;
+    _totalCount = totalCount;
+    _filter = filter;
+    _indexById = <String, int>{
+      for (var i = 0; i < visibleIds.length; i++) visibleIds[i]: i,
+    };
+  }
+
+  int? _findChildIndex(Key key) {
+    if (key is ValueKey<String>) {
+      return _indexById[key.value];
+    }
+    return null;
+  }
+
+  void _onChanged() {
+    if (!mounted) return;
+    final meta = AppState.instance.queueMetaListenable.value;
+    final nextFilter = widget.filterListenable.value;
+    final nextVisibleIds = _idsForFilter(meta, nextFilter);
+    final listChanged = !_sameStringList(_visibleIds, nextVisibleIds);
+    final emptyStateChanged =
+        nextVisibleIds.isEmpty &&
+        (_totalCount != meta.total || _filter != nextFilter);
+    if (!listChanged && !emptyStateChanged) {
+      _totalCount = meta.total;
+      _filter = nextFilter;
+      return;
+    }
+    if (!_tickersEnabled) {
+      _dirtyWhileHidden = true;
+      return;
+    }
+    setState(() => _applySnapshot(nextVisibleIds, meta.total, nextFilter));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_visibleIds.isEmpty) {
+      return SliverToBoxAdapter(
+        child: _EmptyQueueCard(
+          totalTasks: _totalCount,
+          filter: _filter,
+          onResetFilter: widget.onResetFilter,
+        ),
+      );
+    }
+    return SliverPadding(
+      padding: const EdgeInsets.only(bottom: 20),
+      sliver: SliverList.builder(
+        addAutomaticKeepAlives: false,
+        findChildIndexCallback: _findChildIndex,
+        itemCount: _visibleIds.length,
+        itemBuilder: (_, i) {
+          final taskId = _visibleIds[i];
+          return _TaskCardHost(
+            key: ValueKey<String>(taskId),
+            taskId: taskId,
+            selectedListenable: widget.selectedListenable,
+            onSelectChanged: widget.onSelectChanged,
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _EmptyQueueCard extends StatelessWidget {
+  const _EmptyQueueCard({
+    required this.totalTasks,
+    required this.filter,
+    required this.onResetFilter,
+  });
+
+  final int totalTasks;
+  final _QueueFilter filter;
+  final VoidCallback onResetFilter;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final noTasks = totalTasks == 0;
+
+    return Card(
+      margin: const EdgeInsets.only(top: 4, bottom: 16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 26),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              noTasks ? Icons.inbox_outlined : Icons.filter_list_off_rounded,
+              size: 28,
+              color: colors.onSurfaceVariant,
+            ),
+            const SizedBox(height: 10),
+            if (noTasks)
+              ValueListenableBuilder<bool>(
+                valueListenable: AppState.instance.readyListenable,
+                builder: (_, ready, _) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      ready ? '队列空闲' : '正在启动',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      ready ? '选择图源或导入本地文件夹后即可开始转换' : '正在恢复持久化队列…',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        height: 1.5,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else ...[
+              Text('当前筛选下无任务', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 6),
+              Text(
+                '切换到「全部」查看其余 $totalTasks 个任务',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                  height: 1.5,
+                ),
+              ),
+              if (filter != _QueueFilter.all) ...[
+                const SizedBox(height: 10),
+                TextButton(
+                  onPressed: onResetFilter,
+                  child: const Text('查看全部任务'),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TaskCardHost extends StatefulWidget {
+  const _TaskCardHost({
+    super.key,
+    required this.taskId,
+    required this.selectedListenable,
+    required this.onSelectChanged,
+  });
+
+  final String taskId;
+  final ValueListenable<Set<String>> selectedListenable;
+  final void Function(String id, bool? value) onSelectChanged;
+
+  @override
+  State<_TaskCardHost> createState() => _TaskCardHostState();
+}
+
+class _TaskCardHostState extends State<_TaskCardHost> {
+  late ValueListenable<ConvertTask?> _taskListenable;
+  ConvertTask? _task;
+  bool _selected = false;
+  bool _selectionMode = false;
+  bool _tickersEnabled = true;
+  bool _dirtyWhileHidden = false;
+
+  void _syncState() {
+    _task = _taskListenable.value;
+    final selected = widget.selectedListenable.value;
+    _selected = selected.contains(widget.taskId);
+    _selectionMode = selected.isNotEmpty;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _taskListenable = AppState.instance.taskListenable(widget.taskId);
+    _syncState();
+    _taskListenable.addListener(_onTaskChanged);
+    widget.selectedListenable.addListener(_onSelectionChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    final resumed = enabled && !_tickersEnabled;
+    _tickersEnabled = enabled;
+    if (resumed && _dirtyWhileHidden) {
+      _dirtyWhileHidden = false;
+      _syncState();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _TaskCardHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.taskId != widget.taskId) {
+      _taskListenable.removeListener(_onTaskChanged);
+      _taskListenable = AppState.instance.taskListenable(widget.taskId);
+      _taskListenable.addListener(_onTaskChanged);
+    }
+    if (oldWidget.selectedListenable != widget.selectedListenable) {
+      oldWidget.selectedListenable.removeListener(_onSelectionChanged);
+      widget.selectedListenable.addListener(_onSelectionChanged);
+    }
+    if (oldWidget.taskId != widget.taskId ||
+        oldWidget.selectedListenable != widget.selectedListenable) {
+      _dirtyWhileHidden = false;
+      _syncState();
+    }
+  }
+
+  @override
+  void dispose() {
+    _taskListenable.removeListener(_onTaskChanged);
+    widget.selectedListenable.removeListener(_onSelectionChanged);
+    super.dispose();
+  }
+
+  void _onTaskChanged() {
+    if (!mounted) return;
+    if (!_tickersEnabled) {
+      _dirtyWhileHidden = true;
+      return;
+    }
+    setState(() => _task = _taskListenable.value);
+  }
+
+  void _onSelectionChanged() {
+    if (!mounted) return;
+    final selected = widget.selectedListenable.value;
+    final nextSelected = selected.contains(widget.taskId);
+    final nextSelectionMode = selected.isNotEmpty;
+    if (nextSelected == _selected && nextSelectionMode == _selectionMode) {
+      return;
+    }
+    if (!_tickersEnabled) {
+      _dirtyWhileHidden = true;
+      return;
+    }
+    setState(() {
+      _selected = nextSelected;
+      _selectionMode = nextSelectionMode;
+    });
+  }
+
+  void _handleSelectChanged(bool? value) =>
+      widget.onSelectChanged(widget.taskId, value);
+
+  @override
+  Widget build(BuildContext context) {
+    final task = _task;
+    if (task == null) return const SizedBox.shrink();
+    return _TaskCard(
+      task: task,
+      selected: _selected,
+      selectionMode: _selectionMode,
+      onSelectChanged: _handleSelectChanged,
     );
   }
 }
 
 class _TaskCard extends StatelessWidget {
   const _TaskCard({
-    super.key,
     required this.task,
     required this.selected,
-    this.selectionMode = false,
+    required this.selectionMode,
     required this.onSelectChanged,
   });
 

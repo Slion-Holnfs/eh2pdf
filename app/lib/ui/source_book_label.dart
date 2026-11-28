@@ -1059,7 +1059,9 @@ class _SourceBookPageCountState extends State<SourceBookPageCount> {
       return;
     }
     _evaluateAutoResolve();
-    _schedulePostFrameCheck();
+    if (_autoTimer == null) {
+      _schedulePostFrameCheck();
+    }
   }
 
   void _evaluateAutoResolve() {

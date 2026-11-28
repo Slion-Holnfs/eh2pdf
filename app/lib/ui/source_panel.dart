@@ -1755,6 +1755,7 @@ class _SourcePanelState extends State<SourcePanel> {
   Widget _buildBookList(ThemeData theme, List<VeneraBook> books) {
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final profileId = VeneraLibrary.instance.thumbnailSessionKey(_activeSource);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: cs.surfaceContainerLowest,
@@ -1772,7 +1773,7 @@ class _SourcePanelState extends State<SourcePanel> {
             children: [
               for (var i = 0; i < books.length; i++) ...[
                 if (i > 0) const SizedBox(height: 4),
-                _buildBookTile(theme, books[i]),
+                _buildBookTile(theme, books[i], profileId: profileId),
               ],
             ],
           ),
@@ -1781,8 +1782,12 @@ class _SourcePanelState extends State<SourcePanel> {
     );
   }
 
-  Widget _buildBookTile(ThemeData theme, VeneraBook book) {
-    return _buildSelectableBookTile(theme, book);
+  Widget _buildBookTile(
+    ThemeData theme,
+    VeneraBook book, {
+    required String profileId,
+  }) {
+    return _buildSelectableBookTile(theme, book, profileId: profileId);
   }
 
   Widget _buildPager({
@@ -2105,41 +2110,41 @@ class _SourcePanelState extends State<SourcePanel> {
               ),
               const SizedBox(height: 10),
             ],
-            ListenableBuilder(
-              listenable: AppState.instance,
-              builder: (_, _) => Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    '按首页设置入队：${AppState.instance.homeSettings.label}',
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ValueListenableBuilder<HomeSettings>(
+                  valueListenable: AppState.instance.homeSettingsListenable,
+                  builder: (_, settings, _) => Text(
+                    '按首页设置入队：${settings.label}',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: cs.onSurfaceVariant,
                     ),
                   ),
-                  FilledButton.icon(
-                    onPressed:
-                        _submitting ||
-                            (d.chapters.isNotEmpty && _selectedChapters.isEmpty)
-                        ? null
-                        : _submitSelected,
-                    icon: _submitting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.playlist_add),
-                    label: Text(
-                      d.chapters.isEmpty
-                          ? '整本加入任务'
-                          : '加入任务 (${_selectedChapters.length})',
-                    ),
+                ),
+                FilledButton.icon(
+                  onPressed:
+                      _submitting ||
+                          (d.chapters.isNotEmpty && _selectedChapters.isEmpty)
+                      ? null
+                      : _submitSelected,
+                  icon: _submitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.playlist_add),
+                  label: Text(
+                    d.chapters.isEmpty
+                        ? '整本加入任务'
+                        : '加入任务 (${_selectedChapters.length})',
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
             if (_caps?.archives == true) ...[
               const SizedBox(height: 10),

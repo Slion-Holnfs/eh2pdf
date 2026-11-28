@@ -2,6 +2,7 @@
 library;
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../services/search_tags.dart';
@@ -9,6 +10,15 @@ import '../services/venera_library.dart';
 import '../state.dart';
 import 'cover_image.dart';
 import 'source_book_label.dart';
+
+typedef _EhCoverConfig = ({
+  String? cookie,
+  String? proxy,
+  String? userAgent,
+  bool fronting,
+  DirectDnsProvider? directDns,
+  bool ehViewerDirect,
+});
 
 class PreviewSheet extends StatefulWidget {
   const PreviewSheet({super.key, required this.task});
@@ -22,6 +32,8 @@ class PreviewSheet extends StatefulWidget {
 class _PreviewSheetState extends State<PreviewSheet> {
   final Map<Object, Future<VeneraBook>> _previewBookCache = {};
 
+  late ValueListenable<Map<String, dynamic>?> _previewListenable;
+  Map<String, dynamic> _preview = const {};
   VeneraSource? _boundSource;
   String? _thumbnailProfileId;
   VeneraBook? _syncBook;
@@ -30,17 +42,103 @@ class _PreviewSheetState extends State<PreviewSheet> {
   Object? _activeCacheKey;
   Future<VeneraBook>? _activeBookFuture;
   int? _resolvedSourcePageCount;
+  _EhCoverConfig? _ehCoverConfig;
+  bool? _ehPreferJapanese;
+  Object? _ehConfigTaskRef;
+  Map<dynamic, dynamic>? _cachedEhTagsSource;
+  List<Map> _cachedEhTags = const [];
+  Widget? _cachedSheetChild;
+  ScrollController? _cachedSheetController;
 
   @override
   void initState() {
     super.initState();
+    _bindPreviewListenable();
     _syncSourceBinding();
+    _syncEhConfig(force: true);
   }
 
   @override
   void didUpdateWidget(covariant PreviewSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.task.id != widget.task.id) {
+      _unbindPreviewListenable();
+      _bindPreviewListenable();
+      _cachedEhTagsSource = null;
+      _cachedEhTags = const [];
+    }
     _syncSourceBinding();
+    _syncEhConfig(force: !identical(oldWidget.task, widget.task));
+  }
+
+  @override
+  void dispose() {
+    _unbindPreviewListenable();
+    super.dispose();
+  }
+
+  void _bindPreviewListenable() {
+    _previewListenable = AppState.instance.previewListenable(widget.task.id);
+    _preview = _previewListenable.value ?? const {};
+    _previewListenable.addListener(_onPreviewChanged);
+  }
+
+  void _unbindPreviewListenable() {
+    _previewListenable.removeListener(_onPreviewChanged);
+  }
+
+  void _onPreviewChanged() {
+    if (!mounted) return;
+    setState(() {
+      _preview = _previewListenable.value ?? const {};
+      _cachedEhTagsSource = null;
+      _cachedEhTags = const [];
+    });
+  }
+
+  void _syncEhConfig({bool force = false}) {
+    if (widget.task.sourceRequest != null) {
+      _ehCoverConfig = null;
+      _ehPreferJapanese = null;
+      _ehConfigTaskRef = null;
+      return;
+    }
+    if (!force &&
+        identical(_ehConfigTaskRef, widget.task) &&
+        _ehCoverConfig != null &&
+        _ehPreferJapanese != null) {
+      return;
+    }
+    _ehConfigTaskRef = widget.task;
+    _ehCoverConfig = ehCoverParams(
+      widget.task.options.accountName,
+      galleryProfileId: widget.task.options.galleryProfileId,
+      site: widget.task.parsed?.site ?? EhSite.ehentai,
+    );
+    _ehPreferJapanese = _preferJapaneseTitle();
+  }
+
+  List<Map> _resolveEhTags(Map<dynamic, dynamic> preview) {
+    if (identical(_cachedEhTagsSource, preview)) {
+      return _cachedEhTags;
+    }
+    final rawTags = preview['tags'] is List
+        ? (preview['tags'] as List).whereType<Map>()
+        : const Iterable<Map>.empty();
+    final tags = <Map>[];
+    final seenTagKeys = <String>{};
+    for (final t in rawTags) {
+      final rawKey =
+          _nonEmpty(t['raw']) ??
+          _nonEmpty(t['name']) ??
+          _nonEmpty(t['display']);
+      if (rawKey == null) continue;
+      if (!seenTagKeys.add(rawKey.toLowerCase())) continue;
+      tags.add(t);
+    }
+    _cachedEhTagsSource = preview;
+    _cachedEhTags = List<Map>.unmodifiable(tags);
+    return _cachedEhTags;
   }
 
   void _syncSourceBinding() {
@@ -209,35 +307,51 @@ class _PreviewSheetState extends State<PreviewSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final preview = AppState.instance.previewOf(widget.task.id) ?? const {};
     final isSourcePreview = widget.task.sourceRequest != null;
+    _cachedSheetChild = null;
     return DraggableScrollableSheet(
       expand: false,
       initialChildSize: isSourcePreview ? 0.68 : 0.75,
       minChildSize: 0.4,
       maxChildSize: 0.95,
-      builder: (_, controller) => Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child: Text(
-              '转前预览',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-              ),
+      builder: (_, controller) {
+        if (_cachedSheetChild == null ||
+            !identical(_cachedSheetController, controller)) {
+          _cachedSheetController = controller;
+          _cachedSheetChild = _PreviewSheetBody(
+            controller: controller,
+            buildContent: _buildSheetContent,
+          );
+        }
+        return _cachedSheetChild!;
+      },
+    );
+  }
+
+  Widget _buildSheetContent(BuildContext context, ScrollController controller) {
+    final theme = Theme.of(context);
+    final preview = _preview;
+    final isSourcePreview = widget.task.sourceRequest != null;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: Text(
+            '转前预览',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
             ),
           ),
-          Expanded(
-            child: isSourcePreview
-                ? _buildSourcePreviewList(context, controller, preview)
-                : _buildEhPreviewList(context, controller, preview),
-          ),
-          _buildActionBar(context),
-        ],
-      ),
+        ),
+        Expanded(
+          child: isSourcePreview
+              ? _buildSourcePreviewList(context, controller, preview)
+              : _buildEhPreviewList(context, controller, preview),
+        ),
+        _buildActionBar(context),
+      ],
     );
   }
 
@@ -718,29 +832,18 @@ class _PreviewSheetState extends State<PreviewSheet> {
   ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final rawTags = preview['tags'] is List
-        ? (preview['tags'] as List).whereType<Map>()
-        : const Iterable<Map>.empty();
-    final tags = <Map>[];
-    final seenTagKeys = <String>{};
-    for (final t in rawTags) {
-      final rawKey =
-          _nonEmpty(t['raw']) ??
-          _nonEmpty(t['name']) ??
-          _nonEmpty(t['display']);
-      if (rawKey == null) continue;
-      if (!seenTagKeys.add(rawKey.toLowerCase())) continue;
-      tags.add(t);
-    }
+    final tags = _resolveEhTags(preview);
     const maxTags = 80;
     final coverUrl = _nonEmpty(preview['cover_url']);
-    final cover = ehCoverParams(
-      widget.task.options.accountName,
-      galleryProfileId: widget.task.options.galleryProfileId,
-      site: widget.task.parsed?.site ?? EhSite.ehentai,
-    );
+    final cover =
+        _ehCoverConfig ??
+        ehCoverParams(
+          widget.task.options.accountName,
+          galleryProfileId: widget.task.options.galleryProfileId,
+          site: widget.task.parsed?.site ?? EhSite.ehentai,
+        );
 
-    final preferJapaneseTitle = _preferJapaneseTitle();
+    final preferJapaneseTitle = _ehPreferJapanese ?? _preferJapaneseTitle();
     final primaryTitle =
         _nonEmpty(preview['title']) ?? _nonEmpty(widget.task.meta?.title);
     final japaneseTitle =
@@ -977,4 +1080,18 @@ class _PreviewSheetState extends State<PreviewSheet> {
     if (text.isEmpty || text == 'null') return null;
     return text;
   }
+}
+
+class _PreviewSheetBody extends StatelessWidget {
+  const _PreviewSheetBody({
+    required this.controller,
+    required this.buildContent,
+  });
+
+  final ScrollController controller;
+  final Widget Function(BuildContext context, ScrollController controller)
+  buildContent;
+
+  @override
+  Widget build(BuildContext context) => buildContent(context, controller);
 }

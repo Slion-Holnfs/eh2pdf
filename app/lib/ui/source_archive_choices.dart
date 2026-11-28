@@ -310,10 +310,10 @@ class _SourceArchiveChoicesState extends State<SourceArchiveChoices> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  ListenableBuilder(
-                    listenable: AppState.instance,
-                    builder: (_, _) => Text(
-                      '将按首页设置入队：${AppState.instance.homeSettings.label}',
+                  ValueListenableBuilder<HomeSettings>(
+                    valueListenable: AppState.instance.homeSettingsListenable,
+                    builder: (_, settings, _) => Text(
+                      '将按首页设置入队：${settings.label}',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: cs.onSurfaceVariant,
                       ),

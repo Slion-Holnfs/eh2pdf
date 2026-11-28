@@ -13,6 +13,67 @@ import 'services/venera_library.dart';
 import 'services/app_log.dart';
 import 'workers/coordinator_host.dart';
 
+bool taskIsBatchPausable(ConvertTask task) =>
+    task.state == TaskState.queued ||
+    (task.state == TaskState.running &&
+        task.stage != 'building' &&
+        task.stage != 'packing' &&
+        task.stage != 'waiting_build') ||
+    task.state == TaskState.awaitingConfirm;
+
+@immutable
+class TaskQueueMeta {
+  const TaskQueueMeta({
+    this.allIds = const <String>[],
+    this.activeIds = const <String>[],
+    this.confirmIds = const <String>[],
+    this.pausedIds = const <String>[],
+    this.doneIds = const <String>[],
+    this.failedIds = const <String>[],
+    this.version = 0,
+  });
+
+  final List<String> allIds;
+  final List<String> activeIds;
+  final List<String> confirmIds;
+  final List<String> pausedIds;
+  final List<String> doneIds;
+  final List<String> failedIds;
+  final int version;
+
+  int get total => allIds.length;
+  int get active => activeIds.length + confirmIds.length;
+  int get awaiting => confirmIds.length;
+  int get paused => pausedIds.length;
+  int get done => doneIds.length;
+  int get failed => failedIds.length;
+}
+
+class _ScopedValueNotifier<T> extends ChangeNotifier
+    implements ValueListenable<T> {
+  _ScopedValueNotifier(this._value, this._onUnused);
+
+  T _value;
+  final VoidCallback _onUnused;
+
+  @override
+  T get value => _value;
+
+  void update(T next, {bool forceNotify = false}) {
+    if (!forceNotify && _value == next) return;
+    _value = next;
+    notifyListeners();
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      _onUnused();
+    }
+  }
+}
+
 class AppState extends ChangeNotifier {
   AppState._();
 
@@ -22,6 +83,20 @@ class AppState extends ChangeNotifier {
   List<String>? _taskOrder;
   List<ConvertTask>? _taskSnapshot;
   final Map<String, Map<String, dynamic>> _previews = {};
+  final ValueNotifier<HomeSettings> _homeSettingsNotifier =
+      ValueNotifier<HomeSettings>(const HomeSettings());
+  final ValueNotifier<int> _archiveConcurrencyVersion = ValueNotifier<int>(0);
+  final ValueNotifier<bool> _readyNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<TaskQueueMeta> _queueMetaNotifier =
+      ValueNotifier<TaskQueueMeta>(const TaskQueueMeta());
+  final ValueNotifier<int> _taskActionStateVersion = ValueNotifier<int>(0);
+  final Map<String, _ScopedValueNotifier<ConvertTask?>> _taskNotifiers =
+      <String, _ScopedValueNotifier<ConvertTask?>>{};
+  final Map<String, _ScopedValueNotifier<Map<String, dynamic>?>>
+  _previewNotifiers = <String, _ScopedValueNotifier<Map<String, dynamic>?>>{};
+  int _queueMetaVersion = 0;
+  String? _firstRunningTaskId;
+
   List<GalleryEntry> browseEntries = [];
   String? browseError;
   bool browseLoading = false;
@@ -30,16 +105,26 @@ class AppState extends ChangeNotifier {
   String browseResultTerm = '';
   int browseResultPage = 0;
   String? browseNextCursor;
-  bool ready = false;
   String? lastError;
+
+  bool get ready => _readyNotifier.value;
+  set ready(bool value) => _readyNotifier.value = value;
+
+  ValueListenable<bool> get readyListenable => _readyNotifier;
+  ValueListenable<HomeSettings> get homeSettingsListenable =>
+      _homeSettingsNotifier;
+  ValueListenable<int> get archiveConcurrencyVersion =>
+      _archiveConcurrencyVersion;
+  ValueListenable<TaskQueueMeta> get queueMetaListenable => _queueMetaNotifier;
+  ValueListenable<int> get taskActionStateVersion => _taskActionStateVersion;
 
   /// 首页当前下载设置(模式/尺寸/封面等)。任务 URL、收藏夹/搜索导入
   /// 统一从这里的 [HomeSettings.toOptions] 生成,保证「从站点导入」
   /// 遵循首页设置的规则。
-  HomeSettings homeSettings = const HomeSettings();
+  HomeSettings get homeSettings => _homeSettingsNotifier.value;
+  set homeSettings(HomeSettings value) => _homeSettingsNotifier.value = value;
 
   void updateHomeSettings(HomeSettings s) {
-    homeSettings = s;
     try {
       s.save();
     } catch (error, st) {
@@ -51,6 +136,7 @@ class AppState extends ChangeNotifier {
         stackTrace: st,
       );
     }
+    _homeSettingsNotifier.value = s;
     notifyListeners();
   }
 
@@ -67,6 +153,7 @@ class AppState extends ChangeNotifier {
         settings: AppSettings.fromJson(json),
       ).save();
       CoordinatorHost.instance.reloadConfig();
+      _archiveConcurrencyVersion.value++;
       notifyListeners();
     });
     _archiveSave = change.then<void>((_) {}, onError: (Object _) {});
@@ -83,14 +170,33 @@ class AppState extends ChangeNotifier {
 
   Map<String, dynamic>? previewOf(String id) => _previews[id];
 
-  int get activeCount => _tasks.values
-      .where(
-        (t) =>
-            t.state == TaskState.queued ||
-            t.state == TaskState.running ||
-            t.state == TaskState.awaitingConfirm,
-      )
-      .length;
+  ValueListenable<ConvertTask?> taskListenable(String id) {
+    final existing = _taskNotifiers[id];
+    if (existing != null) return existing;
+    late final _ScopedValueNotifier<ConvertTask?> notifier;
+    notifier = _ScopedValueNotifier<ConvertTask?>(_tasks[id], () {
+      if (identical(_taskNotifiers[id], notifier)) {
+        _taskNotifiers.remove(id);
+      }
+    });
+    _taskNotifiers[id] = notifier;
+    return notifier;
+  }
+
+  ValueListenable<Map<String, dynamic>?> previewListenable(String id) {
+    final existing = _previewNotifiers[id];
+    if (existing != null) return existing;
+    late final _ScopedValueNotifier<Map<String, dynamic>?> notifier;
+    notifier = _ScopedValueNotifier<Map<String, dynamic>?>(_previews[id], () {
+      if (identical(_previewNotifiers[id], notifier)) {
+        _previewNotifiers.remove(id);
+      }
+    });
+    _previewNotifiers[id] = notifier;
+    return notifier;
+  }
+
+  int get activeCount => _queueMetaNotifier.value.active;
 
   StreamSubscription<Map<String, dynamic>>? _workerEvents;
 
@@ -121,14 +227,58 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  @visibleForTesting
+  void handleEventForTesting(Map<String, dynamic> event) => _onEvent(event);
+
+  @visibleForTesting
+  void resetForTesting({bool ready = false}) {
+    final taskNotifierIds = _taskNotifiers.keys.toList(growable: false);
+    final previewNotifierIds = _previewNotifiers.keys.toList(growable: false);
+    _tasks.clear();
+    _previews.clear();
+    _taskOrder = null;
+    _taskSnapshot = null;
+    _firstRunningTaskId = null;
+    browseEntries = [];
+    browseError = null;
+    browseLoading = false;
+    browseResultKind = 'favorites';
+    browseResultTerm = '';
+    browseResultPage = 0;
+    browseNextCursor = null;
+    lastError = null;
+    _readyNotifier.value = ready;
+    for (final id in taskNotifierIds) {
+      _taskNotifiers[id]?.update(null);
+    }
+    for (final id in previewNotifierIds) {
+      _previewNotifiers[id]?.update(null);
+    }
+    _publishQueueMeta();
+    _taskActionStateVersion.value++;
+    notifyListeners();
+  }
+
   void _onEvent(Map<String, dynamic> m) {
     AppLog.instance.recordCoordinatorEvent(m);
     switch (m['type']) {
       case 'snapshot':
+        var structureChanged = false;
+        var actionStateChanged = false;
         for (final j in (m['tasks'] as List? ?? const [])) {
           if (j is Map) {
-            _upsert(ConvertTask.fromJson(j.cast<String, dynamic>()));
+            final delta = _upsert(
+              ConvertTask.fromJson(j.cast<String, dynamic>()),
+            );
+            if (delta.structureChanged) structureChanged = true;
+            if (delta.actionStateChanged) actionStateChanged = true;
           }
+        }
+        if (structureChanged) {
+          _publishQueueMeta();
+        }
+        if (actionStateChanged) {
+          _taskActionStateVersion.value++;
         }
         _syncBackground();
         notifyListeners();
@@ -140,18 +290,33 @@ class AppState extends ChangeNotifier {
         final taskJson = (data['task'] as Map?)?.cast<String, dynamic>();
         if (taskJson != null) {
           final t = ConvertTask.fromJson(taskJson);
-          _upsert(t);
+          final delta = _upsert(t);
+          if (delta.structureChanged) {
+            _publishQueueMeta();
+          }
+          if (delta.actionStateChanged) {
+            _taskActionStateVersion.value++;
+          }
           _handleTerminal(t, m['type'] as String);
           _syncBackground();
         }
         notifyListeners();
       case 'preview':
         final data = (m['data'] as Map?)?.cast<String, dynamic>() ?? const {};
-        _previews[m['task_id'] as String? ?? ''] =
+        final taskId = m['task_id'] as String? ?? '';
+        final preview =
             (data['preview'] as Map?)?.cast<String, dynamic>() ?? const {};
+        _previews[taskId] = preview;
+        _previewNotifiers[taskId]?.update(preview, forceNotify: true);
         final taskJson = (data['task'] as Map?)?.cast<String, dynamic>();
         if (taskJson != null) {
-          _upsert(ConvertTask.fromJson(taskJson));
+          final delta = _upsert(ConvertTask.fromJson(taskJson));
+          if (delta.structureChanged) {
+            _publishQueueMeta();
+          }
+          if (delta.actionStateChanged) {
+            _taskActionStateVersion.value++;
+          }
         }
         notifyListeners();
       case 'browse_result':
@@ -176,10 +341,19 @@ class AppState extends ChangeNotifier {
         browseResultPage = (m['page'] as num?)?.toInt() ?? 0;
         notifyListeners();
       case 'removed':
-        _tasks.remove(m['task_id'] as String?);
-        _taskOrder = null;
-        _taskSnapshot = null;
-        _previews.remove(m['task_id'] as String?);
+        final taskId = m['task_id'] as String?;
+        final removedTask = taskId != null ? _tasks.remove(taskId) : null;
+        final removedPreview = taskId != null ? _previews.remove(taskId) : null;
+        if (removedTask != null) {
+          _taskOrder = null;
+          _taskSnapshot = null;
+          _taskNotifiers[taskId]?.update(null);
+          _publishQueueMeta();
+          _taskActionStateVersion.value++;
+        }
+        if (removedPreview != null) {
+          _previewNotifiers[taskId]?.update(null);
+        }
         _syncBackground();
         notifyListeners();
       case 'error':
@@ -188,10 +362,69 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void _upsert(ConvertTask t) {
-    if (_tasks[t.id]?.createdAt != t.createdAt) _taskOrder = null;
+  ({bool structureChanged, bool actionStateChanged}) _upsert(ConvertTask t) {
+    final prev = _tasks[t.id];
+    final isNew = prev == null;
+    final orderChanged = prev != null && prev.createdAt != t.createdAt;
+    final stateChanged = prev != null && prev.state != t.state;
+    final actionStateChanged =
+        prev == null ||
+        stateChanged ||
+        taskIsBatchPausable(prev) != taskIsBatchPausable(t);
+    if (isNew || orderChanged) _taskOrder = null;
     _taskSnapshot = null;
     _tasks[t.id] = t;
+    _taskNotifiers[t.id]?.update(t, forceNotify: true);
+    return (
+      structureChanged: isNew || orderChanged || stateChanged,
+      actionStateChanged: actionStateChanged,
+    );
+  }
+
+  void _publishQueueMeta() {
+    final order = _taskOrder ??= (_tasks.keys.toList()
+      ..sort((a, b) => _tasks[b]!.createdAt.compareTo(_tasks[a]!.createdAt)));
+    final allIds = List<String>.unmodifiable(order);
+    final activeIds = <String>[];
+    final confirmIds = <String>[];
+    final pausedIds = <String>[];
+    final doneIds = <String>[];
+    final failedIds = <String>[];
+    for (final id in order) {
+      final task = _tasks[id]!;
+      switch (task.state) {
+        case TaskState.queued:
+        case TaskState.running:
+          activeIds.add(id);
+        case TaskState.awaitingConfirm:
+          confirmIds.add(id);
+        case TaskState.paused:
+          pausedIds.add(id);
+        case TaskState.done:
+          doneIds.add(id);
+        case TaskState.failed:
+        case TaskState.cancelled:
+          failedIds.add(id);
+      }
+    }
+    _firstRunningTaskId = null;
+    if (activeIds.isNotEmpty) {
+      for (final task in _tasks.values) {
+        if (task.state == TaskState.running) {
+          _firstRunningTaskId = task.id;
+          break;
+        }
+      }
+    }
+    _queueMetaNotifier.value = TaskQueueMeta(
+      allIds: allIds,
+      activeIds: List<String>.unmodifiable(activeIds),
+      confirmIds: List<String>.unmodifiable(confirmIds),
+      pausedIds: List<String>.unmodifiable(pausedIds),
+      doneIds: List<String>.unmodifiable(doneIds),
+      failedIds: List<String>.unmodifiable(failedIds),
+      version: ++_queueMetaVersion,
+    );
   }
 
   void _handleTerminal(ConvertTask t, String type) {
@@ -210,13 +443,13 @@ class AppState extends ChangeNotifier {
     if (!Platform.isAndroid) return;
     final active = activeCount;
     if (active > 0) {
-      final running = _tasks.values.where((t) => t.state == TaskState.running);
-      final progress = running.isEmpty ? 0.0 : running.first.progress;
+      final runningId = _firstRunningTaskId;
+      final running = runningId == null ? null : _tasks[runningId];
       PlatformServices.startForeground(
         'EH To PDF: $active 个任务进行中',
-        running.isEmpty
+        running == null
             ? '排队中...'
-            : '${running.first.stage}: ${(progress * 100).toStringAsFixed(0)}%',
+            : '${running.stage}: ${(running.progress * 100).toStringAsFixed(0)}%',
       );
     } else {
       PlatformServices.stopForeground();
@@ -288,7 +521,10 @@ class AppState extends ChangeNotifier {
     await CoordinatorHost.instance.ready;
     CoordinatorHost.instance.submitBatch(
       parsed.urls,
-      options.forGalleryProfile(source.profileId, book: parsed.urls.length == 1 ? book : null),
+      options.forGalleryProfile(
+        source.profileId,
+        book: parsed.urls.length == 1 ? book : null,
+      ),
     );
   }
 
@@ -401,6 +637,7 @@ class AppState extends ChangeNotifier {
 
 /// 首页下载设置(单一来源):主页控件直接绑定;通过收藏夹/搜索导入的
 /// 任务同样以它生成 ConvertOptions(遵循首页规则)。
+@immutable
 class HomeSettings {
   Map<String, dynamic> toJson() => {
     'mode': mode,
@@ -523,4 +760,29 @@ class HomeSettings {
     'archive' => archiveSource == 'official' ? '归档·官方' : '归档·AAH',
     _ => imageSize == 'original' ? '直下·原图' : '直下·重采样',
   };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HomeSettings &&
+          other.mode == mode &&
+          other.imageSize == imageSize &&
+          other.dltype == dltype &&
+          other.archiveSource == archiveSource &&
+          other.cover == cover &&
+          other.cbz == cbz &&
+          other.confirm == confirm &&
+          other.reviewPages == reviewPages;
+
+  @override
+  int get hashCode => Object.hash(
+    mode,
+    imageSize,
+    dltype,
+    archiveSource,
+    cover,
+    cbz,
+    confirm,
+    reviewPages,
+  );
 }

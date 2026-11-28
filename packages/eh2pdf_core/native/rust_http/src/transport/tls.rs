@@ -1,6 +1,9 @@
 use super::{BoxIo, Event};
-use rustls::{pki_types::ServerName, ClientConfig};
-use std::{io, sync::Arc};
+use rustls::{client::WantsClientCert, pki_types::ServerName, ClientConfig, ConfigBuilder};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 use tokio_rustls::TlsConnector;
 
 pub(super) struct Settings {
@@ -8,8 +11,25 @@ pub(super) struct Settings {
     proxy: TlsConnector,
 }
 
+type VerifiedBuilder = ConfigBuilder<ClientConfig, WantsClientCert>;
+static SYSTEM_TRUST: Mutex<Option<VerifiedBuilder>> = Mutex::new(None);
+
 impl Settings {
     pub fn system() -> Result<Self, Event> {
+        // Trust anchors and the system verifier are process-wide. Finish a
+        // separate client config for each account so its TLS session tickets
+        // stay in the adapter that negotiated them.
+        let builder = {
+            let mut trust = crate::lock(&SYSTEM_TRUST);
+            match &*trust {
+                Some(builder) => builder.clone(),
+                None => trust.insert(Self::load_trust()?).clone(),
+            }
+        };
+        Ok(Self::new(builder.with_no_client_auth()))
+    }
+
+    fn load_trust() -> Result<VerifiedBuilder, Event> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -35,7 +55,7 @@ impl Settings {
             );
             builder.with_root_certificates(roots)
         };
-        Ok(Self::new(builder.with_no_client_auth()))
+        Ok(builder)
     }
 
     pub(super) fn new(mut origin: ClientConfig) -> Self {

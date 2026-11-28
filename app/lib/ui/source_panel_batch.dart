@@ -134,31 +134,67 @@ class _BatchRun {
   bool stopRequested = false;
   bool stopped = false;
 
-  int get submittedCount =>
-      items.where((e) => e.status == _BatchItemStatus.submitted).length;
+  _BatchRunStats computeStats() {
+    var submittedCount = 0;
+    var needsChaptersCount = 0;
+    var failedCount = 0;
+    var stoppedCount = 0;
+    var skippedCount = 0;
+    var retryableCount = 0;
+    var chapterTargetCount = 0;
+    for (final item in items) {
+      switch (item.status) {
+        case _BatchItemStatus.pending:
+        case _BatchItemStatus.fetching:
+        case _BatchItemStatus.submitting:
+          break;
+        case _BatchItemStatus.submitted:
+          submittedCount++;
+        case _BatchItemStatus.needsChapters:
+          needsChaptersCount++;
+          if (item.hasMultiChapters) {
+            chapterTargetCount++;
+          }
+        case _BatchItemStatus.failed:
+          failedCount++;
+        case _BatchItemStatus.skipped:
+          skippedCount++;
+        case _BatchItemStatus.stopped:
+          stoppedCount++;
+      }
+      if (item.canRetry) {
+        retryableCount++;
+      }
+    }
+    return (
+      submittedCount: submittedCount,
+      needsChaptersCount: needsChaptersCount,
+      failedCount: failedCount,
+      stoppedCount: stoppedCount,
+      skippedCount: skippedCount,
+      retryableCount: retryableCount,
+      chapterTargetCount: chapterTargetCount,
+      completedCount:
+          submittedCount + needsChaptersCount + failedCount + skippedCount,
+    );
+  }
 
-  int get needsChaptersCount =>
-      items.where((e) => e.status == _BatchItemStatus.needsChapters).length;
-
-  int get failedCount =>
-      items.where((e) => e.status == _BatchItemStatus.failed).length;
-
-  int get stoppedCount =>
-      items.where((e) => e.status == _BatchItemStatus.stopped).length;
-
-  int get skippedCount =>
-      items.where((e) => e.status == _BatchItemStatus.skipped).length;
-
-  int get completedCount => items
-      .where(
-        (e) =>
-            e.status == _BatchItemStatus.submitted ||
-            e.status == _BatchItemStatus.needsChapters ||
-            e.status == _BatchItemStatus.failed ||
-            e.status == _BatchItemStatus.skipped,
-      )
-      .length;
+  List<int> collectRetryIndices() => [
+    for (var i = 0; i < items.length; i++)
+      if (items[i].canRetry) i,
+  ];
 }
+
+typedef _BatchRunStats = ({
+  int submittedCount,
+  int needsChaptersCount,
+  int failedCount,
+  int stoppedCount,
+  int skippedCount,
+  int retryableCount,
+  int chapterTargetCount,
+  int completedCount,
+});
 
 enum _ChapterDialogAction { cancel, skip, openDetails, submit }
 
@@ -1208,19 +1244,10 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
     final isDirect =
         run.origin == _BatchOrigin.directId ||
         run.origin == _BatchOrigin.directLink;
-    final retryIndices = [
-      for (var i = 0; i < run.items.length; i++)
-        if (run.items[i].canRetry) i,
-    ];
-    final chapterTargetCount = run.items
-        .where(
-          (e) =>
-              e.status == _BatchItemStatus.needsChapters && e.hasMultiChapters,
-        )
-        .length;
-    final showSequentialChapters = chapterTargetCount > 1;
-    final showBatchRetry = retryIndices.length > 1;
-    final showFillFailed = isDirect && run.failedCount > 0;
+    final stats = run.computeStats();
+    final showSequentialChapters = stats.chapterTargetCount > 1;
+    final showBatchRetry = stats.retryableCount > 1;
+    final showFillFailed = isDirect && stats.failedCount > 0;
     final hasBatchActions =
         !run.running &&
         (showSequentialChapters || showBatchRetry || showFillFailed);
@@ -1270,7 +1297,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                 Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: Icon(
-                    run.failedCount > 0 || run.needsChaptersCount > 0
+                    stats.failedCount > 0 || stats.needsChaptersCount > 0
                         ? Icons.playlist_play
                         : Icons.playlist_add_check,
                     size: 18,
@@ -1282,7 +1309,7 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                   run.running
                       ? (run.stopRequested
                             ? '正在停止批量任务...'
-                            : '批量处理中 (${run.completedCount}/${run.items.length})')
+                            : '批量处理中 (${stats.completedCount}/${run.items.length})')
                       : (run.stopped ? '批量处理已停止' : '批量提交结果'),
                   style: theme.textTheme.titleSmall,
                 ),
@@ -1321,31 +1348,31 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
             runSpacing: 6,
             children: [
               badge(
-                '已加入 ${run.submittedCount}',
+                '已加入 ${stats.submittedCount}',
                 cs.primaryContainer,
                 cs.onPrimaryContainer,
               ),
-              if (run.needsChaptersCount > 0)
+              if (stats.needsChaptersCount > 0)
                 badge(
-                  '待选章节 ${run.needsChaptersCount}',
+                  '待选章节 ${stats.needsChaptersCount}',
                   cs.tertiaryContainer,
                   cs.onTertiaryContainer,
                 ),
-              if (run.failedCount > 0)
+              if (stats.failedCount > 0)
                 badge(
-                  '失败 ${run.failedCount}',
+                  '失败 ${stats.failedCount}',
                   cs.errorContainer,
                   cs.onErrorContainer,
                 ),
-              if (run.stoppedCount > 0)
+              if (stats.stoppedCount > 0)
                 badge(
-                  '已停止 ${run.stoppedCount}',
+                  '已停止 ${stats.stoppedCount}',
                   cs.surfaceContainerHigh,
                   cs.onSurfaceVariant,
                 ),
-              if (run.skippedCount > 0)
+              if (stats.skippedCount > 0)
                 badge(
-                  '重复跳过 ${run.skippedCount}',
+                  '重复跳过 ${stats.skippedCount}',
                   cs.surfaceContainerHigh,
                   cs.onSurfaceVariant,
                 ),
@@ -1362,16 +1389,19 @@ extension _SourcePanelBatchExtension on _SourcePanelState {
                   FilledButton.tonalIcon(
                     onPressed: () => _selectChaptersSequentially(run),
                     icon: const Icon(Icons.checklist),
-                    label: Text('逐本选章节 ($chapterTargetCount)'),
+                    label: Text('逐本选章节 (${stats.chapterTargetCount})'),
                   ),
                 if (showBatchRetry)
                   OutlinedButton.icon(
-                    onPressed: () => _executeBatchIndices(run, retryIndices),
+                    onPressed: () {
+                      if (run.running) return;
+                      _executeBatchIndices(run, run.collectRetryIndices());
+                    },
                     icon: const Icon(Icons.refresh),
                     label: Text(
-                      run.failedCount == 0 && run.stoppedCount > 0
-                          ? '继续未完成 (${retryIndices.length})'
-                          : '重试未完成 (${retryIndices.length})',
+                      stats.failedCount == 0 && stats.stoppedCount > 0
+                          ? '继续未完成 (${stats.retryableCount})'
+                          : '重试未完成 (${stats.retryableCount})',
                     ),
                   ),
                 if (showFillFailed)

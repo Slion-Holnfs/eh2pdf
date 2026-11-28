@@ -270,6 +270,40 @@ void main() {
     expect(oldPdf.readAsStringSync(), 'keep');
   });
 
+  test('a reviewed folder uses the queued compression settings after restart',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('folder-compression-');
+    addTearDown(() => dir.delete(recursive: true));
+    final album = Directory(p.join(dir.path, 'Album'))..createSync();
+    final png = img.encodePng(img.Image(width: 24, height: 32));
+    final source = File(p.join(album.path, 'cover.png'))..writeAsBytesSync(png);
+    var core = Coordinator(config: const Config(), jobsDir: dir.path);
+    addTearDown(() => core.dispose());
+    final task = core.submitFolder(
+      album.path,
+      ConvertOptions(
+        outputDir: dir.path,
+        cover: false,
+        cbz: true,
+        compressImages: true,
+        quality: 63,
+      ),
+    );
+    await waitFor(task, TaskState.awaitingConfirm);
+    await core.dispose();
+    core = Coordinator(config: const Config(), jobsDir: dir.path);
+    final resumed = core.taskById(task.id)!;
+    expect(resumed.options.quality, 63);
+    expect(core.confirmPageOrder(task.id, [0]), isTrue);
+    await waitFor(resumed, TaskState.done);
+    final archive = ZipDecoder().decodeBytes(File(resumed.cbzPath!).readAsBytesSync());
+    final jpeg = archive.findFile('1.jpg')!.content;
+    expect(jpeg.take(2), [0xff, 0xd8]);
+    final pdf = latin1.decode(File(resumed.outputPath!).readAsBytesSync());
+    expect(pdf, contains(latin1.decode(jpeg)));
+    expect(source.readAsBytesSync(), png);
+  });
+
   for (final legacy in [false, true]) {
     test('local ComicInfo reaches the PDF and CBZ after review and restart (legacy=$legacy)', () async {
       final tmp = await Directory.systemTemp.createTemp('comic-info-queue-');

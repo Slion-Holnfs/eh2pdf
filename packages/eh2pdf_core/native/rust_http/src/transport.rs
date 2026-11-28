@@ -85,6 +85,28 @@ impl Transport {
         persistent: bool,
         expect_continue: bool,
     ) -> Result<Connection, Event> {
+        self.connect_mode(url, proxy_auth, persistent, expect_continue, true)
+            .await
+    }
+
+    pub(crate) async fn reconnect(
+        &self,
+        url: &Url,
+        proxy_auth: Option<&HeaderValue>,
+        persistent: bool,
+    ) -> Result<Connection, Event> {
+        self.connect_mode(url, proxy_auth, persistent, false, false)
+            .await
+    }
+
+    async fn connect_mode(
+        &self,
+        url: &Url,
+        proxy_auth: Option<&HeaderValue>,
+        persistent: bool,
+        expect_continue: bool,
+        use_pool: bool,
+    ) -> Result<Connection, Event> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(Event::RequestError);
         }
@@ -107,7 +129,7 @@ impl Transport {
             .map_err(|_| Event::RequestError)?;
         let forward = url.scheme() == "http" && proxy.is_some_and(Proxy::is_http);
         let channel = self
-            .acquire(url, proxy, &route, persistent, expect_continue)
+            .acquire(url, proxy, &route, persistent, expect_continue, use_pool)
             .await?;
         Ok(Connection {
             channel,
@@ -126,9 +148,10 @@ impl Transport {
         route: &Arc<Route>,
         persistent: bool,
         expect_continue: bool,
+        use_pool: bool,
     ) -> Result<Sender, Event> {
         let secure = url.scheme() == "https";
-        if persistent {
+        if persistent && use_pool {
             if let Some(channel) = self.cached(route, expect_continue).await {
                 return Ok(Sender::Pooled(channel));
             }
@@ -136,7 +159,7 @@ impl Transport {
         // HTTP/2 Expect requests use h2's public informational-response API.
         // An ordinary pooled Hyper H2 sender cannot expose interim statuses.
         let mut gate = None;
-        if persistent && secure && !expect_continue {
+        if use_pool && persistent && secure && !expect_continue {
             if let Some(mutex) = self.pool.gate(route) {
                 gate = Some(mutex.lock_owned().await);
                 if let Some(channel) = self.cached(route, false).await {
@@ -232,6 +255,7 @@ impl Transport {
             .await
             .map_err(|_| Event::ConnectError)?;
         Ok(Channel::One(H1 {
+            reused: false,
             sender,
             writes,
             spellings,
@@ -267,15 +291,55 @@ pub(crate) struct Connection {
     forward: bool,
 }
 
+pub(crate) enum SendFailure {
+    Error(Event),
+    NotDispatched,
+    NoResponse,
+}
+
+impl From<Event> for SendFailure {
+    fn from(error: Event) -> Self {
+        Self::Error(error)
+    }
+}
+
+impl SendFailure {
+    pub(crate) fn event(self) -> Event {
+        match self {
+            Self::Error(error) => error,
+            Self::NotDispatched | Self::NoResponse => Event::ResponseError,
+        }
+    }
+
+    pub(crate) fn allows_replay(&self, replayable_method: bool) -> bool {
+        matches!(self, Self::NotDispatched)
+            || (replayable_method && matches!(self, Self::NoResponse))
+    }
+}
+
 impl Connection {
+    pub(crate) fn reused_http1(&self) -> bool {
+        matches!(&self.channel, Sender::Pooled(Channel::One(h1)) if h1.reused)
+    }
+
     pub(crate) fn is_http1(&self) -> bool {
         matches!(self.channel, Sender::Pooled(Channel::One(_)))
     }
     pub(crate) async fn send(
         self,
-        mut request: Request<RequestBody>,
+        request: Request<RequestBody>,
         spellings: Vec<(HeaderName, String)>,
     ) -> Result<Response<ResponseBody>, Event> {
+        self.send_detailed(request, spellings)
+            .await
+            .map_err(SendFailure::event)
+    }
+
+    pub(crate) async fn send_detailed(
+        self,
+        mut request: Request<RequestBody>,
+        spellings: Vec<(HeaderName, String)>,
+    ) -> Result<Response<ResponseBody>, SendFailure> {
         let host = request
             .headers_mut()
             .remove(header::HOST)
@@ -323,11 +387,20 @@ impl Connection {
                         .build()
                         .map_err(|_| Event::RequestError)?
                 };
-                let mut response = conn
-                    .sender
-                    .send_request(request)
-                    .await
-                    .map_err(|_| Event::ResponseError)?;
+                let mut response =
+                    conn.sender
+                        .try_send_request(request)
+                        .await
+                        .map_err(|error| {
+                            if conn.reused && error.message().is_some() {
+                                SendFailure::NotDispatched
+                            } else if conn.reused && conn.spellings.lost_before_response() {
+                                SendFailure::NoResponse
+                            } else {
+                                SendFailure::Error(Event::ResponseError)
+                            }
+                        })?;
+                conn.reused = true;
                 conn.spellings.restore_reason(&mut response);
                 (
                     response,
@@ -355,12 +428,14 @@ impl Connection {
                     }
                     Sender::Expect(conn) => {
                         strip_h2_connection_headers(request.headers_mut());
-                        return conn.send(request).await.map(|response| {
-                            response.map(|body| ResponseBody {
-                                body: Source::Expect(body),
-                                owner: None,
-                            })
-                        });
+                        return conn.send(request).await.map_err(SendFailure::from).map(
+                            |response| {
+                                response.map(|body| ResponseBody {
+                                    body: Source::Expect(body),
+                                    owner: None,
+                                })
+                            },
+                        );
                     }
                     Sender::Pooled(Channel::One(_)) => unreachable!(),
                 }

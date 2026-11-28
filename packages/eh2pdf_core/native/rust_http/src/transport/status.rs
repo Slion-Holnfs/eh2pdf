@@ -7,6 +7,8 @@ use std::sync::{
 
 #[derive(Default)]
 struct Lines {
+    received_bytes: bool,
+    disconnected: bool,
     partial: Vec<u8>,
     interim_header: Option<bool>,
     reason: Option<(u16, ReasonPhrase)>,
@@ -32,6 +34,7 @@ impl StatusLine {
             return;
         }
         let mut lines = self.lines.lock().unwrap();
+        lines.received_bytes = true;
         while !data.is_empty() {
             let newline = data.iter().position(|&b| b == b'\n');
             let (fragment, rest) = data.split_at(newline.unwrap_or(data.len()));
@@ -74,6 +77,17 @@ impl StatusLine {
             }
             data = rest.get(1..).unwrap_or_default();
         }
+    }
+
+    pub(super) fn disconnected(&self) {
+        if self.reading.load(Ordering::Acquire) {
+            self.lines.lock().unwrap().disconnected = true;
+        }
+    }
+
+    pub(super) fn lost_before_response(&self) -> bool {
+        let lines = self.lines.lock().unwrap();
+        lines.disconnected && !lines.received_bytes
     }
 
     pub(super) fn restore<B>(&self, response: &mut http::Response<B>) {

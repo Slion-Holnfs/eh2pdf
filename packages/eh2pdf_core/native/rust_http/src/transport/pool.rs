@@ -29,6 +29,7 @@ impl Drop for Driver {
 }
 
 pub(super) struct H1 {
+    pub reused: bool,
     pub sender: http1::SendRequest<RequestBody>,
     pub spellings: Spellings,
     pub writes: super::flush::Writes,

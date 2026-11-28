@@ -12,7 +12,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use tokio::runtime::Runtime;
 use transport::Transport;
-use wire::{Event, RequestSpec};
+use wire::Event;
 
 // Only C constructs or inspects Dart_CObject. Rust keeps a typed callback per
 // adapter, without reinterpreting a function pointer or owning any VM memory.
@@ -122,11 +122,7 @@ fn eh_rs_http_start(
         let owned = data.as_slice().to_vec();
         runtime.spawn(async move {
             use futures_util::FutureExt;
-            let work = async {
-                let spec = RequestSpec::parse(&owned, flags, &client.agent);
-                drop(owned);
-                exchange.serve(&client.transport, spec?, Timeouts::new(connect, send, read)).await
-            };
+            let work = exchange.serve(&client, owned, flags, Timeouts::new(connect, send, read));
             let outcome = tokio::select! {
                 biased;
                 reason = exchange.cancelled() => Err(reason),

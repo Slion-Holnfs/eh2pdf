@@ -1,4 +1,4 @@
-use crate::transport::{BoxError, RequestBody, Transport};
+use crate::transport::{BoxError, RequestBody, ResponseBody};
 use crate::wire::{Event, RequestSpec};
 use crate::{lock, response, Callbacks};
 use bytes::Bytes;
@@ -194,10 +194,14 @@ impl Exchange {
 
     pub(crate) async fn serve(
         self: &Arc<Self>,
-        transport: &Transport,
-        spec: RequestSpec,
+        client: &crate::Client,
+        metadata: Vec<u8>,
+        flags: u8,
         limits: Timeouts,
     ) -> Result<()> {
+        let transport = &client.transport;
+        let spec = RequestSpec::parse(&metadata, flags, &client.agent)?;
+        let bodyless_metadata = (!spec.has_body).then_some(metadata);
         let expect_continue = spec.has_body
             && spec.length != Some(0)
             && spec.headers.get_all(header::EXPECT).iter().any(|v| {
@@ -223,6 +227,15 @@ impl Exchange {
             continue_signal = Some(gate);
             wait_for_continue = Some(rx);
         }
+        // The successful path never clones headers, the URL, or the upload.
+        // Only a pooled H1 request without a Dart stream can need its original
+        // owned wire record again. Release the record before receiving the body.
+        let replay = if connection.reused_http1() {
+            bodyless_metadata
+        } else {
+            None
+        };
+        let replayable_method = spec.replayable_method;
         let head_only = spec.method == http::Method::HEAD;
         let mut request = Request::builder()
             .method(spec.method)
@@ -275,7 +288,21 @@ impl Exchange {
                 });
             }
         }
-        let send = connection.send(request, spec.spellings);
+        // Keep both attempts inside the original response-header timeout and
+        // the parent exchange cancellation. A retry opens one fresh connection.
+        let send = async move {
+            match (
+                connection.send_detailed(request, spec.spellings).await,
+                replay,
+            ) {
+                (Ok(reply), _) => Ok(reply),
+                (Err(error), Some(raw)) if error.allows_replay(replayable_method) => {
+                    // Reserve storage for a second dial only when a retry is needed.
+                    Box::pin(self.retry_bodyless(client, raw, flags, limits.connect)).await
+                }
+                (Err(error), _) => Err(error.event()),
+            }
+        };
         tokio::pin!(send);
         let early = if let Some(written) = written {
             timed(limits.send, Event::SendTimeout, async {
@@ -312,6 +339,46 @@ impl Exchange {
             }
         }
         response::deliver(self, response, head_only, limits.read).await
+    }
+
+    async fn retry_bodyless(
+        &self,
+        client: &crate::Client,
+        metadata: Vec<u8>,
+        flags: u8,
+        connect_timeout: Option<Duration>,
+    ) -> Result<http::Response<ResponseBody>> {
+        if let Some(stopped) = self.stop_reason() {
+            return Err(stopped);
+        }
+        let spec = RequestSpec::parse(&metadata, flags, &client.agent)?;
+        drop(metadata);
+        let connection = timed(
+            connect_timeout,
+            Event::ConnectTimeout,
+            client.transport.reconnect(
+                &spec.url,
+                spec.headers.get(header::PROXY_AUTHORIZATION),
+                spec.persistent,
+            ),
+        )
+        .await?;
+        if let Some(stopped) = self.stop_reason() {
+            return Err(stopped);
+        }
+        let mut request = Request::builder()
+            .method(spec.method)
+            .uri(spec.url.as_str());
+        *request.headers_mut().ok_or(Event::RequestError)? = spec.headers;
+        let body = Empty::<Bytes>::new()
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        connection
+            .send(
+                request.body(body).map_err(|_| Event::RequestError)?,
+                spec.spellings,
+            )
+            .await
     }
 }
 

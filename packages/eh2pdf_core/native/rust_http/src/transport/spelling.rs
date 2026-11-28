@@ -36,6 +36,10 @@ impl Spellings {
         self.0.status.start();
     }
 
+    pub(super) fn lost_before_response(&self) -> bool {
+        self.0.status.lost_before_response()
+    }
+
     pub(super) fn restore_reason<B>(&self, response: &mut http::Response<B>) {
         self.0.status.restore(response);
     }
@@ -119,8 +123,25 @@ impl<T: AsyncRead + Unpin> AsyncRead for SpelledIo<T> {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let start = buf.filled().len();
-        ready!(Pin::new(&mut this.io).poll_read(cx, buf))?;
-        this.spellings.0.status.observe(&buf.filled()[start..]);
+        let space = buf.remaining();
+        if let Err(error) = ready!(Pin::new(&mut this.io).poll_read(cx, buf)) {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::NotConnected
+            ) {
+                this.spellings.0.status.disconnected();
+            }
+            return Poll::Ready(Err(error));
+        }
+        let bytes = &buf.filled()[start..];
+        if space > 0 && bytes.is_empty() {
+            this.spellings.0.status.disconnected();
+        } else {
+            this.spellings.0.status.observe(bytes);
+        }
         Poll::Ready(Ok(()))
     }
 }

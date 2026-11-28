@@ -45,6 +45,7 @@ pub(crate) struct RequestSpec {
     pub headers: HeaderMap,
     pub spellings: Vec<(HeaderName, String)>,
     pub has_body: bool,
+    pub replayable_method: bool,
     pub persistent: bool,
     pub length: Option<u64>,
 }
@@ -74,11 +75,15 @@ impl RequestSpec {
         let mut spellings = Vec::new();
         let mut agent_supplied = false;
         let mut encoding_supplied = false;
+        let mut keyed = false;
         while !rest.is_empty() {
             let (record, tail) = rest.split_once('\x01').ok_or(invalid)?;
             rest = tail;
             let (name, mut values) = record.split_once('\0').ok_or(invalid)?;
             let key = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid)?;
+            // An empty value list still explicitly marks a keyed method as
+            // replayable, without sending an idempotency header on the wire.
+            keyed |= matches!(key.as_str(), "idempotency-key" | "x-idempotency-key");
             agent_supplied |= key == header::USER_AGENT;
             encoding_supplied |= key == header::ACCEPT_ENCODING;
             let preserve = flags & 4 != 0
@@ -184,7 +189,13 @@ impl RequestSpec {
                 return Err(invalid);
             }
         }
+        let replayable_method = keyed
+            || matches!(
+                method,
+                Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
+            );
         Ok(Self {
+            replayable_method,
             method,
             url,
             has_body,

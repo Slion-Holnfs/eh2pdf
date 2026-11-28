@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/client/go_http.dart';
+import 'package:eh2pdf_core/client/source_dio.dart';
 import 'package:eh2pdf_core/diagnostics.dart';
 import 'package:test/test.dart';
 
@@ -353,6 +354,29 @@ void main() {
       expect(headers, everyElement('Bearer fixture'));
     },
   );
+
+  test('streaming responses preserve Dio header map ownership', () async {
+    final server = await _server((request) async {
+      request.response.headers.add('x-source', 'one');
+      request.response.write('ok');
+      await request.response.close();
+    });
+    final dio = SourceDioClient(BaseOptions())
+      ..httpClientAdapter = GoHttpClientAdapter(proxy: 'direct');
+    addTearDown(() => dio.close(force: true));
+    final options = Options(responseType: ResponseType.stream);
+    final typed = await dio.getUri<ResponseBody>(_uri(server), options: options);
+    final body = typed.data!;
+    expect(typed.headers['X-Source'], same(body.headers['x-SOURCE']));
+    typed.headers.removeAll('X-Source');
+    expect(body.headers['X-Source'], ['one']);
+    await body.stream.drain<void>();
+
+    final untyped = await dio.getUri<dynamic>(_uri(server), options: options);
+    final raw = untyped.data as ResponseBody;
+    expect(untyped.headers.map, same(raw.headers));
+    await raw.stream.drain<void>();
+  });
 
   test('a redirect to another origin strips credentials and records the destination', () async {
     final landed = <Map<String, String?>>[];

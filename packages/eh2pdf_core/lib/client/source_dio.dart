@@ -48,20 +48,18 @@ class SourceDioClient extends DioForNative {
     ResponseBody? body;
     try {
       body = await transport.fetch(options, null, null);
-      final headers = Headers.fromMap(
-        body.headers,
-        preserveHeaderCase: options.preserveHeaderCase,
-      );
+      final headers = Headers(preserveHeaderCase: options.preserveHeaderCase);
+      body.headers.forEach((name, values) {
+        headers.map[name.trim()] = values;
+      });
       body.headers = headers.map;
       final accepted = options.validateStatus(body.statusCode);
       final response = Response<T>(
         requestOptions: options,
         // Dio exposes an independent Headers map on a typed success response.
         headers: accepted && T == ResponseBody
-            ? Headers.fromMap(
-                body.headers,
-                preserveHeaderCase: options.preserveHeaderCase,
-              )
+            ? (Headers(preserveHeaderCase: options.preserveHeaderCase)
+                ..map.addAll(body.headers))
             : headers,
         statusCode: body.statusCode,
         statusMessage: body.statusMessage,

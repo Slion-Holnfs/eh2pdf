@@ -67,6 +67,53 @@ void main() {
     expect(File(output).existsSync(), isFalse);
   });
 
+  test(
+    'mixed passthrough and normalized JPEG pages keep input and progress order',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('pdf_mixed_order_');
+      addTearDown(() => dir.delete(recursive: true));
+      final pool = IsolatePool(size: 3);
+      addTearDown(pool.dispose);
+      final paths = <String>[];
+      final originals = <Uint8List>[];
+      final progress = <int>[];
+      for (var i = 0; i < 12; i++) {
+        final small = i == 0 || i == 8;
+        originals.add(_jpeg(small ? 24 : 32, small ? 36 : 48, 15 + i * 15));
+        final file = File('${dir.path}/$i.jpg')
+          ..writeAsBytesSync(originals.last);
+        paths.add(file.path);
+      }
+      final out = await PdfBuilder.build(
+        imagePaths: paths,
+        outPath: '${dir.path}/mixed.pdf',
+        pool: pool,
+        onProgress: (done, total) {
+          expect(total, paths.length);
+          progress.add(done);
+        },
+      );
+      expect(progress, List.generate(paths.length, (i) => i + 1));
+      final bytes = await out.readAsBytes();
+      final images = RegExp(r'/Filter/DCTDecode/Length (\d+)>>\nstream\n')
+          .allMatches(latin1.decode(bytes))
+          .toList();
+      expect(images, hasLength(paths.length));
+      for (var i = 0; i < images.length; i++) {
+        final start = images[i].end;
+        final image = Uint8List.sublistView(
+          bytes,
+          start,
+          start + int.parse(images[i][1]!),
+        );
+        if (i != 0 && i != 8) expect(image, originals[i]);
+        final decoded = img.decodeJpg(image)!;
+        expect((decoded.width, decoded.height), (32, 48));
+        expect(decoded.getPixel(12, 12).r, closeTo(15 + i * 15, 3));
+      }
+    },
+  );
+
   test('灰度及带透明度的灰度 PNG 保持原亮度并嵌入三分量 RGB JPEG', () async {
     final dir = await Directory.systemTemp.createTemp('pdf_gray_');
     addTearDown(() => dir.delete(recursive: true));

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Seek};
 
@@ -70,7 +71,7 @@ fn probe(mut input: impl BufRead + Seek, bytes: u64) -> Result<ImageInfo> {
 }
 
 struct Raster<'a> {
-    pixels: &'a [u8],
+    pixels: Cow<'a, [u8]>,
     width: u32,
     height: u32,
     pixel_type: PixelType,
@@ -108,8 +109,43 @@ impl ImageBuffer for GrayRgbJpeg<'_> {
     }
 }
 
+// On enlargement a Box kernel covers just one input pixel per output
+// coordinate. Walk backwards: an input pixel's index is always <= its
+// destination. The decoder's allocation can therefore hold the enlarged
+// image as well, including at exact half-pixel boundaries.
+fn enlarge_box<const N: usize>(
+    data: &mut Vec<u8>,
+    src_width: usize,
+    src_height: usize,
+    dst_width: usize,
+    dst_height: usize,
+) -> Result<()> {
+    let new_len = dst_width * dst_height * N;
+    data.try_reserve_exact(new_len - data.len())?;
+    data.resize(new_len, 0);
+    let (pixels, _) = data.as_chunks_mut::<N>();
+    let x_scale = src_width as f64 / dst_width as f64;
+    let y_scale = src_height as f64 / dst_height as f64;
+    let columns: Vec<usize> = (0..dst_width)
+        .map(|x| ((x as f64 + 0.5) * x_scale) as usize)
+        .collect();
+    for y in (0..dst_height).rev() {
+        let source = ((y as f64 + 0.5) * y_scale) as usize * src_width;
+        let dest = y * dst_width;
+        for (x, &src_x) in columns.iter().enumerate().rev() {
+            pixels[dest + x] = pixels[source + src_x];
+        }
+    }
+    Ok(())
+}
+
 impl Raster<'_> {
-    fn encode(&self, target: &Target, exif: Option<&[u8]>, icc: Option<&[u8]>) -> Result<Vec<u8>> {
+    fn encode(
+        mut self,
+        target: &Target,
+        exif: Option<&[u8]>,
+        icc: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
         let width = u16::try_from(target.width)?;
         let height = u16::try_from(target.height)?;
         if width == 0
@@ -122,24 +158,46 @@ impl Raster<'_> {
             return Err("invalid PDF raster dimensions".into());
         }
         let input_len = u64::from(self.width) * u64::from(self.height);
-        if input_len.checked_mul(self.pixel_type.size() as u64) != Some(self.pixels.len() as u64) {
+        if self.width == 0
+            || self.height == 0
+            || input_len.checked_mul(self.pixel_type.size() as u64)
+                != Some(self.pixels.len() as u64)
+        {
             return Err("invalid pixel buffer dimensions".into());
         }
-        let resized;
-        let pixels = if self.width == target.width && self.height == target.height {
-            self.pixels
-        } else {
-            let input = ImageRef::new(self.width, self.height, self.pixels, self.pixel_type)?;
-            let mut output = Image::new(target.width, target.height, self.pixel_type);
-            // Box resampling averages covered source pixels. Alpha is discarded
-            // for RGB JPEGs, as it is for an unscaled page.
-            let options = ResizeOptions::new()
-                .resize_alg(ResizeAlg::Convolution(FilterType::Box))
-                .use_alpha(false);
-            Resizer::new().resize(&input, &mut output, &options)?;
-            resized = output;
-            resized.buffer()
-        };
+        let mut resized = None;
+        if self.width != target.width || self.height != target.height {
+            match &mut self.pixels {
+                Cow::Owned(data) if self.width <= target.width && self.height <= target.height => {
+                    let width = self.width as usize;
+                    let height = self.height as usize;
+                    let dst_width = target.width as usize;
+                    let dst_height = target.height as usize;
+                    match self.pixel_type {
+                        PixelType::U8 => {
+                            enlarge_box::<1>(data, width, height, dst_width, dst_height)?
+                        }
+                        PixelType::U8x3 => {
+                            enlarge_box::<3>(data, width, height, dst_width, dst_height)?
+                        }
+                        PixelType::U8x4 => {
+                            enlarge_box::<4>(data, width, height, dst_width, dst_height)?
+                        }
+                        _ => return Err("unsupported PDF pixel layout".into()),
+                    }
+                }
+                pixels => {
+                    let input = ImageRef::new(self.width, self.height, pixels, self.pixel_type)?;
+                    let mut output = Image::new(target.width, target.height, self.pixel_type);
+                    let options = ResizeOptions::new()
+                        .resize_alg(ResizeAlg::Convolution(FilterType::Box))
+                        .use_alpha(false);
+                    Resizer::new().resize(&input, &mut output, &options)?;
+                    resized = Some(output);
+                }
+            }
+        }
+        let pixels = resized.as_ref().map_or(self.pixels.as_ref(), Image::buffer);
         let mut result = Vec::new();
         let mut encoder = Encoder::new(&mut result, target.quality.clamp(1, 100));
         encoder.set_sampling_factor(SamplingFactor::R_4_4_4);
@@ -202,7 +260,7 @@ pub(crate) fn prepare_raster(
         other => (other.into_rgb8().into_raw(), PixelType::U8x3),
     };
     let jpeg = Raster {
-        pixels: &pixels,
+        pixels: Cow::Owned(pixels),
         width,
         height,
         pixel_type,
@@ -227,7 +285,7 @@ pub(crate) fn prepare_pixels(
     target: &Target,
 ) -> Result<Offsets> {
     let jpeg = Raster {
-        pixels: rgba,
+        pixels: Cow::Borrowed(rgba),
         width,
         height,
         pixel_type: PixelType::U8x4,
@@ -240,4 +298,46 @@ pub(crate) fn prepare_pixels(
         &jpeg,
         &Jpeg::rgb(target.width, target.height),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_place_enlargement_matches_box_convolution() {
+        fn compare<const N: usize>(pixel_type: PixelType) {
+            for (sw, sh, dw, dh) in [
+                (1, 1, 13, 2),
+                (8, 5, 8, 9),
+                (32, 7, 33, 14),
+                (15, 13, 45, 39),
+                (31, 27, 64, 27),
+                (32, 16, 63, 33),
+                (960, 3, 1022, 4),
+                (3, 1360, 4, 1448),
+            ] {
+                let mut pixels: Vec<_> = (0..sw * sh * N)
+                    .map(|n| (((n * 251) >> 3) % 256) as u8)
+                    .collect();
+                let input = ImageRef::new(sw as u32, sh as u32, &pixels, pixel_type).unwrap();
+                let mut output = Image::new(dw as u32, dh as u32, pixel_type);
+                let options = ResizeOptions::new()
+                    .resize_alg(ResizeAlg::Convolution(FilterType::Box))
+                    .use_alpha(false);
+                Resizer::new()
+                    .resize(&input, &mut output, &options)
+                    .unwrap();
+                enlarge_box::<N>(&mut pixels, sw, sh, dw, dh).unwrap();
+                assert_eq!(
+                    pixels,
+                    output.buffer(),
+                    "{sw}x{sh} -> {dw}x{dh}, {N} components"
+                );
+            }
+        }
+        compare::<1>(PixelType::U8);
+        compare::<3>(PixelType::U8x3);
+        compare::<4>(PixelType::U8x4);
+    }
 }

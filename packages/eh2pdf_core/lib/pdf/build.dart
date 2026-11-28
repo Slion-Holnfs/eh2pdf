@@ -5,7 +5,6 @@
 library;
 
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -676,7 +675,20 @@ Future<File> _writePdf(
   final out = File(outPath);
   await out.parent.create(recursive: true);
   final staging = await out.parent.createTemp('.eh2pdf-pdf-');
-  final pending = Queue<Future<_PreparedPdfPage>>();
+  final pending = <int, Future<_PreparedPdfPage>>{};
+
+  ImagePixelSize targetFor(ImagePixelSize original) => _applyRasterSafety(
+    plan == null ? original : normalizedGalleryImageSize(original, plan),
+  );
+
+  bool canEmbed(PdfImageHeader header, ImagePixelSize target) =>
+      header.kind == PdfImageKind.jpeg &&
+      header.size == target &&
+      !shouldNormalizePdfImage(
+        byteLength: header.bytes,
+        width: header.size.width,
+        height: header.size.height,
+      );
 
   Future<_PreparedPdfPage> prepare(int index, PdfObjectIds ids) async {
     final path = paths[index];
@@ -686,9 +698,7 @@ Future<File> _writePdf(
         ? await _readHeader(path)
         : await _submitHeader(run, path);
     final original = header.size;
-    final target = _applyRasterSafety(
-      plan == null ? original : normalizedGalleryImageSize(original, plan),
-    );
+    final target = targetFor(original);
     final pageSize = plan == null ? original : target;
     final format = imagePageFormatForDimensions(
       pageSize.width,
@@ -701,13 +711,7 @@ Future<File> _writePdf(
       compress,
       encryption?.fileEncryptionKey,
     );
-    if (header.kind == PdfImageKind.jpeg &&
-        original == target &&
-        !shouldNormalizePdfImage(
-          byteLength: header.bytes,
-          width: original.width,
-          height: original.height,
-        )) {
+    if (canEmbed(header, target)) {
       return (file: path, object: object, format: format, offsets: null);
     }
     final fragment = p.join(staging.path, '$index.part');
@@ -728,12 +732,20 @@ Future<File> _writePdf(
     var firstPageFormat = PdfPageFormat.a4;
     var next = 0;
     for (var done = 0; done < paths.length; done++) {
+      // An embeddable JPEG has no preparation job. Look ahead for the next
+      // transcode without retaining passthrough pages or running extra workers.
       while (next < paths.length && pending.length < window) {
-        final page = prepare(next++, writer.reservePage());
-        page.ignore(); // A later page may fail before it is consumed in order.
-        pending.add(page);
+        final index = next++;
+        final header = headers?[index];
+        if (header != null && canEmbed(header, targetFor(header.size))) {
+          continue;
+        }
+        final page = prepare(index, writer.reservePage());
+        page.ignore();
+        pending[index] = page;
       }
-      final page = await pending.removeFirst();
+      final page = await (pending.remove(done) ??
+          prepare(done, writer.reservePage()));
       if (done == 0) firstPageFormat = page.format;
       final position = inPackWorker
           ? _appendPrepared(page, temp.path)
@@ -759,7 +771,7 @@ Future<File> _writePdf(
     return await temp.rename(out.path);
   } finally {
     await Future.wait([
-      for (final page in pending)
+      for (final page in pending.values)
         page.then<void>((_) {}, onError: (Object _) {}),
     ]);
     await staging.delete(recursive: true);

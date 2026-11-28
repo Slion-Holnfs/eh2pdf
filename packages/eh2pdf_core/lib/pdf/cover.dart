@@ -19,7 +19,7 @@ import 'emoji.dart';
 part 'cover_layout.dart';
 part 'symbol_font_data.dart';
 
-// Keep the same offline glyphs in Flutter, CLI and pack isolates. Each
+// Keep the same offline glyphs in Flutter and pack isolates. Each
 // document gets its own font object; only the decoded font bytes are reused.
 final _symbolBytes = ByteData.sublistView(
   Uint8List.fromList(zlib.decode(base64Decode(_symbolFontData))),

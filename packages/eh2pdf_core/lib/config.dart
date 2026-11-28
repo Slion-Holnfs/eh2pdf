@@ -1,4 +1,4 @@
-/// 配置加载/保存:CLI 与 Web 同源(~/.config/eh2pdf/config.json)。
+/// 读取及保存应用配置，兼容旧版桌面安装的数据目录。
 library;
 
 import 'dart:convert';
@@ -103,8 +103,8 @@ class Config {
         : directory;
   }
 
-  // A CLI-only installation can have interrupted downloads without ever
-  // creating the GUI's preferences, log or queue.
+  // Older installations can have interrupted downloads without any
+  // preferences, log or queue.
   static bool _hasLegacyGalleryCache(Directory cache) {
     if (!cache.existsSync()) return false;
     final resumeName = RegExp(r'^\.(?:aah[.\w-]*|official-[\w-]+)\.json$');

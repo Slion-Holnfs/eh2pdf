@@ -1,8 +1,6 @@
 /// 任务编排中枢:队列 / 状态机 / 账号租约 / 进度事件广播 / 持久化恢复。
 ///
-/// 运行方式:
-///  - 进程内(CLI):直接实例化 [Coordinator];
-///  - 独立 isolate(App):调用 [coordinatorWorkerEntry] 入口,命令/事件均走 JSON。
+/// 应用通过 [coordinatorWorkerEntry] 在独立 isolate 中运行 [Coordinator]。
 ///
 /// 并发模型:下载是 IO 密集,由本 isolate 内 async 并发完成
 /// (N 个任务槽 × 每任务 M 路图片下载);CPU 密集的转码由

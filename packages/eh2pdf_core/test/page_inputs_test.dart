@@ -121,7 +121,7 @@ void main() {
   }
 
   test(
-      'enhanced gallery jobs resolve the pinned Venera profile and never fall back to CLI accounts',
+      'enhanced gallery jobs resolve the pinned Venera profile and never fall back to legacy accounts',
       () async {
     final dir = await Directory.systemTemp.createTemp('gallery-profile-');
     addTearDown(() => dir.delete(recursive: true));

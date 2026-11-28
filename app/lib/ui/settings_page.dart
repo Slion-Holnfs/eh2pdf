@@ -934,7 +934,7 @@ class _SettingsDraft extends ChangeNotifier {
         // 重试次数与超时已从常规设置隐藏，保存时原样保留已有配置。
         retry: s.retry,
         timeoutSeconds: s.timeoutSeconds,
-        // 归档来源与并发已移至主页配置，此处透传最新配置以兼容旧数据与 CLI。
+        // 归档来源与并发已移至主页配置，此处透传最新配置以兼容旧数据。
         archiveSource: s.archiveSource,
         archiveDltype: s.archiveDltype,
         archiveConcurrency: s.archiveConcurrency,

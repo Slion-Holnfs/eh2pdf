@@ -1,17 +1,17 @@
 # EH To PDF
 
-EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端、共享核心库与命令行客户端（多图源能力以图形客户端为准，CLI 仍按旧版 E-Hentai / ExHentai 模式运行）。当前应用版本为 `1.12.0+41`。
+EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持从可自定义仓库的 Venera 配置源或独立本地图片文件夹封装 PDF 与 CBZ。图形客户端仅展示 Venera 配置源与本地图片文件夹入口（如需下载 E-Hentai / ExHentai，可在官方配置中选择 `ehentai` 图源），本地文件夹无需联网、配置仓库或登录即可离线合成。仓库包含 Flutter 客户端与共享核心库。当前应用版本为 `1.12.1+42`。
 
 支持 Android、Linux 和 Windows。Linux 可构建 AppImage；Windows 工程已纳入仓库，但需在 Windows 主机上构建。
 
-> 仅用于你有权访问和保存的内容。请遵守各图源站点规则并谨慎设置并发；官方归档仅在选择官方配置中的 `ehentai` 图源（或使用 CLI）时提供，可能消耗 GP，部分支持 `comic.archive` 的图源也会在归档规格中展示收费提示。各图源的登录凭据、Cookie、手工提交的会话字段及 AAH 密钥均属于敏感信息，不要提交到仓库或粘贴到公开日志；自定义 Venera 图源仓库请仅选择可信来源。
+> 仅用于你有权访问和保存的内容。请遵守各图源站点规则并谨慎设置并发；官方归档仅在选择官方配置中的 `ehentai` 图源时提供，可能消耗 GP，部分支持 `comic.archive` 的图源也会在归档规格中展示收费提示。各图源的登录凭据、Cookie、手工提交的会话字段及 AAH 密钥均属于敏感信息，不要提交到仓库或粘贴到公开日志；自定义 Venera 图源仓库请仅选择可信来源。
 
 ## 功能概览
 
 - **Venera 配置源与独立本地入口**：图形应用只显示 Venera 配置源与独立的本地图片文件夹，主页展示最近使用的三项图源便于快速切换。默认配置仓库为 `https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json`，支持自定义或清空；原有基于 GitHub `raw` 默认源的缓存与账号可在切换至 CDN 后继续使用。
 - **统一工作台与源间能力隔离**：所有 Venera 配置源共用统一的账号、搜索/收藏与图源设置页面，并按当前源能力展示 **ID**、**链接**、**分页**、**收藏文件夹**、**章节** 与 **多选批量** 操作；搜索与收藏列表呈现图源已提供的封面、作者/上传者、评分与标签，打开详情可补齐信息（具体字段以各站点实际返回为准，不保证所有站点都会提供）。各图源的独立账号、收藏夹、标签、搜索历史与源级设置彼此隔离，账号不会自动共享给其他图源。配置 `search.enableTagsSuggestions` 的图源支持本地 EhTagTranslation 搜索联想；仅在图源实现 `comic.archive` 时，可浏览该图源提供的归档规格与收费提示（可交给 H@H 自行处理）。
 - **统一账号管理与历史兼容**：图形应用账号全部走统一 Venera 账号页面（多账号支持改名、启停、清除、切换及任务入队绑定），旧原生账号可手动逐个导入，历史队列仍可继续执行。支持图源声明的表单、Cookie 与网页登录（内置网页登录或外部浏览器回填，并修复图源自带偏好 Cookie 导致登录态丢失的问题），且**未逐站验证所有图源账号**。
-- **官方 `ehentai` 源专属站点能力**：在官方配置中选择 `ehentai` 后，保留完整的 E-Hentai / ExHentai 站点能力——支持 `gid/token`、`/g/<gid>/<token>/`、`/s/` 链接及单条/多行批量导入，直下可选原图或 1280px 重采样，归档可在主页直选 **AAH**（含密钥池）或 **官方归档** 并各自选择原图或重采样、调节 1–16 路 Range 并发与断点续传/ZIP 校验，支持下载前预览（含标签与日文原题）、元信息封面及合成前校序；支持展示站点及已启用的个人关注标签样式，并修复画廊可选收藏标记缺失的问题。上述站点能力仅属官方 `ehentai` 源，并非所有图源通用；自动回退模式不再出现在 App 界面，仍由 CLI 与历史队列保留。
+- **官方 `ehentai` 源专属站点能力**：在官方配置中选择 `ehentai` 后，保留完整的 E-Hentai / ExHentai 站点能力——支持 `gid/token`、`/g/<gid>/<token>/`、`/s/` 链接及单条/多行批量导入，直下可选原图或 1280px 重采样，归档可在主页直选 **AAH**（含密钥池）或 **官方归档** 并各自选择原图或重采样、调节 1–16 路 Range 并发与断点续传/ZIP 校验，支持下载前预览（含标签与日文原题）、元信息封面及合成前校序；支持展示站点及已启用的个人关注标签样式，并修复画廊可选收藏标记缺失的问题。上述站点能力仅属官方 `ehentai` 源，并非所有图源通用；自动回退模式不再出现在 App 界面，仍为历史队列保留。
 - **本地文件夹独立合成**：无需任何在线图源或登录凭据，读取当前层图片按文件名自然排序且不改写原图，校序后合成 PDF 并可同时导出 CBZ。
 - **下载前预览与合成前校序**：图源任务的**下载前预览**按首页预览设置显示站点提供的信息，**站点归档费用/额度确认**仅适用于官方 `ehentai` 源；其余图源与本地文件夹通用**合成前校序**（本地默认待校序，在线可按需开关），在队列中预览并通过拖动或上下按钮调序后再封装 PDF/CBZ。转换前预览保留任务所选图源/账号的元数据（按图源实际提供的字段呈现，不保证所有站点都会返回完整信息）。
 - **持久化后台队列**：支持单条或多行批量入队，提供暂停、继续、重试、取消、删除与重启续传；惰性列表承载数百条任务，实时展示下载速率以及 PDF 封装已处理图片数与百分比，配合系统通知、桌面托盘与 Android 前台任务在后台持续运行。
@@ -21,7 +21,7 @@ EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持�
 
 ## 多图源与输入方式
 
-图形应用只展示 **Venera 配置源** 与独立的 **本地图片文件夹** 入口，主页保留最近使用的三项图源以便快捷切换。切换来源后，主页仅展示当前源支持的配置与录入项，账号、搜索/收藏、图源设置与应用设置均使用统一页面。多图源界面能力以图形客户端为准，CLI 仍按旧版 E-Hentai / ExHentai 模式运行：
+图形应用只展示 **Venera 配置源** 与独立的 **本地图片文件夹** 入口，主页保留最近使用的三项图源以便快捷切换。切换来源后，主页仅展示当前源支持的配置与录入项，账号、搜索/收藏、图源设置与应用设置均使用统一页面。
 
 | 来源类型 | 定位 | 可用入口与能力 |
 |---|---|---|
@@ -42,7 +42,7 @@ EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持�
 - **画廊 ID（`gid/token`）、链接与批量导入**：画廊由数字编号 `gid` 与校验令牌 `token` 共同标识，对应 `https://e-hentai.org/g/<gid>/<token>/` 或 `https://exhentai.org/g/<gid>/<token>/`。
   - 按 **ID** 录入时需填写完整的 `gid/token`（如 `1234567/abcdef1234`；缺少 `token` 无法定位画廊）。
   - 按 **链接** 录入时支持单条或多行批量导入画廊链接（`/g/<gid>/<token>/`）与 `/s/` 图片页链接。
-- **直下与归档通道**：App 主页仅提供显式的 **直下** 与 **归档** 两种模式，自动回退模式与归档自动来源仅保留给 CLI 与已入队历史任务。
+- **直下与归档通道**：App 主页仅提供显式的 **直下** 与 **归档** 两种模式，自动回退模式与归档自动来源仅保留给已入队历史任务。
   - **直下**：可选 `原图` 或 `重采样 1280px`。
   - **归档**：直接在主页选定 **AAH**（支持配置密钥池，可按需刷新单个或全部密钥余额）或 **官方归档**，各自可选 `原图归档` 或 `重采样归档`，并直接调节 1–16 路归档并发线程（AAH 重采样需服务端支持，不支持时会直接报错）。
 - **预览、标签、日文原题、封面与校序**：支持 **下载前预览 / 站点确认**、元信息封面以及通用 **合成前校序**；默认显示图源提供的日语标题、中文标签（基于 EhTagTranslation 汉化，无翻译保留原词）及个人标签高亮。
@@ -80,15 +80,15 @@ EH To PDF 是一个跨平台的**多图源下载与 PDF 合成工具**，支持�
 
 ## 下载模式
 
-以下下载与回退模式仅适用于官方配置中的 **`ehentai`** 图源及 CLI 的 E-Hentai / ExHentai 流程（不适用于其他 Venera 图源）。App 界面只提供显式的 **直下** 与 **归档（AAH 或官方）**，不再展示自动模式与归档自动来源。CLI 与已入队的历史任务仍完整保留历史自动行为。
+以下下载与回退模式仅适用于官方配置中的 **`ehentai`** 图源（不适用于其他 Venera 图源）。App 界面只提供显式的 **直下** 与 **归档（AAH 或官方）**，不再展示自动模式与归档自动来源。已入队的历史任务仍完整保留历史自动行为。
 
 | 模式 | 适用范围 | 实际顺序 | 说明 |
 |---|---|---|---|
-| 直下 | App (`ehentai`) / CLI | 直下 | `resample` 下载 1280px 重采样，`original` 优先原图并在站点限制时允许降级 |
-| 归档 / 来源 AAH | App (`ehentai`) / CLI | AAH | 遵循原图或重采样选项且不回退，便于得到准确的密钥或地址错误，重采样需服务端返回含尺寸段的归档地址否则报错 |
-| 归档 / 来源官方 | App (`ehentai`) / CLI | 官方归档 | 遵循原图或重采样选项且不回退，可能消耗 GP |
-| 自动 | 仅 CLI 与已入队历史任务 | 直下重采样 → AAH 原图 → 官方原图归档 | 历史兼容模式，App 界面已移除。优先使用成本较低的通道，官方归档为最后手段并可能消耗 GP |
-| 归档 / 来源自动 | 仅 CLI 与已入队历史任务 | 所选 AAH 归档 → 所选官方归档 → 直下 | 历史兼容来源，App 界面已移除。AAH 与官方归档均遵循所选原图或重采样选项，AAH 不支持重采样地址时自动回退 |
+| 直下 | App (`ehentai`) | 直下 | `resample` 下载 1280px 重采样，`original` 优先原图并在站点限制时允许降级 |
+| 归档 / 来源 AAH | App (`ehentai`) | AAH | 遵循原图或重采样选项且不回退，便于得到准确的密钥或地址错误，重采样需服务端返回含尺寸段的归档地址否则报错 |
+| 归档 / 来源官方 | App (`ehentai`) | 官方归档 | 遵循原图或重采样选项且不回退，可能消耗 GP |
+| 自动 | 仅已入队历史任务 | 直下重采样 → AAH 原图 → 官方原图归档 | 历史兼容模式，App 界面已移除。优先使用成本较低的通道，官方归档为最后手段并可能消耗 GP |
+| 归档 / 来源自动 | 仅已入队历史任务 | 所选 AAH 归档 → 所选官方归档 → 直下 | 历史兼容来源，App 界面已移除。AAH 与官方归档均遵循所选原图或重采样选项，AAH 不支持重采样地址时自动回退 |
 
 暂停或取消属于控制信号，不应触发回退。恢复 AAH 任务时优先复用已保存的下载链接、连续 `.part` 和并发分段文件；链接失效后仅重新请求一次 AAH，再由所属模式决定是否继续回退。服务器不支持 Range 或归档太小时自动使用单连接续传。
 
@@ -128,7 +128,7 @@ flutter build apk --release --split-per-abi --no-tree-shake-icons
 
 AppImage 输出到 `app/build/linux/EH-To-PDF-<版本>-Linux-x86_64.AppImage`。APK 输出到 Flutter 默认的 `app/build/app/outputs/flutter-apk/`，包含 `app-arm64-v8a-release.apk`、`app-armeabi-v7a-release.apk` 和 `app-x86_64-release.apk`，请按设备架构选择其中一个安装。发布归档安装包保留在仓库外，位于系统下载目录下的 `eh2pdf/releases`。
 
-本地源码构建 Flutter 和 Dart CLI 需要 Go+cgo、稳定版 Rust/Cargo、C/C++ 工具链、CMake 3.22+ 与 Ninja。Windows 平台的 cgo 使用对应架构的 MinGW-w64 GCC（可通过 `CC` 设置），Rust 使用 MSVC。Android 平台需要 Android NDK 并执行 `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`。在开发机准备好上述工具后，Dart 构建钩子会自动编译并打包每个平台的原生库，首次拉取锁定的依赖需要网络。
+本地源码构建 Flutter 客户端与 Dart 核心库需要 Go+cgo、稳定版 Rust/Cargo、C/C++ 工具链、CMake 3.22+ 与 Ninja。Windows 平台的 cgo 使用对应架构的 MinGW-w64 GCC（可通过 `CC` 设置），Rust 使用 MSVC。Android 平台需要 Android NDK 并执行 `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`。在开发机准备好上述工具后，Dart 构建钩子会自动编译并打包每个平台的原生库，首次拉取锁定的依赖需要网络。
 
 构建 `ech_http` 原生 ECH 传输需要 CMake 3.22+ 和 Ninja。首次构建时需访问 GitHub Releases，用于下载并校验目标架构的依赖。
 
@@ -136,48 +136,19 @@ Android release 签名前，复制 `app/android/key.properties.example` 为 `app
 
 某些共享文件系统不支持 Flutter 插件使用的符号链接。遇到 `.plugin_symlinks` 错误时，将仓库同步到 ext4、NTFS 等原生文件系统后再构建。
 
-### 命令行客户端
-
-CLI 仍按旧版 E-Hentai / ExHentai 模式运行，不涵盖图形客户端的 Venera 配置源界面，继续兼容旧配置字段与 `--mode auto` 等历史自动回退模式。
-
-```bash
-dart pub get
-dart run packages/eh2pdf_cli/bin/eh2pdf.dart --help
-
-dart run packages/eh2pdf_cli/bin/eh2pdf.dart accounts
-dart run packages/eh2pdf_cli/bin/eh2pdf.dart accounts add --name demo  # 交互输入 Cookie（无回显）
-dart run packages/eh2pdf_cli/bin/eh2pdf.dart accounts test
-dart run packages/eh2pdf_cli/bin/eh2pdf.dart keys add --label AAH
-dart run packages/eh2pdf_cli/bin/eh2pdf.dart keys refresh
-dart run packages/eh2pdf_cli/bin/eh2pdf.dart tags update
-
-dart run packages/eh2pdf_cli/bin/eh2pdf.dart convert \
-  'https://e-hentai.org/g/<gid>/<token>/' \
-  --mode direct --size resample --cbz
-```
-
-添加 AAH 密钥时省略 `--key`（如上方 `keys add --label AAH`）：在交互终端中会无回显读取密钥，通过管道输入时则从标准输入读取一行；旧版 `--key` 参数仍继续兼容，日常建议省略以减少密钥留在命令历史或进程参数中的风险。
-
-查看某个命令的完整参数，例如：
-
-```bash
-dart run packages/eh2pdf_cli/bin/eh2pdf.dart convert --help
-```
-
 ## 配置与数据
 
-桌面端和 CLI 共用以下默认位置；遵循 `XDG_CONFIG_HOME` / `XDG_DATA_HOME`：
+桌面端使用以下默认位置；遵循 `XDG_CONFIG_HOME` / `XDG_DATA_HOME`：
 
 | 内容 | 默认位置 |
 |---|---|
 | 账号、密钥、全局设置 | `~/.config/eh2pdf/config.json` |
 | 任务、日志、搜索历史、标签库 | `~/.local/share/eh2pdf/` |
 | 下载缓存 | `~/.local/share/eh2pdf/cache/<gid>/` |
-| CLI 默认输出 | 当前工作目录 |
 
 Android 的配置和运行数据位于应用私有支持目录，默认缓存和输出位于系统为该应用分配的外部目录，可在设置中通过同一应用内全屏目录浏览器更改并在底部确认。输出和缓存须为真实可写的文件系统路径，不保证公共目录均可写。
 
-正式版 `config.json` 为认证加密文件，请勿手工编写或直接编辑明文 JSON；配置、图源账号与密钥请通过应用内界面或已提供的 CLI 命令维护。若本地已有旧版配置，程序会在首次加载时自动迁移为加密格式；原生 CLI 账号与密钥继续与此前兼容，图形客户端中官方 `ehentai` 图源的 Venera 账号可在统一账号页按需单独导入旧原生账号。
+正式版 `config.json` 为认证加密文件，请勿手工编写或直接编辑明文 JSON；配置、图源账号与密钥请通过应用内界面维护。若本地已有旧版配置，程序会在首次加载时自动迁移为加密格式；旧版原生账号与密钥继续保留兼容，图形客户端中官方 `ehentai` 图源的 Venera 账号可在统一账号页按需单独导入旧原生账号。
 
 配置保存采用临时文件替换，POSIX 平台尽力将文件权限设为 `0600`。运行日志会先脱敏再加密持久化存储，避免写入 Cookie、密钥或完整授权请求头。设置里的日志等级在保存后仅控制新日志的最低写入阈值，运行日志页的搜索和等级筛选只用于查看或复制历史记录，不会改变已保存日志。
 
@@ -190,7 +161,7 @@ Android 的配置和运行数据位于应用私有支持目录，默认缓存和
   - **Windows**：使用 **Windows 当前用户 DPAPI** 保护密钥。
   - **Linux**：优先使用 **Linux Secret Service**（系统密钥环）；当环境中没有可用密钥环时，可在首次使用时设置至少 **10 个字符**的**主密码**（通过 **Argon2id** 派生密钥）。
 - **已有密钥不可用时的保护**：若本地已存在加密数据但原有密钥当前不可用（如系统密钥环未解锁、服务异常或未输入正确主密码），程序**不会**自动重置密钥或覆盖现有加密数据；需先**解锁原密钥环**或**输入原主密码**后才能恢复访问。主密码或原解锁密钥一旦丢失，已加密数据无法复原或找回，请妥善保管。
-- **CLI 共用与配置迁移**：桌面端应用与 **CLI 共用同一套解锁凭据**与配置数据。复制或迁移加密后的配置与任务数据时，必须保留对应的**原解锁凭据**（对应平台的原密钥保管凭据、原系统密钥环或原主密码），否则无法解密其中的加密数据。
+- **配置迁移**：复制或迁移加密后的配置与任务数据时，必须保留对应的**原解锁凭据**（对应平台的原密钥保管凭据、原系统密钥环或原主密码），否则无法解密其中的加密数据。
 - **网页登录数据边界**：应用内的临时网页登录窗口退出后会清理临时数据；若改用外部系统浏览器登录，外部浏览器自身的数据由浏览器保管。
 - **普通输出文件不受影响**：加密仅覆盖上述项目配置、含密钥任务与缓存恢复链接；已下载的**普通图片**以及生成的 **PDF / CBZ** 文件不会被加密，仍可正常打开。
 
@@ -200,7 +171,6 @@ Android 的配置和运行数据位于应用私有支持目录，默认缓存和
 eh2pdf/
 ├── app/                        Flutter 客户端与平台集成
 ├── packages/eh2pdf_core/       不依赖 Flutter 的解析、下载、任务、PDF/CBZ 核心
-├── packages/eh2pdf_cli/        复用 core 的命令行入口
 ├── scripts/build_appimage.sh   Linux AppImage 构建脚本
 ├── scripts/generate_icons.py   应用图标生成脚本
 ├── AGENTS.md                   AI 代理与开发协作说明
@@ -218,7 +188,7 @@ Flutter UI → CoordinatorHost → Coordinator isolate
 
 Go 提供普通 HTTP/HTTPS 网络传输与连接池，各站点账号、队列和路由由 Dart 维护，特定 TLS 和系统内置网页登录继续按平台实现。Rust 用于加速 PDF 正文图片处理、写入以及 AES 加密，封面排版和按序进度仍由 Dart 负责。
 
-核心库是业务规则的唯一实现，App 与 CLI 不应各自复制下载、回退或 PDF 逻辑。具体行为以源码与对应测试为准。
+核心库是业务规则的唯一实现，App 不应复制下载、回退或 PDF 逻辑。具体行为以源码与对应测试为准。
 
 - 任务状态机见 [packages/eh2pdf_core/lib/tasks/coordinator.dart](packages/eh2pdf_core/lib/tasks/coordinator.dart)
 - 下载模式与回退见 [packages/eh2pdf_core/lib/download/manager.dart](packages/eh2pdf_core/lib/download/manager.dart)
@@ -229,9 +199,7 @@ Go 提供普通 HTTP/HTTPS 网络传输与连接池，各站点账号、队列�
 ```bash
 dart format --output=none --set-exit-if-changed packages
 dart analyze packages/eh2pdf_core
-dart analyze packages/eh2pdf_cli
 dart test packages/eh2pdf_core
-dart test packages/eh2pdf_cli
 
 cd app
 flutter analyze

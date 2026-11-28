@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
-// libsecret's non-variadic API works in a Flutter desktop client and a Dart CLI.
+// Use libsecret's non-variadic API from Dart FFI on Linux.
 Uint8List systemSecret(String id, Uint8List? value) => using((arena) {
       final glib = DynamicLibrary.open('libglib-2.0.so.0');
       final lib = DynamicLibrary.open('libsecret-1.so.0');

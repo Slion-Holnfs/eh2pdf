@@ -93,24 +93,16 @@ class DirectDownloader {
   /// 统一走 client 的 dio:代理/域名前置/超时/拦截器与页面请求一致。
   Dio get _dio => client.dio;
 
-  ({int min, int max}) _pageDelayBounds() {
+  RateLimiter? _buildPageFetchLimiter() {
     final minMs = (pageDelayMinMs ?? pageDelayMs ~/ 2)
         .clamp(0, Duration.millisecondsPerHour);
     final maxMs = (pageDelayMaxMs ?? pageDelayMs)
         .clamp(minMs, Duration.millisecondsPerHour);
-    return (min: minMs, max: maxMs);
-  }
-
-  RateLimiter? _buildPageFetchLimiter() {
-    final bounds = _pageDelayBounds();
-    if (bounds.max <= 0) return null;
-    // 仅对并发 /s/ 图页解析做轻量错峰（上限 80ms），避免瞬时脉冲同时
-    // 保证多路并发图片真正同时下载（此前走账号 3s 串行限速器导致直下多线程失效）。
-    final staggerMs = min(bounds.min > 0 ? bounds.min : bounds.max, 80);
-    if (staggerMs <= 0) return null;
+    if (maxMs == 0) return null;
+    // 图页请求共用用户设置的间隔，已经开始的图片传输继续并行。
     return RateLimiter(
-      minInterval: Duration(milliseconds: staggerMs),
-      jitter: 0.2,
+      minInterval: Duration(milliseconds: minMs),
+      maxInterval: Duration(milliseconds: maxMs),
     );
   }
 
@@ -124,17 +116,8 @@ class DirectDownloader {
     final all = <(String, int)>[];
     final seen = <int>{};
     var page = 0;
-    final bounds = _pageDelayBounds();
-    final galleryStepDelay = bounds.max <= 0
-        ? Duration.zero
-        : Duration(
-            milliseconds: min(bounds.min > 0 ? bounds.min : bounds.max, 300),
-          );
     while (true) {
       if (token?.isCancelled ?? false) throw const DownloadInterrupt();
-      if (page > 0 && galleryStepDelay > Duration.zero) {
-        await _wait(galleryStepDelay, requestToken: token);
-      }
       final String html;
       try {
         html = await retry(
@@ -144,6 +127,7 @@ class DirectDownloader {
             page: page,
             cancelToken: token,
             throttled: false,
+            requestLimiter: _pageFetchLimiter,
           ),
           maxAttempts: retries.clamp(1, 5),
           retryIf: EhClient.isTransientError,
@@ -186,13 +170,13 @@ class DirectDownloader {
     final token = requestToken ?? cancelToken;
     if (token?.isCancelled ?? false) throw const DownloadInterrupt();
     try {
-      await _pageFetchLimiter?.acquire(cancelToken: token);
       final html = await retry(
         () => client.imagePageHtml(
           pagePath,
           reloadKey: reloadKey,
           cancelToken: token,
           throttled: false,
+          requestLimiter: _pageFetchLimiter,
         ),
         maxAttempts: 5,
         retryIf: EhClient.isTransientError,
@@ -251,7 +235,6 @@ class DirectDownloader {
         .map((entry) => entry.key)
         .toSet();
     final total = pages.length;
-    final bounds = _pageDelayBounds();
     var fatal = false;
     var received = 0;
     var manifestDirty = false;
@@ -276,10 +259,8 @@ class DirectDownloader {
       while (queue.isNotEmpty && !fatal && !groupToken.isCancelled) {
         final i = queue.removeFirst();
         final (pagePath, n) = pages[i];
-        final pageStarted = DateTime.now();
-        final PageOutcome outcome;
         try {
-          outcome = await _downloadOne(
+          await _downloadOne(
             pagePath,
             dir.path,
             n,
@@ -302,29 +283,6 @@ class DirectDownloader {
           fatal = true;
           if (!groupToken.isCancelled) groupToken.cancel('worker failed');
           return;
-        }
-        if (outcome == PageOutcome.completed &&
-            queue.isNotEmpty &&
-            !fatal &&
-            !groupToken.isCancelled &&
-            bounds.max > 0) {
-          final span = max(1, bounds.max - bounds.min + 1);
-          final targetMs = bounds.min + _rand.nextInt(span);
-          final elapsedMs = DateTime.now().difference(pageStarted).inMilliseconds;
-          final remainingMs = targetMs - elapsedMs;
-          if (remainingMs > 0) {
-            try {
-              await _wait(
-                Duration(milliseconds: remainingMs),
-                requestToken: groupToken,
-              );
-            } catch (e, st) {
-              firstError ??= (error: e, stack: st);
-              fatal = true;
-              if (!groupToken.isCancelled) groupToken.cancel('wait cancelled');
-              return;
-            }
-          }
         }
       }
     }
@@ -396,7 +354,8 @@ class DirectDownloader {
     //    GP/高峰画廊自动回退重采样,见下方降级分支)
     var info = await extractImagePage(pagePath, requestToken: token);
     final part = p.join(dir, '${n.toString().padLeft(3, '0')}.part');
-    var candidates = pickDownloadCandidates(info, imageSize);
+    var candidateSize = imageSize;
+    var candidates = pickDownloadCandidates(info, candidateSize);
     final lastError = <Object>[];
     StackTrace? lastStack;
     for (var attempt = 0; attempt < retries; attempt++) {
@@ -430,7 +389,8 @@ class DirectDownloader {
           if ((err.type == EHImageExceptionType.peakHours ||
                   err.type == EHImageExceptionType.oldGallery) &&
               candidates.length > 1) {
-            candidates.removeAt(0);
+            candidateSize = 'resample';
+            candidates = pickDownloadCandidates(info, candidateSize);
             attempt = -1; // 新候选从零计算网络重试次数。
             continue;
           }
@@ -494,7 +454,7 @@ class DirectDownloader {
             reloadKey: info.reloadKey,
             requestToken: token,
           );
-          candidates = pickDownloadCandidates(info, imageSize);
+          candidates = pickDownloadCandidates(info, candidateSize);
           final partFile = File(part);
           if (await partFile.exists()) await partFile.delete();
           continue;
@@ -532,7 +492,7 @@ class DirectDownloader {
                 requestToken: token,
               );
               info = reloaded;
-              candidates = pickDownloadCandidates(info, imageSize);
+              candidates = pickDownloadCandidates(info, candidateSize);
               if (candidates.first.url != previousUrl &&
                   await partFile.exists()) {
                 await partFile.delete();

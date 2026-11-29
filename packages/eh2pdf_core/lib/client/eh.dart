@@ -526,24 +526,28 @@ class EhClient {
     required int page,
     CancelToken? cancelToken,
     bool throttled = true,
+    RateLimiter? requestLimiter,
   }) async {
     final uri = session.galleryPageUri(u, galleryToken, page: page);
     var body = await _get(
       uri.toString(),
       cancelToken: cancelToken,
       throttled: throttled,
+      requestLimiter: requestLimiter,
     );
     if (body.contains('Content Warning')) {
       body = await _get(
         '${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=session',
         cancelToken: cancelToken,
         throttled: throttled,
+        requestLimiter: requestLimiter,
       );
       if (body.contains('Content Warning')) {
         body = await _get(
           '${uri.toString()}${uri.query.isEmpty ? '?' : '&'}nw=always',
           cancelToken: cancelToken,
           throttled: throttled,
+          requestLimiter: requestLimiter,
         );
       }
     }
@@ -557,17 +561,17 @@ class EhClient {
     String url, {
     CancelToken? cancelToken,
     bool throttled = true,
+    RateLimiter? requestLimiter,
   }) async {
     final effectiveCancel = cancelToken ?? this.cancelToken;
+    final rate = requestLimiter ?? (throttled ? limiter : null);
     var current = url;
     for (var hop = 0; hop < 6; hop++) {
       final currentUri = Uri.tryParse(current);
       if (currentUri == null || !isAllowedEhSiteUri(currentUri)) {
         throw EhApiException('请求地址不在 EH/EX HTTPS 白名单内: $current');
       }
-      if (throttled) {
-        await limiter.acquire(cancelToken: effectiveCancel);
-      }
+      if (rate != null) await rate.acquire(cancelToken: effectiveCancel);
       final Response resp;
       try {
         resp = await withRequestCancellation(
@@ -611,11 +615,13 @@ class EhClient {
     String? reloadKey,
     CancelToken? cancelToken,
     bool throttled = true,
+    RateLimiter? requestLimiter,
   }) =>
       _get(
         session.imagePageUri(pagePath, reloadKey: reloadKey).toString(),
         cancelToken: cancelToken,
         throttled: throttled,
+        requestLimiter: requestLimiter,
       );
 
   /// 收藏夹列表 HTML。后续页传上一页解析出的 [cursor]。

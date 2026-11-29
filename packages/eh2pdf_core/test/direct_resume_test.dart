@@ -50,14 +50,18 @@ class _SizeAndTlsAdapter implements HttpClientAdapter {
   _SizeAndTlsAdapter(
       {this.handshakeFailures = 0,
       this.originalQuota = false,
-      this.shortRange = false});
+      this.shortRange = false,
+      this.reloadKey});
 
   final bool originalQuota;
   final bool shortRange;
+  final String? reloadKey;
+  final nlValues = <String?>[];
   String? imageRange;
 
   int handshakeFailures;
   int imageRequests = 0;
+  int originalRequests = 0;
 
   static const image = <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -71,12 +75,15 @@ class _SizeAndTlsAdapter implements HttpClientAdapter {
       ''', 200);
     }
     if (uri.host == 'e-hentai.org' && uri.path.startsWith('/s/')) {
+      nlValues.add(uri.queryParameters['nl']);
       return ResponseBody.fromString('''
         <img id="img" src="https://ehgt.org/r/resampled.png" />
         ${originalQuota ? '<div id="i6"><div><a id="x">info</a></div><div><a href="https://ehgt.org/original">original</a></div></div>' : ''}
+        ${reloadKey == null ? '' : '<a id="loadfail" onclick="return nl(\'$reloadKey\')">Retry</a>'}
       ''', 200);
     }
     if (originalQuota && uri.path == '/original') {
+      originalRequests++;
       return ResponseBody.fromString(
           'Downloading original files of this gallery requires GP, and you do not have enough.',
           200);
@@ -130,6 +137,41 @@ void main() {
     final entry = GalleryManifest.load(tmp.path, _meta.gid).pages[1]!;
     expect(entry.requestedSize, 'original');
     expect(entry.size, 'resample');
+  });
+
+  test('重采样换节点时保持降级并用完原有重试预算', () async {
+    final adapter = _SizeAndTlsAdapter(
+      originalQuota: true,
+      handshakeFailures: 99,
+      reloadKey: 'local',
+    );
+    final token = CancelToken();
+    addTearDown(() => token.cancel());
+    final client = EhClient(
+      session: EhSession(),
+      limiter: RateLimiter(minInterval: Duration.zero),
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+    await expectLater(
+      DirectDownloader(
+        client: client,
+        concurrency: 1,
+        retries: 2,
+        pageDelayMs: 0,
+      )
+          .downloadAll(
+            _url,
+            _meta,
+            Config.dirOverride!,
+            imageSize: 'original',
+            cancelToken: token,
+          )
+          .timeout(const Duration(seconds: 8)),
+      throwsStateError,
+    );
+    expect(adapter.originalRequests, 1);
+    expect(adapter.imageRequests, 2);
+    expect(adapter.nlValues, [null, 'local']);
   });
 
   test('不完整的 206 响应保留断点且不进入完成清单', () async {
@@ -288,8 +330,8 @@ void main() {
       client: client,
       concurrency: 4,
       retries: 1,
-      pageDelayMinMs: 1000,
-      pageDelayMaxMs: 2000,
+      pageDelayMinMs: 50,
+      pageDelayMaxMs: 50,
     ).downloadAll(url, meta, tmp.path);
     watch.stop();
     expect(paths, hasLength(4));
@@ -298,6 +340,49 @@ void main() {
     expect(watch.elapsed, lessThan(const Duration(seconds: 3)),
         reason: '不应被 3 秒账号串行限速器拉长到 10 秒以上');
   });
+
+  test('四路直下图页请求遵守固定的最短间隔', () async {
+    // Replay the review's full 12-second interval on demand.
+    final replay = Platform.environment['EH2PDF_REPLAY_REVIEW'] == '1';
+    final intervalMs = replay ? 12000 : 250;
+    final adapter = _ConcurrentDirectAdapter(
+      pageCount: 4,
+      gid: 123456,
+      imageDelay: Duration.zero,
+    );
+    final client = EhClient(
+      session: EhSession(),
+      limiter: RateLimiter(minInterval: const Duration(seconds: 3)),
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+    final paths = await DirectDownloader(
+      client: client,
+      concurrency: 4,
+      retries: 1,
+      pageDelayMinMs: intervalMs,
+      pageDelayMaxMs: intervalMs,
+    ).downloadAll(
+      _url,
+      const GalleryMeta(
+        gid: 123456,
+        token: 'token12345',
+        site: EhSite.ehentai,
+        title: 'test',
+        filecount: 4,
+      ),
+      Config.dirOverride!,
+    );
+    expect(paths, hasLength(4));
+    final times = adapter.pageRequests;
+    expect(times, hasLength(4));
+    for (var i = 1; i < times.length; i++) {
+      expect(times[i] - times[i - 1],
+          greaterThanOrEqualTo(Duration(milliseconds: intervalMs - 2)));
+    }
+    if (replay) {
+      print('Four image page requests spanned ${times.last - times.first}');
+    }
+  }, timeout: Timeout(const Duration(seconds: 70)));
 
   test('直下节点异常(reParse)时携带 nl reloadKey 切换节点并成功', () async {
     final tmp = await Directory.systemTemp.createTemp('eh2pdf_direct_nl_');
@@ -396,9 +481,17 @@ void main() {
 }
 
 class _ConcurrentDirectAdapter implements HttpClientAdapter {
-  _ConcurrentDirectAdapter({required this.pageCount});
+  _ConcurrentDirectAdapter({
+    required this.pageCount,
+    this.gid = 200001,
+    this.imageDelay = const Duration(milliseconds: 400),
+  });
 
   final int pageCount;
+  final int gid;
+  final Duration imageDelay;
+  final _watch = Stopwatch()..start();
+  final pageRequests = <Duration>[];
   int activeImages = 0;
   int maxActiveImages = 0;
 
@@ -409,11 +502,12 @@ class _ConcurrentDirectAdapter implements HttpClientAdapter {
     if (uri.host == 'e-hentai.org' && uri.path.startsWith('/g/')) {
       final links = [
         for (var i = 1; i <= pageCount; i++)
-          '<a href="https://e-hentai.org/s/aaaaaaaaaa/200001-$i">p$i</a>',
+          '<a href="https://e-hentai.org/s/aaaaaaaaaa/$gid-$i">p$i</a>',
       ].join('\n');
       return ResponseBody.fromString(links, 200);
     }
     if (uri.host == 'e-hentai.org' && uri.path.startsWith('/s/')) {
+      pageRequests.add(_watch.elapsed);
       final page = uri.path.split('-').last;
       return ResponseBody.fromString(
           '<img id="img" src="https://ehgt.org/r/p$page.png" />', 200);
@@ -422,7 +516,7 @@ class _ConcurrentDirectAdapter implements HttpClientAdapter {
       activeImages++;
       if (activeImages > maxActiveImages) maxActiveImages = activeImages;
       try {
-        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (imageDelay > Duration.zero) await Future<void>.delayed(imageDelay);
         return ResponseBody.fromBytes(_SizeAndTlsAdapter.image, 200);
       } finally {
         activeImages--;

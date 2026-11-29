@@ -604,11 +604,15 @@ class AppState extends ChangeNotifier {
     deleteCache: deleteCache,
   );
 
-  void clearFinished({bool deleteFiles = false, bool deleteCache = false}) =>
-      CoordinatorHost.instance.clearFinished(
-        deleteFiles: deleteFiles,
-        deleteCache: deleteCache,
-      );
+  void clearFinished(
+    Map<String, TaskState> confirmedTasks, {
+    bool deleteFiles = false,
+    bool deleteCache = false,
+  }) => CoordinatorHost.instance.clearFinished(
+    confirmedTasks,
+    deleteFiles: deleteFiles,
+    deleteCache: deleteCache,
+  );
 
   void clearAll() => CoordinatorHost.instance.clearAll();
 

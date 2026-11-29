@@ -854,10 +854,18 @@ class Coordinator {
     return true;
   }
 
-  /// 清空所有终态任务(done/failed/cancelled),返回移除数量。
-  int clearFinished({bool deleteFiles = false, bool deleteCache = false}) {
+  /// 移除已确认且仍处于原终态的任务，返回移除数量。无确认范围时只清理记录。
+  int clearFinished({
+    Map<String, TaskState>? confirmedTasks,
+    bool deleteFiles = false,
+    bool deleteCache = false,
+  }) {
+    if ((deleteFiles || deleteCache) && confirmedTasks == null) {
+      throw ArgumentError.notNull('confirmedTasks');
+    }
     final removed = <ConvertTask>[];
     _tasksById.removeWhere((id, t) {
+      if (confirmedTasks != null && confirmedTasks[id] != t.state) return false;
       final terminal = t.state == TaskState.done ||
           t.state == TaskState.failed ||
           t.state == TaskState.cancelled;
@@ -867,7 +875,7 @@ class Coordinator {
       return terminal;
     });
     for (final task in removed) {
-      if (deleteCache || deleteFiles) {
+      if (deleteFiles || (deleteCache && task.state == TaskState.done)) {
         unawaited(_deleteTaskFiles(task, deleteOutput: deleteFiles));
       }
       unawaited(_releaseImport(task));
@@ -1762,20 +1770,20 @@ class Coordinator {
       task.state == TaskState.awaitingConfirm ||
       task.state == TaskState.paused;
 
-  /// 不删除活动同图廊任务即将写入的产物。缓存根目录按 gid 共享，
-  /// 因此 [_deleteTaskFiles] 对它采用更保守的整目录跳过策略。
-  bool _outputUsedByActivePeer(ConvertTask task, String outputPath) {
-    final target = p.normalize(outputPath);
+  /// 保留仍由其他任务引用或准备写入的产物。
+  bool _outputUsedByPeer(ConvertTask task, String outputPath) {
+    final target = p.absolute(outputPath);
     return _tasks.any((other) {
-      if (identical(other, task) || !_isActive(other)) {
-        return false;
+      if (identical(other, task)) return false;
+      for (final path in [other.outputPath, other.cbzPath]) {
+        if (path != null && p.equals(p.absolute(path), target)) return true;
       }
       final otherMeta = other.meta;
-      if (otherMeta == null) return false;
+      if (otherMeta == null || !_isActive(other)) return false;
       final outDir = other.options.outputDir ?? config.downloadDir;
       final base = galleryOutputBaseName(otherMeta);
-      return target == p.normalize(p.join(outDir, '$base.pdf')) ||
-          target == p.normalize(p.join(outDir, '$base.cbz'));
+      return p.equals(target, p.absolute(outDir, '$base.pdf')) ||
+          p.equals(target, p.absolute(outDir, '$base.cbz'));
     });
   }
 
@@ -1902,10 +1910,10 @@ class Coordinator {
     }
     if (!deleteOutput) return;
     for (final f in [t.outputPath, t.cbzPath]) {
-      if (f == null || _outputUsedByActivePeer(t, f)) continue;
+      if (f == null) continue;
       try {
         final file = File(f);
-        if (await file.exists()) await file.delete();
+        if (await file.exists() && !_outputUsedByPeer(t, f)) await file.delete();
       } catch (e, st) {
         Diagnostics.log('warning', 'storage', '删除转换文件失败',
             error: e, stackTrace: st, task: t.id);
@@ -2160,6 +2168,8 @@ Future<void> coordinatorWorkerEntry(List<Object?> args,
               deleteCache: msg['delete_cache'] as bool? ?? false);
         case 'clear_finished':
           coord.clearFinished(
+              confirmedTasks: (msg['confirmed_tasks'] as Map?)?.map((id, state) =>
+                  MapEntry(id as String, TaskState.values.byName(state as String))),
               deleteFiles: msg['delete_files'] as bool? ?? false,
               deleteCache: msg['delete_cache'] as bool? ?? false);
         case 'clear_all':

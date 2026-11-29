@@ -640,6 +640,65 @@ void main() {
       await c.dispose();
     });
 
+    test('clearFinished only deletes exports covered by the confirmation',
+        () async {
+      final c = Coordinator(config: const Config(), jobsDir: tmp.path);
+      addTearDown(c.dispose);
+      final first = c.submit('fixture-a', const ConvertOptions());
+      final second = c.submit('fixture-b', const ConvertOptions());
+      final retried = c.submit('fixture-c', const ConvertOptions());
+      first.state = TaskState.done;
+      second.state = TaskState.running;
+      final firstPdf = File(p.join(tmp.path, 'first.pdf'))
+        ..writeAsStringSync('first');
+      final secondPdf = File(p.join(tmp.path, 'newly-finished.pdf'))
+        ..writeAsStringSync('second');
+      first.outputPath = firstPdf.path;
+      second.outputPath = secondPdf.path;
+      final confirmed = {
+        for (final task in c.tasks)
+          if (task.state == TaskState.done || task.state == TaskState.failed)
+            task.id: task.state,
+      };
+      second.state = TaskState.done;
+      retried.state = TaskState.done;
+
+      expect(() => c.clearFinished(deleteFiles: true), throwsArgumentError);
+      expect(c.clearFinished(confirmedTasks: confirmed, deleteFiles: true), 1);
+      for (var i = 0; i < 100 && firstPdf.existsSync(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(firstPdf.existsSync(), isFalse);
+      expect(await secondPdf.readAsString(), 'second');
+      expect(c.tasks, [second, retried]);
+    });
+
+    test('clearFinished preserves an export referenced by a retained task',
+        () async {
+      final c = Coordinator(config: const Config(), jobsDir: tmp.path);
+      addTearDown(c.dispose);
+      final removed = c.submit('fixture-a', const ConvertOptions())
+        ..state = TaskState.done;
+      final retained = c.submit('fixture-b', const ConvertOptions())
+        ..state = TaskState.done;
+      final shared = File(p.join(tmp.path, 'shared.pdf'))
+        ..writeAsStringSync('latest PDF');
+      final cbz = File(p.join(tmp.path, 'old.cbz'))..writeAsStringSync('old CBZ');
+      removed.outputPath = retained.outputPath = shared.path;
+      removed.cbzPath = cbz.path;
+      expect(
+          c.clearFinished(
+            confirmedTasks: {removed.id: TaskState.done},
+            deleteFiles: true,
+          ),
+          1);
+      for (var i = 0; i < 100 && cbz.existsSync(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(cbz.existsSync(), isFalse);
+      expect(await shared.readAsString(), 'latest PDF');
+    });
+
     test('失败任务可重新入队并保留重试次数', () async {
       File(p.join(tmp.path, 'jobs.json')).writeAsStringSync(jsonEncode({
         'tasks': [

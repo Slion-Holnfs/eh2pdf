@@ -208,12 +208,18 @@ class CoordinatorHost {
     'delete_cache': deleteCache,
   });
 
-  void clearFinished({bool deleteFiles = false, bool deleteCache = false}) =>
-      _send({
-        'cmd': 'clear_finished',
-        'delete_files': deleteFiles,
-        'delete_cache': deleteCache,
-      });
+  void clearFinished(
+    Map<String, TaskState> confirmedTasks, {
+    bool deleteFiles = false,
+    bool deleteCache = false,
+  }) => _send({
+    'cmd': 'clear_finished',
+    'confirmed_tasks': {
+      for (final entry in confirmedTasks.entries) entry.key: entry.value.name,
+    },
+    'delete_files': deleteFiles,
+    'delete_cache': deleteCache,
+  });
 
   void clearAll() => _send({'cmd': 'clear_all'});
 

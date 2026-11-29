@@ -305,55 +305,39 @@ class _HomePageState extends State<HomePage> {
         state.retryAllFailed();
         _snack('已重新尝试 $failed 个失败任务');
       case 'clear_finished':
-        final finishedTasks = allTasks
-            .where(
-              (t) =>
-                  t.state == TaskState.done ||
-                  t.state == TaskState.failed ||
-                  t.state == TaskState.cancelled,
-            )
-            .toList();
-        if (finishedTasks.isEmpty) {
+        final confirmedTasks = <String, TaskState>{
+          for (final t in allTasks)
+            if (t.state == TaskState.done ||
+                t.state == TaskState.failed ||
+                t.state == TaskState.cancelled)
+              t.id: t.state,
+        };
+        if (confirmedTasks.isEmpty) {
           _snack('没有已完成/失败的任务');
           return;
         }
-        final doneTasks = finishedTasks
-            .where((t) => t.state == TaskState.done)
-            .toList();
-        final otherTasks = finishedTasks
-            .where((t) => t.state != TaskState.done)
-            .toList();
-        final hasDone = doneTasks.isNotEmpty;
-        final hasOther = otherTasks.isNotEmpty;
+        final doneCount = confirmedTasks.values
+            .where((s) => s == TaskState.done)
+            .length;
+        final hasDone = doneCount > 0;
+        final hasOther = doneCount < confirmedTasks.length;
         final choice = await showEhDeleteConfirm(
           context,
           title: '清空已结束任务',
           content: !hasDone
-              ? '将删除 ${finishedTasks.length} 个失败/已取消的任务记录。'
+              ? '将删除 ${confirmedTasks.length} 个失败/已取消的任务记录。'
               : hasOther
-              ? '将删除 ${finishedTasks.length} 个已结束任务记录（其中 ${doneTasks.length} 项已完成任务将一并清理本地图片缓存）。'
-              : '将删除 ${doneTasks.length} 个已完成任务的记录及本地图片缓存。',
+              ? '将删除 ${confirmedTasks.length} 个已结束任务记录（其中 $doneCount 项已完成任务将一并清理本地图片缓存）。'
+              : '将删除 $doneCount 个已完成任务的记录及本地图片缓存。',
           okText: '清空',
           completed: hasDone,
         );
-        if (choice != null) {
-          if (hasDone && hasOther && !choice.deleteFiles) {
-            state.batchRemove(
-              doneTasks.map((t) => t.id),
-              deleteCache: true,
-              deleteFiles: false,
-            );
-            state.batchRemove(
-              otherTasks.map((t) => t.id),
-              deleteCache: false,
-              deleteFiles: false,
-            );
-          } else {
-            state.clearFinished(
-              deleteCache: choice.deleteCache,
-              deleteFiles: choice.deleteFiles,
-            );
-          }
+        if (choice != null && mounted) {
+          state.clearFinished(
+            confirmedTasks,
+            deleteCache: choice.deleteCache,
+            deleteFiles: choice.deleteFiles,
+          );
         }
       case 'clear_all':
         if (allTasks.isEmpty) {

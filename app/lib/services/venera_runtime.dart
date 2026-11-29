@@ -1356,6 +1356,15 @@ function canStreamImageConfig(config) {
     !config.modifyImage;
 }
 
+function canOverlapImageHook(comic, config) {
+  // Undeclared response and recovery hooks may depend on the current page.
+  return Network.fetchBytes === sdkFetchBytes &&
+    globalThis.sendMessage === sdkSendMessage &&
+    (comic.parallelImageDownloads === true ||
+      (!config.onResponse && !config.onLoadFailed &&
+        (config.method ?? 'GET').toUpperCase() === 'GET'));
+}
+
 function unwrapImageBuffer(bytes) {
   if (!ArrayBuffer.isView(bytes)) return bytes;
   if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
@@ -1379,7 +1388,8 @@ async function readOrPreparePage([input, comicId, chapterId]) {
   };
   try {
     const config = await comic.onImageLoad?.(input, comicId, chapterId) ?? {};
-    if (canStreamImageConfig(config)) {
+    const independent = canOverlapImageHook(comic, config);
+    if (independent && canStreamImageConfig(config)) {
       const plan = {
         stream: true,
         url: String(config.url ?? input),
@@ -1387,20 +1397,13 @@ async function readOrPreparePage([input, comicId, chapterId]) {
       };
       if (typeof config.onLoadFailed === 'function') {
         const token = nextRecoveryToken++;
-        pendingRecoveries.set(token, config.onLoadFailed);
+        pendingRecoveries.set(token, () => config.onLoadFailed());
         plan.recoveryToken = token;
       }
       unlock();
       return JSON.stringify(plan);
     }
-    const method = (config.method ?? 'GET').toUpperCase();
-    const independent = comic.parallelImageDownloads === true || (
-      !config.onResponse && method === 'GET'
-    );
-    if (independent && Network.fetchBytes === sdkFetchBytes &&
-        globalThis.sendMessage === sdkSendMessage) {
-      unlock();
-    }
+    if (independent) unlock();
     return await readConfiguredImage(input, config, released);
   } finally {
     unlock();
@@ -1450,8 +1453,6 @@ async function readPage([input, comicId, chapterId], thumbnail=false) {
   const comic = __source.comic;
   if (thumbnail) return readConfiguredImage(input, await comic.onThumbnailLoad?.(input) ?? {}, false);
 
-  // A hook's response callback may update shared state for the next page.
-  // Plain SDK GETs (even with onLoadFailed) can overlap once configs are prepared.
   const previous = pendingImageHook;
   let release;
   pendingImageHook = new Promise(resolve => { release = resolve; });
@@ -1465,12 +1466,7 @@ async function readPage([input, comicId, chapterId], thumbnail=false) {
   };
   try {
     const config = await comic.onImageLoad?.(input, comicId, chapterId) ?? {};
-    const independent = comic.parallelImageDownloads === true || (
-      !config.onResponse &&
-      (config.method ?? 'GET').toUpperCase() === 'GET'
-    );
-    if (independent && Network.fetchBytes === sdkFetchBytes &&
-        globalThis.sendMessage === sdkSendMessage) unlock();
+    if (canOverlapImageHook(comic, config)) unlock();
     return await readConfiguredImage(input, config, released);
   } finally {
     unlock();

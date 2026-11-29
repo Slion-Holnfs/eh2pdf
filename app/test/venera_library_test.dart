@@ -2122,6 +2122,113 @@ class Fixture extends ComicSource {
   );
 
   test(
+    'stateful onLoadFailed retries the original page before advancing',
+    () async {
+      await seedSdk();
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      final requests = <String>[];
+      origin.listen((req) async {
+        final path = req.uri.path;
+        requests.add(path);
+        if (path == '/primary/0') {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+        } else {
+          final number = int.parse(req.uri.pathSegments.last);
+          req.response.add(
+            img.encodePng(img.Image(width: number + 1, height: 1)),
+          );
+        }
+        await req.response.close();
+      });
+      final base = 'http://127.0.0.1:${origin.port}';
+      final source = seedSource('review-stateful-recovery', '''
+        last = null;
+        comic = {
+          loadEp:()=>({images:[0,1,2,3].map(i=>'$base/primary/'+i)}),
+          onImageLoad: url=>{
+            this.last = url.split('/').pop();
+            return {onLoadFailed:()=>({url:'$base/recovery/'+this.last})};
+          }
+        };
+      ''');
+      final files = await library.download(
+        SourceRequest(
+          scriptUrl: source.scriptUrl,
+          key: source.key,
+          version: source.version,
+          comicId: 'sample',
+          title: 'Synthetic pages',
+        ),
+        Directory(p.join(temp.path, 'review-outputs')),
+        CancelToken(),
+        (_, _) {},
+      );
+      expect(
+        files.map((file) => img.decodePng(File(file).readAsBytesSync())!.width),
+        [1, 2, 3, 4],
+      );
+      expect(requests, [
+        '/primary/0',
+        '/recovery/0',
+        '/primary/1',
+        '/primary/2',
+        '/primary/3',
+      ]);
+    },
+    skip: sdk == null,
+  );
+
+  test(
+    'onLoadFailed retains the original configuration as this',
+    () async {
+      await seedSdk();
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      final requests = <String>[];
+      origin.listen((req) async {
+        requests.add(req.uri.path);
+        if (req.uri.path == '/primary') {
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+        } else {
+          req.response.add(image);
+        }
+        await req.response.close();
+      });
+      final base = 'http://127.0.0.1:${origin.port}';
+      for (final parallel in [false, true]) {
+        final source = seedSource('review-receiver-$parallel', '''
+          comic = {
+            parallelImageDownloads:$parallel,
+            loadEp:()=>({images:['$base/primary']}),
+            onImageLoad:()=>({
+              backup:'$base/recovery',
+              onLoadFailed(){return {url:this.backup};}
+            })
+          };
+        ''');
+        requests.clear();
+        final files = await library.download(
+          SourceRequest(
+            scriptUrl: source.scriptUrl,
+            key: source.key,
+            version: source.version,
+            comicId: 'sample',
+            title: 'Synthetic page',
+          ),
+          Directory(p.join(temp.path, 'review-receiver-$parallel')),
+          CancelToken(),
+          (_, _) {},
+        );
+        expect(File(files.single).readAsBytesSync(), image);
+        expect(requests, ['/primary', '/recovery']);
+      }
+    },
+    skip: sdk == null,
+  );
+
+  test(
     'onImageLoad GET headers + onLoadFailed streams concurrently in Dart and recovers on error',
     () async {
       await seedSdk();
@@ -2153,6 +2260,7 @@ class Fixture extends ComicSource {
       });
       final s = seedSource('stream_hook', '''
         comic={
+          parallelImageDownloads:true,
           loadEp:()=>({images:[0,1,2,3].map(i=>'http://127.0.0.1:${origin.port}/page/'+i)}),
           onImageLoad:(url)=>({
             url,

@@ -876,7 +876,11 @@ class Coordinator {
     });
     for (final task in removed) {
       if (deleteFiles || (deleteCache && task.state == TaskState.done)) {
-        unawaited(_deleteTaskFiles(task, deleteOutput: deleteFiles));
+        unawaited(_deleteTaskFiles(
+          task,
+          deleteOutput: deleteFiles,
+          protectRetainedExports: true,
+        ));
       }
       unawaited(_releaseImport(task));
       _emitRemoved(task.id);
@@ -1770,13 +1774,19 @@ class Coordinator {
       task.state == TaskState.awaitingConfirm ||
       task.state == TaskState.paused;
 
-  /// 保留仍由其他任务引用或准备写入的产物。
-  bool _outputUsedByPeer(ConvertTask task, String outputPath) {
+  /// 批量清理还要保护确认范围外的已生成产物。
+  bool _outputUsedByPeer(
+    ConvertTask task,
+    String outputPath, {
+    required bool protectRetainedExports,
+  }) {
     final target = p.absolute(outputPath);
     return _tasks.any((other) {
       if (identical(other, task)) return false;
-      for (final path in [other.outputPath, other.cbzPath]) {
-        if (path != null && p.equals(p.absolute(path), target)) return true;
+      if (protectRetainedExports) {
+        for (final path in [other.outputPath, other.cbzPath]) {
+          if (path != null && p.equals(p.absolute(path), target)) return true;
+        }
       }
       final otherMeta = other.meta;
       if (otherMeta == null || !_isActive(other)) return false;
@@ -1889,7 +1899,11 @@ class Coordinator {
     }
   }
 
-  Future<void> _deleteTaskFiles(ConvertTask t, {required bool deleteOutput}) async {
+  Future<void> _deleteTaskFiles(
+    ConvertTask t, {
+    required bool deleteOutput,
+    bool protectRetainedExports = false,
+  }) async {
     final gid = t.parsed?.gid;
     try {
       final hasActivePeer = t.options.galleryProfileId == null &&
@@ -1913,7 +1927,10 @@ class Coordinator {
       if (f == null) continue;
       try {
         final file = File(f);
-        if (await file.exists() && !_outputUsedByPeer(t, f)) await file.delete();
+        if (await file.exists() &&
+            !_outputUsedByPeer(t, f, protectRetainedExports: protectRetainedExports)) {
+          await file.delete();
+        }
       } catch (e, st) {
         Diagnostics.log('warning', 'storage', '删除转换文件失败',
             error: e, stackTrace: st, task: t.id);

@@ -2,6 +2,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 from unittest import mock
@@ -171,6 +172,8 @@ class ReleaseFlowTest(unittest.TestCase):
         non_ascii_cache = self.root / "缓存目录"
         ascii_temp = self.root / "ascii-tmp"
         ascii_temp.mkdir()
+        old_shared = ascii_temp / "eh2pdf-android-release"
+        old_shared.mkdir()
         with (
             mock.patch.dict(
                 "os.environ",
@@ -184,13 +187,62 @@ class ReleaseFlowTest(unittest.TestCase):
             self.missing = "arm64-v8a"
             with self.assertRaises(rel.ReleaseError):
                 self.make("1.0.0", 1)
-            failed = next((ascii_temp / "eh2pdf-android-release").glob("*/run-*"))
+            failed = next(ascii_temp.glob(f"{rel.TEMP_BUILD_PREFIX}*/run-*"))
             self.assertTrue(str(failed).isascii())
+            self.assertTrue((failed / "test-cache").is_dir())
+            if os.name == "posix":
+                self.assertEqual(failed.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(list(old_shared.iterdir()), [])
             self.assertFalse(non_ascii_cache.exists())
             self.missing = None
             dest = self.make("1.0.0", 1)
         self.assertEqual(dest, self.archive / "1.0.0-1")
         self.assertFalse(failed.exists())
+        self.assertEqual(list(ascii_temp.iterdir()), [old_shared])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory permissions")
+    def test_fallback_requires_protected_temporary_parent(self):
+        self.out = self.root / "下载"
+        parent = self.root / "tmp"
+        parent.mkdir()
+        cache = self.root / "缓存"
+        absolute = parent.resolve()
+        real_stat = Path.stat
+
+        def shared_stat(folder, *args, **kwargs):
+            info = real_stat(folder, *args, **kwargs)
+            if folder == absolute or folder in absolute.parents:
+                mode = 0o777 if folder == absolute else 0o755
+                return os.stat_result((stat.S_IFDIR | mode, *info[1:]))
+            return info
+
+        with (
+            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(cache)}),
+            mock.patch.object(tempfile, "gettempdir", return_value=str(parent)),
+            mock.patch.object(Path, "stat", shared_stat),
+        ):
+            with self.assertRaisesRegex(rel.ReleaseError, "Untrusted temporary directory"):
+                self.make("1.0.0", 1)
+        self.assertEqual(list(parent.iterdir()), [])
+
+    def test_success_reclaims_failed_builds_after_changing_roots(self):
+        old = self.root / "build-a"
+        new = self.root / "build-b"
+        self.missing = "arm64-v8a"
+        with self.assertRaises(rel.ReleaseError):
+            self.make("1.0.1", 1, build_dir=old)
+        failed = next(old.glob("*/run-*"))
+        staging = self.work / failed.name
+        self.assertTrue((failed / "test-cache").is_dir())
+        self.assertEqual(Path(os.fsdecode((staging / rel.BUILD_WORKSPACE).read_bytes())), failed)
+        user_data = old / "keep"
+        user_data.write_text("key, reports and samples")
+        self.missing = None
+        self.make("1.0.2", 2, build_dir=new)
+        self.assertFalse(failed.exists())
+        self.assertFalse(staging.exists())
+        self.assertEqual(list(new.glob("*/run-*")), [])
+        self.assertEqual(user_data.read_text(), "key, reports and samples")
 
     def test_signer_checksum_or_evidence_failure_keeps_previous_two(self):
         first = self.make("1.0.0", 1)

@@ -23,6 +23,8 @@ ABIS = {"armeabi-v7a": 1000, "arm64-v8a": 2000, "x86_64": 4000}
 VERSION = r"\d+\.\d+\.\d+"
 SUMS = "SHA256SUMS"
 FINISHED = ".eh2pdf-release-finished"
+BUILD_WORKSPACE = ".eh2pdf-build-workspace"
+TEMP_BUILD_PREFIX = "eh2pdf-android-release-"
 PENDING = ".eh2pdf-pending-apks"
 SIGNING_ENV = ("EH2PDF_ANDROID_KEY_PROPERTIES", "EH2PDF_ANDROID_KEYSTORE",
                "EH2PDF_ANDROID_KEY_ALIAS", "EH2PDF_ANDROID_KEY_PASSWORD", "EH2PDF_ANDROID_STORE_PASSWORD")
@@ -437,11 +439,69 @@ def publish(output, run, app, release, tools, reports, samples):
     return final if release in keep else None
 
 
-def clean_finished_runs(work):
+def private_temp_parent(repo):
+    parent = Path(tempfile.gettempdir()).resolve()
+    if not str(parent).isascii() or parent == repo or repo in parent.parents:
+        raise ReleaseError("Pass --build-dir with a private ASCII path outside the source checkout")
+    if os.name == "posix":
+        # A shared parent must prevent other users from replacing our directory.
+        for folder in reversed((parent, *parent.parents)):
+            info = folder.stat()
+            if info.st_uid not in (0, os.geteuid()):
+                raise ReleaseError(f"Untrusted temporary directory: {folder}")
+            if not info.st_mode & (stat.S_IXGRP | stat.S_IXOTH):
+                break  # Other users cannot traverse this ancestor.
+            writable = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            if writable and not info.st_mode & stat.S_ISVTX:
+                raise ReleaseError(f"Untrusted temporary directory: {folder}. Pass --build-dir with a private ASCII path")
+    elif os.name == "nt" and sys.version_info < (3, 13) and Path.home().resolve() not in parent.parents:
+        # Only Python 3.13+ applies a private Windows ACL for mkdtemp's 0o700.
+        raise ReleaseError("Use Python 3.13+ or pass --build-dir with a private ASCII path")
+    return parent
+
+
+def owned_build_directory(path):
+    if linked(path) or not path.is_dir():
+        return False
+    if os.name == "posix":
+        info = path.stat()
+        return info.st_uid == os.geteuid() and not info.st_mode & 0o077
+    return True
+
+
+def remove_recorded_build(receipt, name, scope):
+    if scope is None or not regular(receipt) or receipt.stat().st_size > 16384:
+        return False
+    recorded = receipt.read_bytes()
+    if not recorded or b"\0" in recorded:
+        return False
+    build_run = Path(os.fsdecode(recorded))
+    build_work = build_run.parent
+    temporary = build_work.name.startswith(f"{TEMP_BUILD_PREFIX}{scope[:12]}-")
+    if (not build_run.is_absolute() or build_run.name != name
+            or (not temporary and build_work.name != scope)
+            or linked(build_run) or linked(build_work)
+            or build_run.resolve() != build_run):
+        return False
+    if temporary and build_work.exists() and not owned_build_directory(build_work):
+        return False
+    if os.path.lexists(build_run):
+        if not owned_build_directory(build_run) or not marked(build_run / FINISHED, name):
+            return False
+        shutil.rmtree(build_run)
+    if temporary and build_work.is_dir() and not any(build_work.iterdir()):
+        build_work.rmdir()
+    return True
+
+
+def clean_finished_runs(work, scope=None):
     for candidate in work.iterdir():
         if (re.fullmatch(r"run-[a-f0-9]{32}", candidate.name)
                 and not linked(candidate) and candidate.is_dir()
                 and marked(candidate / FINISHED, candidate.name)):
+            receipt = candidate / BUILD_WORKSPACE
+            if os.path.lexists(receipt) and not remove_recorded_build(receipt, candidate.name, scope):
+                continue  # Preserve the receipt when the other workspace cannot be verified yet.
             shutil.rmtree(candidate)
 
 
@@ -452,6 +512,8 @@ def run_release(repo, output, tests=False, reports=(), samples=(), build_dir=Non
     archive = directory(directory(output) / "releases")
     work = directory(archive / ".android-release-work")
     with release_lock(work):
+        scope = hashlib.sha256(os.fsencode(archive)).hexdigest()
+        temp_parent = None
         # Older Android SDK CMake bundles may silently extract an empty native
         # dependency archive under a non-ASCII path. Keep build data away from
         # localized Downloads paths, but stage APKs on the archive filesystem.
@@ -459,26 +521,28 @@ def run_release(repo, output, tests=False, reports=(), samples=(), build_dir=Non
             cache = Path(os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME")
                          or Path.home() / ".cache")
             candidate = (cache / "eh2pdf" / "android-release").expanduser().resolve()
-            if not str(candidate).isascii():
-                fallback = (Path(tempfile.gettempdir()) / "eh2pdf-android-release").expanduser().resolve()
-                if not str(fallback).isascii():
-                    raise ReleaseError(
-                        "Cannot determine an ASCII build directory automatically; pass --build-dir with an ASCII path"
-                    )
-                candidate = fallback
-            build_dir = candidate
+            if str(candidate).isascii():
+                build_dir = candidate
+            else:
+                temp_parent = private_temp_parent(repo)
         build_work = work
         if build_dir is not None:
             build_dir = build_dir.expanduser().resolve()
             if build_dir == repo or repo in build_dir.parents:
                 raise ReleaseError("Choose a build directory outside the source checkout")
-            scope = hashlib.sha256(os.fsencode(archive)).hexdigest()
             build_work = directory(directory(build_dir) / scope)
         run = work / ("run-" + uuid.uuid4().hex)
         run.mkdir(mode=0o700)
+        if temp_parent is not None:
+            build_work = Path(tempfile.mkdtemp(
+                prefix=f"{TEMP_BUILD_PREFIX}{scope[:12]}-", dir=temp_parent))
+            if not owned_build_directory(build_work):
+                raise ReleaseError(f"Temporary build directory is not private: {build_work}")
         build_run = build_work / run.name
         if build_run != run:
             build_run.mkdir(mode=0o700)
+            with atomic_file(run / BUILD_WORKSPACE) as receipt:
+                receipt.write_bytes(os.fsencode(build_run))
         try:
             release, app = build(build_run, repo, tests)
             result = publish(output, run, app, release, android_tools(app), reports, samples)
@@ -486,10 +550,13 @@ def run_release(repo, output, tests=False, reports=(), samples=(), build_dir=Non
             print(f"Release did not finish. Working files: {build_run}", file=sys.stderr)
             raise
         finally:
-            for finished in {run, build_run}:
-                (finished / FINISHED).write_text(run.name, encoding="ascii")
-        for area in {work, build_work}:
-            clean_finished_runs(area)
+            if build_run != run:
+                (build_run / FINISHED).write_text(run.name, encoding="ascii")
+            (run / FINISHED).write_text(run.name, encoding="ascii")
+        clean_finished_runs(work, scope)
+        if build_dir is not None:
+            # Older versions recorded only the marker in the current build root.
+            clean_finished_runs(build_work)
     return result
 
 

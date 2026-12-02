@@ -1,0 +1,108 @@
+name: Bug 反馈
+description: 报告程序崩溃、下载/导出异常、界面错误等缺陷
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先阅读 [GitHub Issues 提交规范](https://github.com/Slion-Holnfs/eh2pdf/blob/main/.github/ISSUE_GUIDELINES.md)。
+        **安全提醒：严禁在正文、截图或日志中包含 Cookie、账号密码、AAH 密钥、代理认证信息或 `config.json`！**
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 运行平台
+      options:
+        - Android (arm64-v8a)
+        - Android (armeabi-v7a)
+        - Android (x86_64)
+        - Linux (AppImage / x86_64)
+        - Linux (源码构建)
+        - Windows (x64)
+        - 其他
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: 操作系统版本
+      description: 例如 Android 15、Ubuntu 24.04、Windows 11 24H2
+      placeholder: "Android 15 / Ubuntu 24.04 / Windows 11 24H2"
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: 应用版本
+      description: 请在应用内「设置 → 关于」中查看完整版本号
+      placeholder: "例如：1.13.4+54"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 涉及模块 / 图源类型
+      options:
+        - 官方 ehentai 图源（直下）
+        - 官方 ehentai 图源（AAH / 官方归档）
+        - 其他 Venera 配置源（请在下方注明图源名）
+        - 本地图片文件夹离线合成
+        - PDF / CBZ 导出、排版或加密
+        - 账号登录 / 凭据加密与密钥保管
+        - 网络连接（代理 / DoH / ECH / EhViewer 直连）
+        - 界面布局 / 主题 / 后台队列
+        - 其他
+    validations:
+      required: true
+
+  - type: input
+    id: network_config
+    attributes:
+      label: 网络配置（如涉及联网问题）
+      description: 是否开启全局代理、账号独立代理、图源直连（DoH/ECH）、EhViewer 画廊直连或自动切换连接
+      placeholder: "例如：未开代理，开启自动切换连接 + 图源直连（阿里 DNS）"
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      description: 请按步骤写出能稳定复现问题的最短操作路径；若涉及其他 Venera 图源，请写明图源名称与仓库来源
+      placeholder: |
+        1. 选择图源 xxx，配置 xxx
+        2. 执行 xxx 操作
+        3. 出现 xxx 异常
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: 预期行为与实际结果
+      placeholder: |
+        - 预期行为：
+        - 实际结果：
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 运行日志（请务必检查脱敏）
+      description: 可在「设置 → 诊断与日志 → 运行日志」中点击右上角「复制当前日志」；必要时先将日志等级调为「调试」并保存后复现。请仅粘贴相关片段并确认不含敏感信息。
+      render: text
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已更新到最新版本，并搜索过已有 Issues 确认无重复记录
+          required: true
+        - label: 我已人工检查正文、截图和日志，确认未泄露任何 Cookie、账号密码、AAH 密钥或隐私配置
+          required: true
+        - label: 我理解本项目为纯 AI 编写的个人玩具项目，不保证响应时效或必然修复
+          required: true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 GitHub Issues 提交规范（提交前必读）
+    url: https://github.com/Slion-Holnfs/eh2pdf/blob/main/.github/ISSUE_GUIDELINES.md
+    about: 了解 Bug 反馈要求、日志提取方式及敏感信息脱敏规范
+  - name: 📦 Releases 下载与更新说明
+    url: https://github.com/Slion-Holnfs/eh2pdf/releases
+    about: 提交问题前，请先确认已更新至最新版本

@@ -74,7 +74,6 @@ class _HomePageState extends State<HomePage> {
   StreamSubscription<({VeneraSource source, String message})>? _dailyNoticeSub;
 
   HomeSettings get _home => AppState.instance.homeSettings;
-  bool get _hasActiveSource => _selectedSource != null;
 
   String get _activeSourceLabel {
     final src = _selectedSource;
@@ -635,7 +634,7 @@ class _HomePageState extends State<HomePage> {
         if (!splitView)
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.only(bottom: 12),
               child: workspacePane,
             ),
           ),
@@ -707,12 +706,11 @@ class _HomePageState extends State<HomePage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _buildSourceBar(context),
-        if (selectedSource != null) ...[
-          const SizedBox(height: 12),
-          _buildSourceWorkspace(selectedSource),
-        ],
-        const SizedBox(height: 12),
+        if (selectedSource == null)
+          _buildSourceBar(context)
+        else
+          _buildActiveSourceCard(context, selectedSource),
+        const SizedBox(height: 10),
         const _SharedOutputCard(),
       ],
     );
@@ -721,7 +719,18 @@ class _HomePageState extends State<HomePage> {
   Widget _buildSourceBar(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final recent = _recentSources.take(3).toList(growable: false);
 
+    final pickSourceButton = FilledButton.tonalIcon(
+      key: const ValueKey('pickWorkspaceSourceButton'),
+      onPressed: _pickSource,
+      icon: const Icon(Icons.travel_explore_rounded, size: 18),
+      label: const Text(
+        '全部图源',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
     final localButton = OutlinedButton.icon(
       key: const ValueKey('pickLocalFolderButton'),
       onPressed: _pickingFolder ? null : _pickLocalFolder,
@@ -732,133 +741,182 @@ class _HomePageState extends State<HomePage> {
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : const Icon(Icons.folder_open_rounded, size: 18),
-      label: Text(_pickingFolder ? '正在打开目录…' : '本地文件夹'),
+      label: Text(
+        _pickingFolder ? '正在打开目录…' : '本地文件夹',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
     );
-
-    if (!_hasActiveSource) {
-      final recent = _recentSources.take(3).toList(growable: false);
-      return Card(
-        margin: EdgeInsets.zero,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '图源入口',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(height: 1.3),
-                    ),
-                  ),
-                  if (recent.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      '最近使用',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                        height: 1.35,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              if (recent.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                SingleChildScrollView(
-                  key: const ValueKey('recentSourcesRow'),
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    key: const ValueKey('recentSourcesList'),
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < recent.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 8),
-                        _buildRecentSourceButton(recent[i]),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    key: const ValueKey('pickWorkspaceSourceButton'),
-                    onPressed: _pickSource,
-                    icon: const Icon(Icons.travel_explore_rounded, size: 18),
-                    label: const Text('全部图源'),
-                  ),
-                  localButton,
-                ],
-              ),
-            ],
-          ),
-        ),
-      );
-    }
 
     return Card(
       margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+      child: LayoutBuilder(
+        builder: (_, constraints) {
+          final compact = constraints.maxWidth < 460;
+          return Padding(
+            padding: EdgeInsets.all(compact ? 12 : 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: colors.primaryContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    Icons.auto_stories_rounded,
-                    size: 19,
-                    color: colors.onPrimaryContainer,
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '图源入口',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
+                    if (recent.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        '最近使用',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    _activeSourceLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(height: 1.3),
+                if (recent.isNotEmpty) ...[
+                  SizedBox(height: compact ? 8 : 10),
+                  SingleChildScrollView(
+                    key: const ValueKey('recentSourcesRow'),
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      key: const ValueKey('recentSourcesList'),
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < recent.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          _buildRecentSourceButton(recent[i]),
+                        ],
+                      ],
+                    ),
                   ),
-                ),
-                IconButton(
-                  key: const ValueKey('clearWorkspaceSourceButton'),
-                  tooltip: '返回图源入口',
-                  icon: const Icon(Icons.close_rounded, size: 20),
-                  onPressed: _clearActiveSource,
-                ),
+                ],
+                SizedBox(height: compact ? 10 : 12),
+                if (compact && constraints.maxWidth >= 240)
+                  Row(
+                    children: [
+                      Expanded(child: pickSourceButton),
+                      const SizedBox(width: 8),
+                      Expanded(child: localButton),
+                    ],
+                  )
+                else
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [pickSourceButton, localButton],
+                  ),
               ],
             ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.tonalIcon(
-                  key: const ValueKey('pickWorkspaceSourceButton'),
-                  onPressed: _pickSource,
-                  icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                  label: const Text('切换图源'),
-                ),
-                localButton,
-              ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildActiveSourceCard(BuildContext context, VeneraSource source) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ColoredBox(
+            color: colors.surfaceContainer.withValues(alpha: 0.45),
+            child: LayoutBuilder(
+              builder: (_, constraints) {
+                final compact = constraints.maxWidth < 420;
+                return Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    compact ? 12 : 16,
+                    compact ? 6 : 8,
+                    compact ? 4 : 8,
+                    compact ? 6 : 8,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: colors.primaryContainer,
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.auto_stories_rounded,
+                          size: 17,
+                          color: colors.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _activeSourceLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        key: const ValueKey('pickWorkspaceSourceButton'),
+                        style: compact
+                            ? TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 8,
+                                ),
+                              )
+                            : null,
+                        onPressed: _pickSource,
+                        icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                        label: Text(compact ? '切换' : '切换图源'),
+                      ),
+                      IconButton(
+                        key: const ValueKey('pickLocalFolderButton'),
+                        tooltip: _pickingFolder ? '正在打开目录…' : '导入本地文件夹',
+                        onPressed: _pickingFolder ? null : _pickLocalFolder,
+                        icon: _pickingFolder
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.folder_open_rounded, size: 19),
+                      ),
+                      IconButton(
+                        key: const ValueKey('clearWorkspaceSourceButton'),
+                        tooltip: '返回图源入口',
+                        icon: const Icon(Icons.close_rounded, size: 19),
+                        onPressed: _clearActiveSource,
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
-          ],
-        ),
+          ),
+          Divider(
+            height: 1,
+            color: colors.outlineVariant.withValues(alpha: 0.8),
+          ),
+          _buildSourceWorkspace(source),
+        ],
       ),
     );
   }
@@ -879,7 +937,7 @@ class _HomePageState extends State<HomePage> {
   Widget _buildSourceWorkspace(VeneraSource source) {
     return KeyedSubtree(
       key: ValueKey('${source.key}:${source.identityUrl}'),
-      child: SourcePanel(source: source),
+      child: SourcePanel(source: source, embedded: true),
     );
   }
 }
@@ -941,94 +999,97 @@ class _SharedOutputCardState extends State<_SharedOutputCard> {
 
     return Card(
       margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+      child: LayoutBuilder(
+        builder: (_, constraints) {
+          final compact = constraints.maxWidth < 460;
+          final chipDensity = compact
+              ? VisualDensity.compact
+              : VisualDensity.standard;
+          return Padding(
+            padding: EdgeInsets.all(compact ? 12 : 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  '导出设置',
-                  style: theme.textTheme.titleSmall?.copyWith(height: 1.35),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '全图源与本地目录共用',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                      height: 1.4,
+                Row(
+                  children: [
+                    Text(
+                      '导出设置',
+                      style: theme.textTheme.titleSmall?.copyWith(height: 1.35),
                     ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: colors.outlineVariant),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.picture_as_pdf_outlined,
-                        size: 14,
-                        color: colors.primary,
+                    const Spacer(),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
                       ),
-                      const SizedBox(width: 4),
-                      Text(
-                        'PDF 必出',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: colors.onSurface,
-                          fontWeight: FontWeight.w600,
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: colors.outlineVariant.withValues(alpha: 0.7),
                         ),
                       ),
-                    ],
-                  ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.picture_as_pdf_outlined,
+                            size: 13,
+                            color: colors.primary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '默认含 PDF',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                FilterChip(
-                  label: const Text('导出 CBZ'),
-                  selected: options.cbz,
-                  onSelected: (v) => update(options.copyWith(cbz: v)),
-                ),
-                FilterChip(
-                  label: const Text('添加作品信息页'),
-                  tooltip: '在 PDF 正文前添加信息页，显示作品标题、作者、标签等信息',
-                  selected: options.cover,
-                  onSelected: (v) => update(options.copyWith(cover: v)),
-                ),
-                FilterChip(
-                  label: const Text('合成前校序'),
-                  tooltip: '合成 PDF 前调整页面顺序',
-                  selected: options.reviewPages,
-                  onSelected: (v) => update(options.copyWith(reviewPages: v)),
-                ),
-                FilterChip(
-                  label: const Text('转换前确认'),
-                  tooltip: '在线作品下载前核对信息',
-                  selected: options.confirm,
-                  onSelected: (v) => update(options.copyWith(confirm: v)),
+                SizedBox(height: compact ? 8 : 10),
+                Wrap(
+                  spacing: compact ? 6 : 8,
+                  runSpacing: compact ? 6 : 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    FilterChip(
+                      visualDensity: chipDensity,
+                      label: const Text('导出 CBZ'),
+                      selected: options.cbz,
+                      onSelected: (v) => update(options.copyWith(cbz: v)),
+                    ),
+                    FilterChip(
+                      visualDensity: chipDensity,
+                      label: const Text('添加作品信息页'),
+                      tooltip: '在 PDF 正文前添加信息页，显示作品标题、作者、标签等信息',
+                      selected: options.cover,
+                      onSelected: (v) => update(options.copyWith(cover: v)),
+                    ),
+                    FilterChip(
+                      visualDensity: chipDensity,
+                      label: const Text('合成前校序'),
+                      tooltip: '合成 PDF 前调整页面顺序',
+                      selected: options.reviewPages,
+                      onSelected: (v) =>
+                          update(options.copyWith(reviewPages: v)),
+                    ),
+                    FilterChip(
+                      visualDensity: chipDensity,
+                      label: const Text('转换前确认'),
+                      tooltip: '在线作品下载前核对信息',
+                      selected: options.confirm,
+                      onSelected: (v) => update(options.copyWith(confirm: v)),
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -1417,6 +1478,7 @@ class _QueueHeaderState extends State<_QueueHeader> {
     return Padding(
       padding: const EdgeInsets.only(right: 6),
       child: ChoiceChip(
+        visualDensity: VisualDensity.compact,
         label: Text(label),
         selected: _snapshot.filter == value,
         showCheckmark: false,
@@ -1435,52 +1497,47 @@ class _QueueHeaderState extends State<_QueueHeader> {
     final headerSelectLabel = s.allVisibleSelected
         ? '取消本页选中'
         : (s.filter == _QueueFilter.all ? '全选' : '全选本页');
+    final statsText =
+        '进行 ${s.active} · 完成 ${s.done}'
+        '${s.paused > 0 ? ' · 暂停 ${s.paused}' : ''}'
+        '${s.failed > 0 ? ' · 异常 ${s.failed}' : ''}';
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
             children: [
-              Wrap(
-                spacing: 10,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text('任务队列', style: theme.textTheme.titleMedium),
-                  Text(
-                    '进行 ${s.active} · 完成 ${s.done}'
-                    '${s.paused > 0 ? ' · 暂停 ${s.paused}' : ''}'
-                    '${s.failed > 0 ? ' · 异常 ${s.failed}' : ''}',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: colors.onSurfaceVariant,
-                      height: 1.4,
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('任务队列', style: theme.textTheme.titleMedium),
+                    Text(
+                      statsText,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        color: colors.onSurfaceVariant,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (showHeaderSelectToggle)
+                TextButton(
+                  onPressed: () => widget.onSelectAllVisible(
+                    _idsForFilter(
+                      AppState.instance.queueMetaListenable.value,
+                      widget.filterListenable.value,
                     ),
                   ),
-                ],
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (showHeaderSelectToggle)
-                    TextButton(
-                      onPressed: () => widget.onSelectAllVisible(
-                        _idsForFilter(
-                          AppState.instance.queueMetaListenable.value,
-                          widget.filterListenable.value,
-                        ),
-                      ),
-                      child: Text(headerSelectLabel),
-                    ),
-                  widget.queueMenu,
-                ],
-              ),
+                  child: Text(headerSelectLabel),
+                ),
+              widget.queueMenu,
             ],
           ),
           if (s.total > 1 &&
@@ -1678,7 +1735,7 @@ class _EmptyQueueCard extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.only(top: 4, bottom: 16),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 26),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1887,8 +1944,10 @@ class _TaskCard extends StatelessWidget {
   String get _stateLabel => switch (task.state) {
     TaskState.queued => '等待中',
     TaskState.running => switch (task.stage) {
+      'queued' => '准备中',
       'building' || 'packing' => '合成中',
       'parsing' => '解析中',
+      'scanning' => '扫描中',
       'waiting_build' => '等待合成',
       _ => '下载中',
     },
@@ -1975,7 +2034,7 @@ class _TaskCard extends StatelessWidget {
             )
           : null,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
+        padding: const EdgeInsets.fromLTRB(6, 6, 10, 6),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1983,6 +2042,7 @@ class _TaskCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Checkbox(
+                  visualDensity: VisualDensity.compact,
                   value: selected,
                   onChanged: onSelectChanged,
                   semanticLabel: title,

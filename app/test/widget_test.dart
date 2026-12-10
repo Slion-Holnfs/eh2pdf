@@ -395,4 +395,67 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final (size, scale) in [
+    (const Size(320, 720), 1.0),
+    (const Size(360, 800), 1.0),
+    (const Size(360, 800), 1.3),
+  ]) {
+    testWidgets(
+      'active source merges into one unified card without overflow at $size (scale $scale)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await VeneraLibrary.instance.rememberSource(official);
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              textScaler: TextScaler.linear(scale),
+            ),
+            child: const Eh2pdfApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tapVisible(tester, find.byKey(recentEh));
+        final panel = tester.widget<SourcePanel>(find.byType(SourcePanel));
+        expect(panel.embedded, isTrue);
+        expect(
+          find.byKey(const ValueKey('pickWorkspaceSourceButton')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('pickLocalFolderButton')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('clearWorkspaceSourceButton')),
+          findsOneWidget,
+        );
+
+        // Unified card header keeps switch, local folder, and close actions aligned in one row.
+        final switchCenterY = tester
+            .getCenter(find.byKey(const ValueKey('pickWorkspaceSourceButton')))
+            .dy;
+        final folderCenterY = tester
+            .getCenter(find.byKey(const ValueKey('pickLocalFolderButton')))
+            .dy;
+        final closeCenterY = tester
+            .getCenter(find.byKey(const ValueKey('clearWorkspaceSourceButton')))
+            .dy;
+        expect((switchCenterY - folderCenterY).abs(), lessThan(4));
+        expect((switchCenterY - closeCenterY).abs(), lessThan(4));
+
+        // Shared output card stays concise with all 4 toggle chips accessible.
+        final outputCard = find.widgetWithText(Card, '导出设置');
+        expect(outputCard, findsOneWidget);
+        expect(
+          find.descendant(of: outputCard, matching: find.byType(FilterChip)),
+          findsNWidgets(4),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }

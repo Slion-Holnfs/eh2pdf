@@ -33,6 +33,13 @@ Future<T> retry<T>(
           (e is DioException && e.type == DioExceptionType.cancel)) {
         rethrow;
       }
+      if (cancelToken?.isCancelled ?? false) {
+        throw cancelToken!.cancelError ??
+            DioException.requestCancelled(
+              requestOptions: RequestOptions(),
+              reason: 'cancelled',
+            );
+      }
       final canRetry = attempt < maxAttempts && (retryIf?.call(e) ?? true);
       if (!canRetry) rethrow;
       Diagnostics.log(

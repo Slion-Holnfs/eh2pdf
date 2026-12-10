@@ -13,6 +13,7 @@ import 'package:dio/io.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
+import '../download/interrupt.dart';
 import '../exceptions.dart';
 import '../models.dart';
 import '../parser.dart';
@@ -386,17 +387,24 @@ class EhClient {
 
   /// 获取图廊元数据:优先 gdata API,失败回退画廊页解析。
   Future<GalleryMeta> metadata(ParsedUrl u) async {
+    if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
     final galleryToken = await resolveGalleryToken(u);
+    if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
     try {
       return await _metadataViaGdata(u.gid, galleryToken, u.site);
     } on EhApiException {
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
       final html = await galleryPageHtml(u, galleryToken, page: 0);
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
       return parseGalleryPage(html, u, galleryToken);
     }
   }
 
-  Future<Response<dynamic>> _postApi(EhSite site, Map<String, dynamic> data) =>
-      withRequestCancellation(
+  Future<Response<dynamic>> _postApi(
+      EhSite site, Map<String, dynamic> data) async {
+    if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
+    try {
+      final resp = await withRequestCancellation(
         cancelToken,
         (token) => _dio.post(
           session.apiUri(site).toString(),
@@ -405,25 +413,46 @@ class EhClient {
           options: _opts(type: ResponseType.plain),
         ),
       );
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
+      return resp;
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel ||
+          (cancelToken?.isCancelled ?? false)) {
+        throw const DownloadInterrupt();
+      }
+      rethrow;
+    }
+  }
 
   /// gtoken:由 /s/ 图页链接换回画廊 token。
   Future<String> resolveGalleryToken(ParsedUrl u) async {
     if (!u.isImagePage) return u.token;
-    final resp = await retry(
-      () async {
-        await limiter.acquire(cancelToken: cancelToken);
-        return _postApi(u.site, {
-          'method': 'gtoken',
-          // 官方格式:[gid, page_token, page_num](gid 在前)
-          'pagelist': [
-            [u.gid, u.token, u.pageNum ?? 1],
-          ],
-        });
-      },
-      maxAttempts: retryAttempts.clamp(1, 10),
-      retryIf: isTransientError,
-      cancelToken: cancelToken,
-    );
+    if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
+    final Response<dynamic> resp;
+    try {
+      resp = await retry(
+        () async {
+          await limiter.acquire(cancelToken: cancelToken);
+          return _postApi(u.site, {
+            'method': 'gtoken',
+            // 官方格式:[gid, page_token, page_num](gid 在前)
+            'pagelist': [
+              [u.gid, u.token, u.pageNum ?? 1],
+            ],
+          });
+        },
+        maxAttempts: retryAttempts.clamp(1, 10),
+        retryIf: isTransientError,
+        cancelToken: cancelToken,
+      );
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel ||
+          (cancelToken?.isCancelled ?? false)) {
+        throw const DownloadInterrupt();
+      }
+      rethrow;
+    }
+    if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
     _absorbCookies(resp);
     final body = _decodeJson(resp, 'gtoken');
     final list = body['tokenlist'] as List?;
@@ -444,21 +473,32 @@ class EhClient {
   /// gdata 元数据请求。
   Future<GalleryMeta> _metadataViaGdata(
       int gid, String token, EhSite site) async {
-    final resp = await retry(
-      () async {
-        await limiter.acquire(cancelToken: cancelToken);
-        return _postApi(site, {
-          'method': 'gdata',
-          'gidlist': [
-            [gid, token],
-          ],
-          'namespace': 1,
-        });
-      },
-      maxAttempts: retryAttempts.clamp(1, 10),
-      retryIf: isTransientError,
-      cancelToken: cancelToken,
-    );
+    if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
+    final Response<dynamic> resp;
+    try {
+      resp = await retry(
+        () async {
+          await limiter.acquire(cancelToken: cancelToken);
+          return _postApi(site, {
+            'method': 'gdata',
+            'gidlist': [
+              [gid, token],
+            ],
+            'namespace': 1,
+          });
+        },
+        maxAttempts: retryAttempts.clamp(1, 10),
+        retryIf: isTransientError,
+        cancelToken: cancelToken,
+      );
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel ||
+          (cancelToken?.isCancelled ?? false)) {
+        throw const DownloadInterrupt();
+      }
+      rethrow;
+    }
+    if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
     _absorbCookies(resp);
     final body = _decodeJson(resp, 'gdata');
     final list = body['gmetadata'] as List? ?? const [];
@@ -571,9 +611,12 @@ class EhClient {
       if (currentUri == null || !isAllowedEhSiteUri(currentUri)) {
         throw EhApiException('请求地址不在 EH/EX HTTPS 白名单内: $current');
       }
-      if (rate != null) await rate.acquire(cancelToken: effectiveCancel);
+      if (effectiveCancel?.isCancelled ?? false) {
+        throw const DownloadInterrupt();
+      }
       final Response resp;
       try {
+        if (rate != null) await rate.acquire(cancelToken: effectiveCancel);
         resp = await withRequestCancellation(
           effectiveCancel,
           (token) => _dio.get(
@@ -583,9 +626,16 @@ class EhClient {
           ),
         );
       } on DioException catch (e) {
+        if (e.type == DioExceptionType.cancel ||
+            (effectiveCancel?.isCancelled ?? false)) {
+          throw const DownloadInterrupt();
+        }
         final converted = convertHttpError(e);
         if (converted != null) throw converted;
         rethrow;
+      }
+      if (effectiveCancel?.isCancelled ?? false) {
+        throw const DownloadInterrupt();
       }
       _absorbCookies(resp);
       final status = resp.statusCode ?? 0;
@@ -818,10 +868,20 @@ class EhClient {
   /// 固定 e-hentai.org 域名、复用当前会话 cookie 与限速器;
   /// 未登录/风控等失败返回 null(高亮为非必需功能)。
   Future<MyTags?> fetchMyTags() async {
+    if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
     try {
       final html = await _get('https://e-hentai.org/mytags');
       return MyTags.parse(html);
+    } on DownloadInterrupt {
+      rethrow;
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel ||
+          (cancelToken?.isCancelled ?? false)) {
+        throw const DownloadInterrupt();
+      }
+      return null;
     } on Exception {
+      if (cancelToken?.isCancelled ?? false) throw const DownloadInterrupt();
       return null;
     }
   }

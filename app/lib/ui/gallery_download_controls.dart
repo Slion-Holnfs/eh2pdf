@@ -283,193 +283,28 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
         const SingleActivator(LogicalKeyboardKey.enter, meta: true): () =>
             unawaited(_submit()),
       },
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          OverflowBar(
-            alignment: MainAxisAlignment.spaceBetween,
-            spacing: 8,
-            overflowSpacing: 6,
-            children: [
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _urlController,
-                builder: (_, value, _) {
-                  final parsed = value.text.trim().isEmpty
-                      ? null
-                      : VeneraLibrary.instance.parseGalleryInputs(
-                          widget.source,
-                          value.text,
-                        );
-                  final urlCount = parsed?.urls.length ?? 0;
-                  final errCount = parsed?.errors.length ?? 0;
-                  final hasErr = errCount > 0;
-                  final hasAny = urlCount > 0 || hasErr;
-                  return Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text('画廊地址或标识', style: theme.textTheme.titleMedium),
-                      if (hasAny)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: hasErr
-                                ? colors.errorContainer
-                                : colors.primaryContainer,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            hasErr
-                                ? '$urlCount 条有效 · $errCount 条有误'
-                                : '$urlCount 条',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: hasErr
-                                  ? colors.onErrorContainer
-                                  : colors.onPrimaryContainer,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                    ],
-                  );
-                },
-              ),
-              Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _urlController,
-                    builder: (_, value, _) => value.text.isEmpty
-                        ? const SizedBox.shrink()
-                        : IconButton(
-                            tooltip: '清空输入',
-                            icon: const Icon(Icons.clear_rounded, size: 18),
-                            onPressed: () {
-                              _urlController.clear();
-                              if (_inputError != null) {
-                                setState(() => _inputError = null);
-                              }
-                            },
-                          ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () => unawaited(_pasteClipboard()),
-                    icon: const Icon(Icons.content_paste_rounded, size: 15),
-                    label: const Text('粘贴'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          FieldBodyHitBoundary(
-            child: TextField(
-              key: const ValueKey('galleryUrlInput'),
-              controller: _urlController,
-              focusNode: _urlFocus,
-              minLines: 3,
-              maxLines: 6,
-              keyboardType: TextInputType.multiline,
-              textInputAction: TextInputAction.newline,
-              style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
-              onChanged: (_) {
-                if (_inputError != null) {
-                  setState(() => _inputError = null);
-                }
-              },
-              decoration: InputDecoration(
-                hintText:
-                    '输入 /g/ 画廊链接、/s/ 图页链接或 gid/token（如 123456/0123456789），每行一条',
-                hintMaxLines: 3,
-                helperText: '支持单条或批量提交，按 Ctrl/Cmd + Enter 快捷入队',
-                helperMaxLines: 2,
-                errorText: _inputError,
-                errorMaxLines: 4,
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          _buildChoiceSection(
-            context,
-            title: '下载方式',
-            labels: const {'direct': '直下', 'archive': '归档'},
-            value: mode,
-            onChanged: (v) => update(options.copyWith(mode: v)),
-            trailingText: modeRouteHint,
-          ),
-          ChoiceSectionTransition(
-            child: Column(
-              key: ValueKey(mode),
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (mode == 'direct') ...[
-                  const SizedBox(height: 12),
-                  _buildChoiceSection(
-                    context,
-                    title: '直下画质',
-                    labels: const {'resample': '重采样 1280px', 'original': '原图'},
-                    value: imageSize,
-                    onChanged: (v) => update(options.copyWith(imageSize: v)),
-                  ),
-                ],
-                if (mode == 'archive') ...[
-                  const SizedBox(height: 12),
-                  _buildChoiceSection(
-                    context,
-                    title: '归档来源',
-                    labels: const {'aah': 'AAH 节点', 'official': '官方'},
-                    value: archiveSource,
-                    onChanged: (v) =>
-                        update(options.copyWith(archiveSource: v)),
-                  ),
-                  const SizedBox(height: 14),
-                  ChoiceField<String>(
-                    key: ValueKey(('eh_dltype', dltype, archiveSource)),
-                    isExpanded: true,
-                    initialValue: dltype,
-                    decoration: InputDecoration(
-                      labelText: '归档画质',
-                      helperText: archiveSource == 'aah'
-                          ? '重采样模式需 AAH 节点返回对应画质链接，否则会失败'
-                          : null,
-                      helperMaxLines: 2,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 460;
+          final keysButton = OutlinedButton.icon(
+            key: const ValueKey('ehKeysButton'),
+            style: compact
+                ? OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
                     ),
-                    items: const [
-                      DropdownMenuItem(value: 'org', child: Text('原图归档')),
-                      DropdownMenuItem(value: 'res', child: Text('重采样归档')),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) {
-                        update(options.copyWith(dltype: v));
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  _buildArchiveConcurrencySection(context),
-                ],
-              ],
+                  )
+                : null,
+            onPressed: _openKeysPage,
+            icon: Icon(Icons.key_outlined, size: compact ? 16 : 17),
+            label: const Text(
+              '密钥管理',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              key: const ValueKey('ehKeysButton'),
-              onPressed: _openKeysPage,
-              icon: const Icon(Icons.key_outlined, size: 17),
-              label: const Text('密钥管理'),
-            ),
-          ),
-          const SizedBox(height: 14),
-          ValueListenableBuilder<TextEditingValue>(
+          );
+          final submitButton = ValueListenableBuilder<TextEditingValue>(
             valueListenable: _urlController,
             builder: (_, value, _) {
               final canSubmit = !_submitting && value.text.trim().isNotEmpty;
@@ -486,11 +321,237 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
                         ),
                       )
                     : const Icon(Icons.play_arrow_rounded),
-                label: Text(_submitting ? '正在入队…' : '加入下载队列'),
+                label: Text(
+                  _submitting ? '正在入队…' : '加入下载队列',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               );
             },
-          ),
-        ],
+          );
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _urlController,
+                      builder: (_, value, _) {
+                        final parsed = value.text.trim().isEmpty
+                            ? null
+                            : VeneraLibrary.instance.parseGalleryInputs(
+                                widget.source,
+                                value.text,
+                              );
+                        final urlCount = parsed?.urls.length ?? 0;
+                        final errCount = parsed?.errors.length ?? 0;
+                        final hasErr = errCount > 0;
+                        final hasAny = urlCount > 0 || hasErr;
+                        return Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              '画廊地址或标识',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (hasAny)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: hasErr
+                                      ? colors.errorContainer
+                                      : colors.primaryContainer,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  hasErr
+                                      ? '$urlCount 条有效 · $errCount 条有误'
+                                      : '$urlCount 条',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: hasErr
+                                        ? colors.onErrorContainer
+                                        : colors.onPrimaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _urlController,
+                    builder: (_, value, _) => value.text.isEmpty
+                        ? const SizedBox.shrink()
+                        : IconButton(
+                            tooltip: '清空输入',
+                            icon: const Icon(Icons.clear_rounded, size: 18),
+                            onPressed: () {
+                              _urlController.clear();
+                              if (_inputError != null) {
+                                setState(() => _inputError = null);
+                              }
+                            },
+                          ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => unawaited(_pasteClipboard()),
+                    icon: const Icon(Icons.content_paste_rounded, size: 16),
+                    label: const Text('粘贴'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              FieldBodyHitBoundary(
+                child: TextField(
+                  key: const ValueKey('galleryUrlInput'),
+                  controller: _urlController,
+                  focusNode: _urlFocus,
+                  minLines: compact ? 2 : 3,
+                  maxLines: compact ? 5 : 6,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                  onChanged: (_) {
+                    if (_inputError != null) {
+                      setState(() => _inputError = null);
+                    }
+                  },
+                  decoration: InputDecoration(
+                    hintText: compact
+                        ? '输入 /g/、/s/ 链接或 gid/token，每行一条'
+                        : '输入 /g/ 画廊链接、/s/ 图页链接或 gid/token（如 123456/0123456789），每行一条',
+                    hintMaxLines: compact ? 2 : 3,
+                    helperText: compact
+                        ? null
+                        : '支持单条或批量提交，按 Ctrl/Cmd + Enter 快捷入队',
+                    helperMaxLines: 2,
+                    errorText: _inputError,
+                    errorMaxLines: 4,
+                  ),
+                ),
+              ),
+              SizedBox(height: compact ? 10 : 12),
+              Container(
+                padding: EdgeInsets.all(compact ? 10 : 12),
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainer.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildChoiceSection(
+                      context,
+                      title: '下载方式',
+                      labels: const {'direct': '直下', 'archive': '归档'},
+                      value: mode,
+                      onChanged: (v) => update(options.copyWith(mode: v)),
+                      trailingText: modeRouteHint,
+                      compact: compact,
+                    ),
+                    ChoiceSectionTransition(
+                      child: Column(
+                        key: ValueKey(mode),
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (mode == 'direct') ...[
+                            SizedBox(height: compact ? 8 : 12),
+                            _buildChoiceSection(
+                              context,
+                              title: '直下画质',
+                              labels: const {
+                                'resample': '重采样 1280px',
+                                'original': '原图',
+                              },
+                              value: imageSize,
+                              onChanged: (v) =>
+                                  update(options.copyWith(imageSize: v)),
+                              compact: compact,
+                            ),
+                          ],
+                          if (mode == 'archive') ...[
+                            SizedBox(height: compact ? 8 : 12),
+                            _buildChoiceSection(
+                              context,
+                              title: '归档来源',
+                              labels: const {'aah': 'AAH 节点', 'official': '官方'},
+                              value: archiveSource,
+                              onChanged: (v) =>
+                                  update(options.copyWith(archiveSource: v)),
+                              compact: compact,
+                            ),
+                            SizedBox(height: compact ? 10 : 12),
+                            ChoiceField<String>(
+                              key: ValueKey(('eh_dltype', dltype, archiveSource)),
+                              isExpanded: true,
+                              initialValue: dltype,
+                              decoration: InputDecoration(
+                                labelText: '归档画质',
+                                helperText: archiveSource == 'aah'
+                                    ? '重采样模式需 AAH 节点返回对应画质链接，否则会失败'
+                                    : null,
+                                helperMaxLines: 2,
+                              ),
+                              items: const [
+                                DropdownMenuItem(
+                                  value: 'org',
+                                  child: Text('原图归档'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'res',
+                                  child: Text('重采样归档'),
+                                ),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) {
+                                  update(options.copyWith(dltype: v));
+                                }
+                              },
+                            ),
+                            SizedBox(height: compact ? 8 : 10),
+                            _buildArchiveConcurrencySection(context),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(height: compact ? 10 : 14),
+              if (constraints.maxWidth >= 280)
+                Row(
+                  children: [
+                    keysButton,
+                    const SizedBox(width: 8),
+                    Expanded(child: submitButton),
+                  ],
+                )
+              else
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    submitButton,
+                    const SizedBox(height: 8),
+                    keysButton,
+                  ],
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -694,6 +755,7 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
     required String value,
     required ValueChanged<String> onChanged,
     String? trailingText,
+    bool compact = false,
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -723,7 +785,7 @@ class _GalleryDownloadControlsState extends State<GalleryDownloadControls> {
             ],
           ],
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: compact ? 6 : 8),
         SegmentedButton<String>(
           segments: [
             for (final entry in labels.entries)

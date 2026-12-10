@@ -1,6 +1,48 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:test/test.dart';
+
+class _CancelAwareAdapter implements HttpClientAdapter {
+  _CancelAwareAdapter({this.holdUntilCancel = false, this.throwHttpOnCancel = false});
+
+  final bool holdUntilCancel;
+  final bool throwHttpOnCancel;
+  int requests = 0;
+  final started = Completer<void>();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests++;
+    if (!started.isCompleted) started.complete();
+    if (holdUntilCancel) {
+      final gate = Completer<void>();
+      cancelFuture?.then((_) {
+        if (!gate.isCompleted) gate.complete();
+      });
+      await gate.future;
+      if (throwHttpOnCancel) {
+        throw const HttpException('Connection cancelled');
+      }
+      throw DioException.requestCancelled(
+        requestOptions: options,
+        reason: 'paused',
+      );
+    }
+    return ResponseBody.fromString('', 200);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 /// 夹具按真实 EH 图页结构:#i6 内 4 个 div 锚点(f_shash/#/loadfail/原图),
 /// 原图 = loadfail 锚点父节点下一个兄弟里的 <a>(JHenTai 选择器语义)。
@@ -227,5 +269,55 @@ void main() {
     ''');
     final links = client.extractImagePageLinks(doc, 123456);
     expect(links, [("https://e-hentai.org/s/aaaaaaaaaa/123456-1", 1)]);
+  });
+
+  group('元数据解析取消语义', () {
+    test('已取消的 CancelToken 不会触发 metadata 或 fetchMyTags 网络请求，直接抛出 DownloadInterrupt',
+        () async {
+      final adapter = _CancelAwareAdapter();
+      final cancelToken = CancelToken()..cancel('paused');
+      final cancelledClient = EhClient(
+        session: EhSession(),
+        limiter: RateLimiter(minInterval: Duration.zero),
+        cancelToken: cancelToken,
+        retryAttempts: 1,
+        dio: Dio()..httpClientAdapter = adapter,
+      );
+      final parsed = parseUrl('https://e-hentai.org/g/123456/abcdef1234/')!;
+
+      await expectLater(
+        cancelledClient.metadata(parsed),
+        throwsA(isA<DownloadInterrupt>()),
+      );
+      await expectLater(
+        cancelledClient.fetchMyTags(),
+        throwsA(isA<DownloadInterrupt>()),
+      );
+      expect(adapter.requests, 0);
+    });
+
+    test('metadata 在途取消（含底层连接取消异常）会立即抛 DownloadInterrupt 且不触发重试',
+        () async {
+      final adapter = _CancelAwareAdapter(
+        holdUntilCancel: true,
+        throwHttpOnCancel: true,
+      );
+      final cancelToken = CancelToken();
+      final client = EhClient(
+        session: EhSession(),
+        limiter: RateLimiter(minInterval: Duration.zero),
+        cancelToken: cancelToken,
+        retryAttempts: 3,
+        dio: Dio()..httpClientAdapter = adapter,
+      );
+      final parsed = parseUrl('https://e-hentai.org/g/123456/abcdef1234/')!;
+
+      final future = client.metadata(parsed);
+      await adapter.started.future.timeout(const Duration(seconds: 2));
+      cancelToken.cancel('paused');
+
+      await expectLater(future, throwsA(isA<DownloadInterrupt>()));
+      expect(adapter.requests, 1);
+    });
   });
 }

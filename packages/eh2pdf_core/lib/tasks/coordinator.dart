@@ -413,6 +413,15 @@ class _TaskInterrupted extends DownloadInterrupt {
   final bool pause;
 }
 
+enum _ConfirmDecision { confirm, pause, cancel }
+
+typedef EhClientFactory = EhClient Function(
+  Account account,
+  EhSession session,
+  RateLimiter limiter,
+  CancelToken cancelToken,
+);
+
 class Coordinator {
   Coordinator({
     Config? config,
@@ -421,6 +430,7 @@ class Coordinator {
     String? jobsDir,
     this.sourceDownload,
     this.galleryAccount,
+    this.ehClientFactory,
     PdfConcurrency? pdfConcurrency,
   })  : _pdfConcurrency = pdfConcurrency ?? PdfConcurrency.current,
         config = config ?? Config.load(),
@@ -434,6 +444,7 @@ class Coordinator {
   Config config;
   final SourceDownload? sourceDownload;
   final Account Function(String, EhSite)? galleryAccount;
+  final EhClientFactory? ehClientFactory;
   final int? _concurrencyOverride;
   int get _maxConcurrency => (_concurrencyOverride ?? 0) > 0
       ? _concurrencyOverride!
@@ -446,7 +457,7 @@ class Coordinator {
   Iterable<ConvertTask> get _tasks => _tasksById.values;
   final _reservedOutputs = <String>{};
   final _events = StreamController<CoordinatorEvent>.broadcast();
-  final _pending = <String, Completer<bool>>{};
+  final _pending = <String, Completer<_ConfirmDecision>>{};
   final _busyAccounts = <String>{};
   final _cancelRequested = <String>{};
 
@@ -457,6 +468,7 @@ class Coordinator {
   /// taskId → 是否同时删除已下载文件(缓存图片与 PDF/CBZ 产物)。
   final _removeRequested = <String, ({bool cache, bool output})>{};
   final _pauseRequested = <String>{};
+  final _runningDownloads = <String>{};
   int _active = 0;
 
   /// taskId → 运行中下载任务的取消令牌:取消/暂停立即中止在途请求
@@ -634,7 +646,12 @@ class Coordinator {
     final t = taskById(taskId);
     if (t == null ||
         t.state != TaskState.awaitingConfirm ||
-        (t.stage == 'review_pages' || t.stage == 'pdf_password')) return false;
+        (t.stage == 'review_pages' || t.stage == 'pdf_password') ||
+        _pauseRequested.contains(taskId) ||
+        _cancelRequested.contains(taskId)) {
+      return false;
+    }
+    if (t.progressText == '已暂停') t.progressText = null;
     if (t.sourceRequest?.sourceName != null) {
       t.confirmed = true;
       t.state = TaskState.queued;
@@ -644,12 +661,14 @@ class Coordinator {
       _pump();
       return true;
     }
+    final pending = _pending.remove(taskId);
+    if (pending == null) return false;
     t.state = TaskState.running;
     t.confirmed = true; // 已确认:后续暂停/恢复不再要求二次确认
     t.updatedAt = DateTime.now();
     _emit(t);
     _persist(force: true);
-    _pending.remove(taskId)?.complete(true);
+    if (!pending.isCompleted) pending.complete(_ConfirmDecision.confirm);
     return true;
   }
 
@@ -663,7 +682,10 @@ class Coordinator {
       case TaskState.awaitingConfirm:
       case TaskState.paused:
         _pauseRequested.remove(taskId);
-        _pending.remove(taskId)?.complete(false);
+        final pending = _pending.remove(taskId);
+        if (pending != null && !pending.isCompleted) {
+          pending.complete(_ConfirmDecision.cancel);
+        }
         t.state = TaskState.cancelled;
         t.stage = 'cancelled';
         t.message = '已取消';
@@ -708,17 +730,24 @@ class Coordinator {
         _pump();
         return true;
       case TaskState.awaitingConfirm:
-        if (t.stage == 'review_pages' || t.stage == 'pdf_password') {
+        if (_cancelRequested.contains(taskId)) return false;
+        if (_pauseRequested.contains(taskId)) return true;
+        final pending = _pending.remove(taskId);
+        if (t.stage == 'review_pages' ||
+            t.stage == 'pdf_password' ||
+            pending == null) {
           _setPaused(t);
           return true;
         }
         _pauseRequested.add(taskId);
-        _pending.remove(taskId)?.complete(false);
+        if (!pending.isCompleted) pending.complete(_ConfirmDecision.pause);
         t.message = '暂停中...';
         _emit(t);
         return true;
       case TaskState.running:
         if (t.stage == 'building' ||
+            t.stage == 'packing' ||
+            t.stage == 'waiting_build' ||
             _buildQueue.any((item) => item.task.id == taskId)) {
           return false; // 封装支持取消/删除，不支持中间 PDF 状态续作。
         }
@@ -742,6 +771,7 @@ class Coordinator {
     _pauseRequested.remove(taskId);
     t.state = TaskState.queued;
     t.stage = 'queued';
+    if (t.progressText == '已暂停') t.progressText = null;
     t.message = '已恢复排队';
     _emit(t);
     _persist(force: true);
@@ -845,7 +875,10 @@ class Coordinator {
       unawaited(_deleteTaskFiles(t, deleteOutput: cleanup.output));
     }
     _pauseRequested.remove(taskId);
-    _pending.remove(taskId)?.complete(false);
+    final pending = _pending.remove(taskId);
+    if (pending != null && !pending.isCompleted) {
+      pending.complete(_ConfirmDecision.cancel);
+    }
     _tasksById.remove(t.id);
     unawaited(_releaseImport(t));
     _emitRemoved(taskId);
@@ -1008,7 +1041,9 @@ class Coordinator {
       // 并做账号级调度:目标账号全忙时跳过(任务保持排队等账号释放,
       // 不再占用下载槽空等 5 分钟超时)。
       for (final t in _tasks) {
-        if (t.state != TaskState.queued) continue;
+        if (t.state != TaskState.queued || _runningDownloads.contains(t.id)) {
+          continue;
+        }
         final parsed = t.parsed;
         if (parsed == null) {
           next = t;
@@ -1032,9 +1067,11 @@ class Coordinator {
       if (next == null) break;
       final task = next;
       _active++;
+      _runningDownloads.add(task.id);
       Diagnostics.forTask(task.id, () => _runDownload(task))
           .then((imagePaths) async {
         _active--;
+        _runningDownloads.remove(task.id);
         if (_disposed) return;
         if (imagePaths != null && identical(_tasksById[task.id], task)) {
           task.progressText = null;
@@ -1158,16 +1195,45 @@ class Coordinator {
     // 本轮运行的取消令牌:取消/暂停 → 立即中止在途请求(.part 保留续传)
     final token = CancelToken();
     _tokens[t.id] = token;
+    void releaseResources() {
+      ownedClient?.dio.close(force: true);
+      ownedClient = null;
+      if (identical(_tokens[t.id], token)) _tokens.remove(t.id);
+      final currentLease = leased;
+      if (currentLease != null) {
+        _busyAccounts.remove(currentLease.id);
+        leased = null;
+      }
+    }
+
+    void checkInterrupted() {
+      if (token.isCancelled ||
+          _disposed ||
+          _cancelRequested.contains(t.id) ||
+          _pauseRequested.contains(t.id)) {
+        throw const DownloadInterrupt();
+      }
+    }
+
     try {
       if (_cancelRequested.contains(t.id)) {
+        releaseResources();
         _finishCancelled(t);
         return null;
       }
       if (_pauseRequested.remove(t.id)) {
+        releaseResources();
         _setPaused(t);
         return null;
       }
+      final willParseMeta = t.parsed != null &&
+          t._pages.isEmpty &&
+          !(t.meta != null && t.confirmed && !t._needsMetadataRefresh);
       t.state = TaskState.running;
+      if (willParseMeta) {
+        t.stage = 'parsing';
+        if (t.progressText == '已暂停') t.progressText = null;
+      }
       // 保留暂停时的进度，直到下载器从实际落盘缓存重新上报。
       _emit(t);
 
@@ -1193,6 +1259,7 @@ class Coordinator {
         _emit(t);
         final local = t.localFolder == null ? null : await readLocalGallery(t.localFolder!);
         final pages = local?.pages ?? await _downloadFromSource(t, token);
+        checkInterrupted();
         if (pages.isEmpty && t.sourceRequest?.archiveId != null) {
           t.state = TaskState.done;
           t.stage = 'done';
@@ -1202,7 +1269,6 @@ class Coordinator {
           return null;
         }
         if (pages.isEmpty) throw StateError('没有可合成的图片');
-        if (token.isCancelled) throw const DownloadInterrupt();
         t.meta = local?.meta ?? GalleryMeta(
             gid: 0,
             token: '',
@@ -1221,47 +1287,56 @@ class Coordinator {
       }
       final site = t.parsed!.site;
       final galleryProfile = t.options.galleryProfileId;
+      final Account account;
       if (galleryProfile != null) {
         final resolve = galleryAccount ?? (throw StateError('此客户端未加载图源账号'));
-        leased = resolve(galleryProfile, site);
+        account = resolve(galleryProfile, site);
         if ((site == EhSite.exhentai ||
                 (t.options.mode == 'archive' &&
                     t.options.source == 'official')) &&
-            (leased.cookieHeader?.isNotEmpty != true ||
+            (account.cookieHeader?.isNotEmpty != true ||
                 (site == EhSite.exhentai &&
-                    leased.igneous?.isNotEmpty != true))) {
+                    account.igneous?.isNotEmpty != true))) {
           throw StateError('当前图源账号缺少访问该站点或归档的登录凭据');
         }
-        _busyAccounts.add(leased.id);
+        _busyAccounts.add(account.id);
+        leased = account;
       } else {
-        leased = await _leaseAccount(site, t.options.accountName,
-            isActive: () =>
-                !_cancelRequested.contains(t.id) &&
-                !_pauseRequested.contains(t.id));
+        account = await _leaseAccount(
+          site,
+          t.options.accountName,
+          cancelToken: token,
+          isActive: () =>
+              !_cancelRequested.contains(t.id) &&
+              !_pauseRequested.contains(t.id),
+        );
+        leased = account;
       }
+      checkInterrupted();
       final route =
-          config.settings.sourceNetwork(officialGalleryScript, leased.proxy);
+          config.settings.sourceNetwork(officialGalleryScript, account.proxy);
       final session = EhSession(
-        account: leased,
+        account: account,
         proxy: route.proxy,
         userAgent: config.settings.userAgent ?? EhSession.defaultUserAgent,
       );
       final limiter = RateLimiter(
         minInterval:
-            Duration(milliseconds: (leased.throttleSeconds * 1000).round()),
+            Duration(milliseconds: (account.throttleSeconds * 1000).round()),
       );
       final timeout = Duration(seconds: config.settings.timeoutSeconds);
-      final client = EhClient(
-        session: session,
-        limiter: limiter,
-        connectTimeout: timeout,
-        receiveTimeout: timeout,
-        retryAttempts: config.settings.retryAttempts,
-        cancelToken: token,
-        directDns: route.directDns,
-        ehViewerDirect: route.ehViewerDirect,
-        domainFronting: config.settings.domainFronting,
-      );
+      final client = ehClientFactory?.call(account, session, limiter, token) ??
+          EhClient(
+            session: session,
+            limiter: limiter,
+            connectTimeout: timeout,
+            receiveTimeout: timeout,
+            retryAttempts: config.settings.retryAttempts,
+            cancelToken: token,
+            directDns: route.directDns,
+            ehViewerDirect: route.ehViewerDirect,
+            domainFronting: config.settings.domainFronting,
+          );
       ownedClient = client;
       final delay = config.settings.pageDelayMilliseconds;
       final direct = DirectDownloader(
@@ -1294,11 +1369,19 @@ class Coordinator {
         meta = t.meta!;
       } else {
         t.stage = 'parsing';
+        t.progressText = null;
+        t.frac = null;
+        if (!t.confirmed) {
+          t.pageDone = 0;
+          t.pageTotal = 0;
+        }
         t.message = '解析图廊元数据...';
         _emit(t);
         final rawMeta = await client.metadata(t.parsed!);
+        checkInterrupted();
         // 标题语言偏好(移植自 JHenTai preferJapaneseTitle,默认日语原版)
-        final enriched = t.options.galleryBook?.mergeIntoGallery(rawMeta) ?? rawMeta;
+        final enriched =
+            t.options.galleryBook?.mergeIntoGallery(rawMeta) ?? rawMeta;
         meta = enriched.withDisplayTitle(config.settings.preferJapaneseTitle);
         t.meta = meta;
         t._needsMetadataRefresh = false;
@@ -1308,6 +1391,7 @@ class Coordinator {
       }
 
       if (t.options.requireConfirm && !t.confirmed) {
+        checkInterrupted();
         // 1.5 画廊页:封面(确认窗口展示)+ My Tags 样式(高亮);
         // 失败静默,均非必需。
         String? coverUrl;
@@ -1317,22 +1401,40 @@ class Coordinator {
               await client.galleryPageHtml(t.parsed!, meta.token, page: 0);
           coverUrl = EhClient.extractCoverUrl(coverHtml);
           tagStyles.addAll(EhClient.extractTagStyles(coverHtml));
-        } catch (_) {}
+        } on DownloadInterrupt {
+          rethrow;
+        } on DioException catch (e) {
+          if (e.type == DioExceptionType.cancel || token.isCancelled) {
+            throw const DownloadInterrupt();
+          }
+        } catch (_) {
+          checkInterrupted();
+        }
+        checkInterrupted();
 
         // 1.6 「我的标签」配置(移植 JHenTai my_tags_setting,按账号缓存):
         // 画廊页 taglist 不携带颜色时,用关注标签配置补高亮
         // (对应 JHenTai details_page_logic._addColor2WatchedTags)。
         final mtKey =
-            '${leased.id}/${sha256.convert(utf8.encode(leased.cookieHeader ?? ''))}';
+            '${account.id}/${sha256.convert(utf8.encode(account.cookieHeader ?? ''))}';
         final now = DateTime.now();
         final cachedTags = _myTagsCache[mtKey];
         MyTags? myTags;
         if (cachedTags != null && now.isBefore(cachedTags.until)) {
           myTags = cachedTags.tags;
-        } else if (leased.cookieHeader?.isNotEmpty == true) {
+        } else if (account.cookieHeader?.isNotEmpty == true) {
           try {
             myTags = await client.fetchMyTags();
-          } catch (_) {}
+          } on DownloadInterrupt {
+            rethrow;
+          } on DioException catch (e) {
+            if (e.type == DioExceptionType.cancel || token.isCancelled) {
+              throw const DownloadInterrupt();
+            }
+          } catch (_) {
+            checkInterrupted();
+          }
+          checkInterrupted();
           _myTagsCache.removeWhere((_, value) => !now.isBefore(value.until));
           _myTagsCache[mtKey] = (
             tags: myTags,
@@ -1342,8 +1444,17 @@ class Coordinator {
 
         // 2. 转前预览(广播 preview 事件;UI 可展示标题/标签/体积/封面)。
         // 是否显示预览仅由任务的「确认后开始」决定(设置页开关已移除)。
-        final tagDb = await _tagDb();
-        if (token.isCancelled || _disposed) throw const DownloadInterrupt();
+        checkInterrupted();
+        final tagDb = await Future.any<TagDb?>([
+          _tagDb(),
+          token.whenCancel.then<TagDb?>((_) => null),
+        ]);
+        checkInterrupted();
+        t.state = TaskState.awaitingConfirm;
+        t.stage = 'preview';
+        t.message = '等待确认';
+        final pending = Completer<_ConfirmDecision>();
+        _pending[t.id] = pending;
         _events.add(CoordinatorEvent(
           'preview',
           taskId: t.id,
@@ -1358,21 +1469,26 @@ class Coordinator {
                     : t.options.imageSize),
           },
         ));
-        t.state = TaskState.awaitingConfirm;
-        t.stage = 'preview';
-        t.message = '等待确认';
-        _emit(t);
-        _persist(force: true);
-        final pending = Completer<bool>();
-        _pending[t.id] = pending;
-        final ok = await pending.future;
-        _pending.remove(t.id);
-        if (!ok) {
+        if (t.state == TaskState.awaitingConfirm && !pending.isCompleted) {
+          _emit(t);
+          _persist(force: true);
+        }
+        final decision = await pending.future;
+        if (identical(_pending[t.id], pending)) _pending.remove(t.id);
+        if (decision != _ConfirmDecision.confirm) {
+          releaseResources();
           if (identical(_tasksById[t.id], t)) {
-            if (_pauseRequested.remove(t.id) &&
-                t.state != TaskState.cancelled) {
-              _setPaused(t);
-            } else if (t.state != TaskState.cancelled) {
+            if (decision == _ConfirmDecision.pause) {
+              if (_cancelRequested.contains(t.id)) {
+                _finishCancelled(t);
+              } else if (t.state != TaskState.cancelled &&
+                  t.state != TaskState.paused) {
+                _setPaused(t);
+              } else {
+                _pauseRequested.remove(t.id);
+              }
+            } else if (_cancelRequested.contains(t.id) ||
+                t.state == TaskState.awaitingConfirm) {
               _finishCancelled(t);
             }
           }
@@ -1381,19 +1497,22 @@ class Coordinator {
         t.state = TaskState.running;
         _emit(t);
       }
-      // 已确认过(或无需确认):暂停/恢复、应用重启后不再二次确认
-      t.confirmed = true;
       if (_cancelRequested.contains(t.id)) {
+        releaseResources();
         _finishCancelled(t);
         return null;
       }
       if (_pauseRequested.remove(t.id)) {
+        releaseResources();
         _setPaused(t);
         return null;
       }
+      // 已确认过(或无需确认):暂停/恢复、应用重启后不再二次确认
+      t.confirmed = true;
 
       // 3. 下载
       t.stage = 'downloading';
+      if (t.progressText == '已暂停') t.progressText = null;
       t.message = '下载中...';
       _emit(t);
       var latestPageText = '';
@@ -1449,6 +1568,7 @@ class Coordinator {
       t.progressText = '下载完成';
       _emit(t);
       if (_cancelRequested.contains(t.id)) {
+        releaseResources();
         _finishCancelled(t);
         return null;
       }
@@ -1456,6 +1576,7 @@ class Coordinator {
       // 下一个排队任务可立即开始下载(不再被本地 PDF 组装阻塞)。
       return result.imagePaths;
     } on _TaskInterrupted catch (e) {
+      releaseResources();
       // 下载循环内发出的取消/暂停信号(页面粒度兜底)
       if (e.pause) {
         _setPaused(t);
@@ -1463,8 +1584,11 @@ class Coordinator {
         _finishCancelled(t);
       }
     } on ArchiveResumeException catch (e, st) {
+      releaseResources();
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
+      } else if (_pauseRequested.contains(t.id)) {
+        _setPaused(t);
       } else {
         Diagnostics.log('warning', 'download', '归档下载暂停，等待续传',
             error: e, stackTrace: st);
@@ -1475,6 +1599,7 @@ class Coordinator {
         _persist(force: true);
       }
     } on DownloadInterrupt {
+      releaseResources();
       // CancelToken 中止在途请求 → 按当前请求标志立即收尾(.part 保留)
       if (_cancelRequested.contains(t.id)) {
         _finishCancelled(t);
@@ -1484,19 +1609,41 @@ class Coordinator {
         _finishCancelled(t);
       }
     } on EHSiteException catch (e, st) {
-      // 站点级错误(移植自 JHenTai _pauseOnSiteError 语义)
-      if (e.shouldPauseAllDownloadTasks) _pauseOthers(t.id);
-      _fail(t, e.message, st);
-    } on EHParseException catch (e, st) {
-      if (e.shouldPauseAllDownloadTasks) _pauseOthers(t.id);
-      _fail(t, e.message, st);
-    } on EHImageException catch (e, st) {
-      // 图片错误页(peakHours/exceedLimit 等),按 operation 建议处理
-      if (e.operation == EHImageExceptionAfterOperation.pauseAll) {
-        _pauseOthers(t.id);
+      releaseResources();
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t);
+      } else if (_pauseRequested.contains(t.id)) {
+        _setPaused(t);
+      } else {
+        // 站点级错误(移植自 JHenTai _pauseOnSiteError 语义)
+        if (e.shouldPauseAllDownloadTasks) _pauseOthers(t.id);
+        _fail(t, e.message, st);
       }
-      _fail(t, e.message, st);
+    } on EHParseException catch (e, st) {
+      releaseResources();
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t);
+      } else if (_pauseRequested.contains(t.id)) {
+        _setPaused(t);
+      } else {
+        if (e.shouldPauseAllDownloadTasks) _pauseOthers(t.id);
+        _fail(t, e.message, st);
+      }
+    } on EHImageException catch (e, st) {
+      releaseResources();
+      if (_cancelRequested.contains(t.id)) {
+        _finishCancelled(t);
+      } else if (_pauseRequested.contains(t.id)) {
+        _setPaused(t);
+      } else {
+        // 图片错误页(peakHours/exceedLimit 等),按 operation 建议处理
+        if (e.operation == EHImageExceptionAfterOperation.pauseAll) {
+          _pauseOthers(t.id);
+        }
+        _fail(t, e.message, st);
+      }
     } catch (e, st) {
+      releaseResources();
       if (_cancelRequested.remove(t.id)) {
         _finishCancelled(t);
       } else if (_pauseRequested.remove(t.id)) {
@@ -1505,9 +1652,7 @@ class Coordinator {
         _fail(t, '$e', st, cause: e);
       }
     } finally {
-      ownedClient?.dio.close(force: true);
-      _tokens.remove(t.id);
-      if (leased != null) _busyAccounts.remove(leased.id);
+      releaseResources();
     }
     // catch 分支已就地收尾状态,正常返回 null
     return null;
@@ -1726,11 +1871,16 @@ class Coordinator {
   /// 租借账号:按站点过滤(exhentai 需 igneous/已探明权限),轮询空闲账号;
   /// 全部被占时等待释放(500ms 轮询,最长 5 分钟)。
   /// [isActive] 为 false(任务被取消/暂停)时立即中断等待。
-  Future<Account> _leaseAccount(EhSite site, String? name,
-      {bool Function()? isActive}) async {
+  Future<Account> _leaseAccount(
+    EhSite site,
+    String? name, {
+    CancelToken? cancelToken,
+    bool Function()? isActive,
+  }) async {
     final deadline = DateTime.now().add(const Duration(minutes: 5));
     while (true) {
-      if (isActive != null && !isActive()) {
+      if ((cancelToken?.isCancelled ?? false) ||
+          (isActive != null && !isActive())) {
         throw const DownloadInterrupt(); // 取消/暂停立即生效
       }
       final candidates = _accountCandidates(site, name);
@@ -1750,7 +1900,22 @@ class Coordinator {
       if (DateTime.now().isAfter(deadline)) {
         throw StateError('所有账号均被其他任务占用,等待超时');
       }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (cancelToken == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      } else {
+        final done = Completer<void>();
+        final timer = Timer(const Duration(milliseconds: 500), () {
+          if (!done.isCompleted) done.complete();
+        });
+        try {
+          await Future.any<void>([
+            done.future,
+            cancelToken.whenCancel.then<void>((_) {}),
+          ]);
+        } finally {
+          timer.cancel();
+        }
+      }
     }
   }
 
@@ -1955,6 +2120,8 @@ class Coordinator {
 
   void _fail(ConvertTask t, String message, StackTrace stack, {Object? cause}) {
     final stage = t.stage;
+    _cancelRequested.remove(t.id);
+    _pauseRequested.remove(t.id);
     t.state = TaskState.failed;
     t.stage = 'failed';
     t.error = message;
@@ -2078,7 +2245,7 @@ class Coordinator {
   Future<void> dispose() async {
     _disposed = true;
     for (final pending in _pending.values) {
-      if (!pending.isCompleted) pending.complete(false);
+      if (!pending.isCompleted) pending.complete(_ConfirmDecision.cancel);
     }
     for (final token in [..._tokens.values, ..._packTokens.values]) {
       token.cancel('shutdown');

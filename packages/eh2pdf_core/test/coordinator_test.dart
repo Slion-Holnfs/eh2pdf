@@ -1,11 +1,131 @@
 import 'vault_fixture.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+class _MetadataPauseAdapter implements HttpClientAdapter {
+  _MetadataPauseAdapter({
+    this.pauseOn = 'gdata',
+    this.onHeld,
+  });
+
+  final String pauseOn;
+  final void Function()? onHeld;
+
+  int gdataCalls = 0;
+  int galleryHtmlCalls = 0;
+  int myTagsCalls = 0;
+  bool _heldOnce = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final uri = options.uri;
+    if (uri.path == '/api.php') {
+      gdataCalls++;
+      if (pauseOn == 'gdata' && !_heldOnce) {
+        _heldOnce = true;
+        onHeld?.call();
+        final gate = Completer<void>();
+        cancelFuture?.then((_) {
+          if (!gate.isCompleted) gate.complete();
+        });
+        await gate.future;
+        throw DioException.requestCancelled(
+          requestOptions: options,
+          reason: 'paused',
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode({
+          'gmetadata': [
+            {
+              'gid': 123456,
+              'token': 'abcdef1234',
+              'title': 'Sample Gallery',
+              'title_jpn': 'サンプル画廊',
+              'category': 'Doujinshi',
+              'thumb': 'https://ehgt.org/t/01/02/sample.jpg',
+              'uploader': 'tester',
+              'posted': '1700000000',
+              'filecount': '12',
+              'filesize': 102400,
+              'rating': '4.50',
+              'tags': ['artist:demo', 'language:chinese'],
+            }
+          ]
+        }),
+        200,
+      );
+    }
+    if (uri.path.startsWith('/g/')) {
+      galleryHtmlCalls++;
+      if (pauseOn == 'cover' && !_heldOnce) {
+        _heldOnce = true;
+        onHeld?.call();
+        final gate = Completer<void>();
+        cancelFuture?.then((_) {
+          if (!gate.isCompleted) gate.complete();
+        });
+        await gate.future;
+        throw DioException.requestCancelled(
+          requestOptions: options,
+          reason: 'paused',
+        );
+      }
+      return ResponseBody.fromString(
+        '<html><div id="gd1"><img src="https://ehgt.org/t/01/02/cover.jpg"/></div></html>',
+        200,
+      );
+    }
+    if (uri.path == '/mytags') {
+      myTagsCalls++;
+      if (pauseOn == 'mytags' && !_heldOnce) {
+        _heldOnce = true;
+        onHeld?.call();
+        final gate = Completer<void>();
+        cancelFuture?.then((_) {
+          if (!gate.isCompleted) gate.complete();
+        });
+        await gate.future;
+        throw DioException.requestCancelled(
+          requestOptions: options,
+          reason: 'paused',
+        );
+      }
+      return ResponseBody.fromString(
+        '''
+        <html><body>
+          <input type="checkbox" id="tagset_enable" checked="checked"/>
+          <input type="text" id="tagcolor" value="#123456"/>
+          <div id="usertags_outer">
+            <div id="usertag_1">
+              <div id="tagpreview_1" class="gt" title="artist:demo"></div>
+              <input type="checkbox" id="tagwatch_1" checked="checked"/>
+              <input type="text" id="tagcolor_1" value="#abcdef"/>
+            </div>
+          </div>
+        </body></html>
+        ''',
+        200,
+      );
+    }
+    return ResponseBody.fromString('', 404);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 void main() {
   useTestVault();
@@ -826,6 +946,294 @@ void main() {
         }
         expect(gallery.existsSync(), isFalse);
         expect(outer.existsSync(), isFalse);
+      } finally {
+        Config.dirOverride = oldOverride;
+      }
+    });
+
+    test('解析元数据阶段暂停后再继续，可正常完成解析且不残留“已暂停”文案', () async {
+      final oldOverride = Config.dirOverride;
+      Config.dirOverride = tmp.path;
+      try {
+        // 预先写入本地标签库缓存（tagdb.json），避免 _tagDb() 触发真实网络请求
+        await const TagDb(
+          namespaces: {'artist': '作者'},
+          tags: {'artist:demo': '示例'},
+          version: 'test',
+        ).save(Config.dataDirPath);
+
+        final held = Completer<void>();
+        final adapter = _MetadataPauseAdapter(
+          pauseOn: 'gdata',
+          onHeld: () {
+            if (!held.isCompleted) held.complete();
+          },
+        );
+        const testAccount = Account(
+          id: 'acc-1',
+          name: 'test',
+          ipbMemberId: '1',
+          ipbPassHash: 'hash',
+          throttleSeconds: 0,
+        );
+        final c = Coordinator(
+          config: const Config(accounts: [testAccount]),
+          maxConcurrency: 1,
+          persistJobs: false,
+          jobsDir: tmp.path,
+          ehClientFactory: (_, session, limiter, cancelToken) => EhClient(
+            session: session,
+            limiter: limiter,
+            cancelToken: cancelToken,
+            retryAttempts: 1,
+            dio: Dio()..httpClientAdapter = adapter,
+          ),
+        );
+        addTearDown(c.dispose);
+
+        final progressAfterResume = <String?>[];
+        var resumed = false;
+        final previewReady = Completer<CoordinatorEvent>();
+        final pausedReady = Completer<void>();
+        final sub = c.events.listen((event) {
+          final taskMap = event.data?['task'] as Map<String, dynamic>?;
+          if (event.type == 'task' && taskMap != null) {
+            if (taskMap['state'] == 'paused' && !pausedReady.isCompleted) {
+              pausedReady.complete();
+            }
+            if (resumed && taskMap['state'] == 'running') {
+              progressAfterResume.add(taskMap['progress_text'] as String?);
+            }
+          }
+          if (event.type == 'preview' && !previewReady.isCompleted) {
+            previewReady.complete(event);
+          }
+        });
+        addTearDown(sub.cancel);
+
+        final task = c.submit(
+          'https://e-hentai.org/g/123456/abcdef1234/',
+          const ConvertOptions(requireConfirm: true),
+        );
+        await held.future.timeout(const Duration(seconds: 5));
+        expect(task.stage, 'parsing');
+        expect(c.pause(task.id), isTrue);
+        await pausedReady.future.timeout(const Duration(seconds: 5));
+        expect(task.state, TaskState.paused);
+
+        resumed = true;
+        expect(c.resume(task.id), isTrue);
+        expect(task.progressText, isNot('已暂停'));
+        final previewEvent =
+            await previewReady.future.timeout(const Duration(seconds: 5));
+        expect(previewEvent.data?['preview']?['title'], 'サンプル画廊');
+        expect(task.state, TaskState.awaitingConfirm);
+        expect(task.stage, 'preview');
+        expect(progressAfterResume, everyElement(isNot('已暂停')));
+        expect(adapter.gdataCalls, 2);
+      } finally {
+        Config.dirOverride = oldOverride;
+      }
+    });
+
+    test('在解析后半段（封面/MyTags）点击暂停会立即中止且不污染 MyTags 缓存，恢复后正常预览',
+        () async {
+      final oldOverride = Config.dirOverride;
+      Config.dirOverride = tmp.path;
+      try {
+        await const TagDb(
+          namespaces: {'artist': '作者'},
+          tags: {'artist:demo': '示例'},
+          version: 'test',
+        ).save(Config.dataDirPath);
+
+        final held = Completer<void>();
+        final adapter = _MetadataPauseAdapter(
+          pauseOn: 'mytags',
+          onHeld: () {
+            if (!held.isCompleted) held.complete();
+          },
+        );
+        const testAccount = Account(
+          id: 'acc-2',
+          name: 'test2',
+          ipbMemberId: '1',
+          ipbPassHash: 'hash',
+          throttleSeconds: 0,
+        );
+        final c = Coordinator(
+          config: const Config(accounts: [testAccount]),
+          maxConcurrency: 2,
+          persistJobs: false,
+          jobsDir: tmp.path,
+          ehClientFactory: (_, session, limiter, cancelToken) => EhClient(
+            session: session,
+            limiter: limiter,
+            cancelToken: cancelToken,
+            retryAttempts: 1,
+            dio: Dio()..httpClientAdapter = adapter,
+          ),
+        );
+        addTearDown(c.dispose);
+
+        final previewReady = Completer<CoordinatorEvent>();
+        var autoResumed = false;
+        final sub = c.events.listen((event) {
+          final taskMap = event.data?['task'] as Map<String, dynamic>?;
+          // 模拟收到 paused 事件时同步立刻恢复，验证不会双跑或破坏令牌/租约
+          if (!autoResumed &&
+              event.type == 'task' &&
+              taskMap?['state'] == 'paused') {
+            autoResumed = true;
+            c.resume(event.taskId!);
+          }
+          if (event.type == 'preview' && !previewReady.isCompleted) {
+            previewReady.complete(event);
+          }
+        });
+        addTearDown(sub.cancel);
+
+        final task = c.submit(
+          'https://e-hentai.org/g/123456/abcdef1234/',
+          const ConvertOptions(requireConfirm: true),
+        );
+        await held.future.timeout(const Duration(seconds: 5));
+        expect(c.pause(task.id), isTrue);
+
+        final previewEvent =
+            await previewReady.future.timeout(const Duration(seconds: 5));
+        expect(autoResumed, isTrue);
+        expect(task.state, TaskState.awaitingConfirm);
+        // 第一次 mytags 被取消不应写入 null 缓存，恢复后会重新请求并命中真实样式
+        expect(adapter.myTagsCalls, 2);
+        final tags = (previewEvent.data?['preview']?['tags'] as List?) ?? [];
+        expect(tags, isNotEmpty);
+        final artistTag = tags
+            .cast<Map>()
+            .firstWhere((tag) => tag['ns'] == 'artist' && tag['tag'] == 'demo');
+        expect(artistTag['background'], '#abcdef');
+      } finally {
+        Config.dirOverride = oldOverride;
+      }
+    });
+
+    test('图源任务在待确认预览态点击暂停立即进入 paused，恢复后可重新确认', () async {
+      final c = Coordinator(
+        config: const Config(),
+        maxConcurrency: 1,
+        persistJobs: false,
+        jobsDir: tmp.path,
+      );
+      addTearDown(c.dispose);
+
+      final task = c.submitSource(
+        const SourceRequest(
+          key: 'demo',
+          sourceName: 'Demo',
+          version: '1',
+          scriptUrl: 'https://example.test/demo.js',
+          profileId: 'default',
+          comicId: 'c1',
+          title: 'Demo Book',
+        ),
+        const ConvertOptions(requireConfirm: true),
+      );
+      for (var i = 0; i < 40 && task.state != TaskState.awaitingConfirm; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(task.state, TaskState.awaitingConfirm);
+      expect(c.pause(task.id), isTrue);
+      expect(task.state, TaskState.paused);
+      expect(c.resume(task.id), isTrue);
+      for (var i = 0; i < 40 && task.state != TaskState.awaitingConfirm; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(task.state, TaskState.awaitingConfirm);
+    });
+
+    test('画廊预览待确认态重复点击暂停或取消后立刻重试不会误取消任务', () async {
+      final oldOverride = Config.dirOverride;
+      Config.dirOverride = tmp.path;
+      try {
+        await const TagDb(
+          namespaces: {'artist': '作者'},
+          tags: {'artist:demo': '示例'},
+          version: 'test',
+        ).save(Config.dataDirPath);
+
+        final adapter = _MetadataPauseAdapter(pauseOn: 'none');
+        const testAccount = Account(
+          id: 'venera:ehentai:default',
+          name: 'profile-test',
+          ipbMemberId: '1',
+          ipbPassHash: 'hash',
+          throttleSeconds: 0,
+        );
+        final c = Coordinator(
+          config: const Config(),
+          maxConcurrency: 1,
+          persistJobs: false,
+          jobsDir: tmp.path,
+          galleryAccount: (_, _) => testAccount,
+          ehClientFactory: (_, session, limiter, cancelToken) => EhClient(
+            session: session,
+            limiter: limiter,
+            cancelToken: cancelToken,
+            retryAttempts: 1,
+            dio: Dio()..httpClientAdapter = adapter,
+          ),
+        );
+        addTearDown(c.dispose);
+
+        final task = c.submit(
+          'https://e-hentai.org/g/123456/abcdef1234/',
+          const ConvertOptions(
+            requireConfirm: true,
+            galleryProfileId: 'default',
+          ),
+        );
+        for (var i = 0; i < 80 && task.state != TaskState.awaitingConfirm; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(task.state, TaskState.awaitingConfirm);
+
+        // 连续两次暂停（模拟连点或 pauseAll）与紧随的 confirm 竞态都不应误取消任务
+        expect(c.pause(task.id), isTrue);
+        expect(c.pause(task.id), isTrue);
+        expect(c.confirm(task.id), isFalse);
+        for (var i = 0; i < 40 && task.state != TaskState.paused; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(task.state, TaskState.paused);
+
+        // 恢复后应重新解析元数据并再次进入待确认，不闪现下载中阶段
+        final runningStages = <String>[];
+        final sub = c.events.listen((event) {
+          final taskMap = event.data?['task'] as Map<String, dynamic>?;
+          if (event.type == 'task' &&
+              taskMap?['id'] == task.id &&
+              taskMap?['state'] == 'running') {
+            runningStages.add(taskMap?['stage'] as String? ?? '');
+          }
+        });
+        addTearDown(sub.cancel);
+
+        expect(c.resume(task.id), isTrue);
+        for (var i = 0; i < 80 && task.state != TaskState.awaitingConfirm; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(task.state, TaskState.awaitingConfirm);
+        expect(runningStages, isNotEmpty);
+        expect(runningStages, everyElement('parsing'));
+
+        // 待确认态取消后同步立刻重试，不应被旧 pending 回调误取消
+        expect(c.cancel(task.id), isTrue);
+        expect(task.state, TaskState.cancelled);
+        expect(c.retryTask(task.id), isTrue);
+        for (var i = 0; i < 80 && task.state != TaskState.awaitingConfirm; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(task.state, TaskState.awaitingConfirm);
       } finally {
         Config.dirOverride = oldOverride;
       }

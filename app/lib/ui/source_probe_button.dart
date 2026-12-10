@@ -6,10 +6,12 @@ class _SourceProbeButton extends StatefulWidget {
     super.key,
     required this.source,
     this.account = false,
+    this.compact = false,
   });
 
   final VeneraSource source;
   final bool account;
+  final bool compact;
 
   @override
   State<_SourceProbeButton> createState() => _SourceProbeButtonState();
@@ -188,6 +190,17 @@ class _SourceProbeButtonState extends State<_SourceProbeButton> {
         Tooltip(
           message: _probing ? '正在$buttonLabel' : buttonLabel,
           child: OutlinedButton.icon(
+            style: widget.compact
+                ? OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                    side: BorderSide(
+                      color: cs.outlineVariant.withValues(alpha: 0.75),
+                    ),
+                  )
+                : null,
             onPressed: _probing ? null : _runProbe,
             icon: _probing
                 ? const SizedBox(
@@ -199,6 +212,7 @@ class _SourceProbeButtonState extends State<_SourceProbeButton> {
                     widget.account
                         ? Icons.verified_user_outlined
                         : Icons.network_check,
+                    size: widget.compact ? 16 : null,
                   ),
             label: Text(
               buttonLabel,

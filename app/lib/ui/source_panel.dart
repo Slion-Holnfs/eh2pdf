@@ -199,7 +199,7 @@ bool _isSecretField(String name, {Iterable<String> allFields = const []}) =>
 enum _SourcePanelMode { home, search, favorites }
 
 class SourcePanel extends StatefulWidget {
-  const SourcePanel({super.key, required this.source})
+  const SourcePanel({super.key, required this.source, this.embedded = false})
     : _mode = _SourcePanelMode.home,
       _initialHasLogin = false;
 
@@ -207,9 +207,10 @@ class SourcePanel extends StatefulWidget {
     required this.source,
     required this._mode,
     required this._initialHasLogin,
-  });
+  }) : embedded = false;
 
   final VeneraSource source;
+  final bool embedded;
   final _SourcePanelMode _mode;
   final bool _initialHasLogin;
 
@@ -1038,30 +1039,63 @@ class _SourcePanelState extends State<SourcePanel> {
   Widget _buildHomeCard(ThemeData theme) {
     final cs = theme.colorScheme;
     final caps = _caps;
-    return Container(
-      decoration: BoxDecoration(
-        color: cs.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: cs.outlineVariant),
-      ),
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildHomeHeader(theme),
-          const SizedBox(height: 10),
-          if (_capsLoading && caps == null)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 20),
-              child: Center(child: CircularProgressIndicator(strokeWidth: 2.5)),
-            )
-          else if (_capsError != null && caps == null)
-            _buildErrorBox(theme, _capsError!, onRetry: _refreshStatus)
-          else if (caps != null)
-            _buildHomeBody(theme, caps),
-        ],
-      ),
+    final hasBodyDivider =
+        caps != null &&
+        (_activeSource.isEhGallery || _availableDirectTabs(caps).isNotEmpty);
+
+    return LayoutBuilder(
+      builder: (_, constraints) {
+        final compact = constraints.maxWidth < 460;
+        final content = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildHomeHeader(theme, compact: compact),
+            if (_capsLoading && caps == null)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 18),
+                child: Center(
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                ),
+              )
+            else if (_capsError != null && caps == null) ...[
+              const SizedBox(height: 10),
+              _buildErrorBox(theme, _capsError!, onRetry: _refreshStatus),
+            ] else if (caps != null) ...[
+              if (hasBodyDivider)
+                Padding(
+                  padding: EdgeInsets.symmetric(vertical: compact ? 10 : 14),
+                  child: Divider(
+                    height: 1,
+                    color: cs.outlineVariant.withValues(alpha: 0.7),
+                  ),
+                )
+              else
+                SizedBox(height: compact ? 8 : 12),
+              _buildHomeBody(theme, caps),
+            ],
+          ],
+        );
+
+        if (widget.embedded) {
+          return Padding(
+            padding: compact
+                ? const EdgeInsets.fromLTRB(12, 10, 12, 12)
+                : const EdgeInsets.all(16),
+            child: content,
+          );
+        }
+
+        return Container(
+          decoration: BoxDecoration(
+            color: cs.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: cs.outlineVariant),
+          ),
+          padding: EdgeInsets.all(compact ? 12 : 14),
+          child: content,
+        );
+      },
     );
   }
 
@@ -1074,16 +1108,73 @@ class _SourcePanelState extends State<SourcePanel> {
         _hasLoginCapability(caps);
   }
 
-  Widget _buildHomeHeader(ThemeData theme) {
+  Widget _buildHomeHeader(ThemeData theme, {required bool compact}) {
+    final cs = theme.colorScheme;
     final caps = _caps;
     final busy = _capsLoading || _qualityBusy;
     final refreshButton = caps != null
         ? IconButton(
             tooltip: '刷新图源状态',
             onPressed: busy ? null : _refreshStatus,
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded),
           )
         : null;
+    final hasSearch = caps != null && caps.search;
+    final hasFavorites = caps != null && caps.favorites;
+    final hasBrowse = hasSearch || hasFavorites;
+    final hasQuality =
+        caps != null &&
+        caps.quality != null &&
+        caps.quality!.options.isNotEmpty;
+    final gap = compact ? 8.0 : 10.0;
+    final secondaryStyle = compact
+        ? OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.75)),
+          )
+        : null;
+
+    final searchButton = hasSearch
+        ? FilledButton.tonalIcon(
+            onPressed: busy
+                ? null
+                : () => _openBrowsePage(_SourcePanelMode.search),
+            icon: const Icon(Icons.search_rounded),
+            label: const Text('搜索'),
+          )
+        : null;
+    final favoritesButton = hasFavorites
+        ? FilledButton.tonalIcon(
+            onPressed: busy
+                ? null
+                : () => _openBrowsePage(_SourcePanelMode.favorites),
+            icon: const Icon(Icons.bookmarks_outlined),
+            label: const Text('收藏夹'),
+          )
+        : null;
+
+    final secondaryTools = <Widget>[
+      if (caps != null && _hasLoginCapability(caps))
+        OutlinedButton.icon(
+          style: secondaryStyle,
+          onPressed: busy ? null : _openAccountsPage,
+          icon: Icon(
+            Icons.manage_accounts_outlined,
+            size: compact ? 16 : null,
+          ),
+          label: const Text('账号管理'),
+        ),
+      if (caps != null && caps.settings)
+        OutlinedButton.icon(
+          style: secondaryStyle,
+          onPressed: busy ? null : _openSettings,
+          icon: Icon(Icons.tune_rounded, size: compact ? 16 : null),
+          label: const Text('图源设置'),
+        ),
+      _SourceProbeButton(source: _activeSource, compact: compact),
+      if (!_showAccountsEntry && refreshButton != null) refreshButton,
+    ];
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1100,49 +1191,47 @@ class _SourcePanelState extends State<SourcePanel> {
               ?refreshButton,
             ],
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: gap),
+        ],
+        if (hasBrowse) ...[
+          if (compact)
+            Row(
+              children: [
+                if (searchButton != null) Expanded(child: searchButton),
+                if (searchButton != null && favoritesButton != null)
+                  const SizedBox(width: 8),
+                if (favoritesButton != null) Expanded(child: favoritesButton),
+              ],
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [?searchButton, ?favoritesButton],
+            ),
+          SizedBox(height: gap),
         ],
         Wrap(
-          spacing: 8,
-          runSpacing: 8,
+          spacing: compact ? 6 : 8,
+          runSpacing: compact ? 6 : 8,
           crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (caps != null && caps.search)
-              FilledButton.tonalIcon(
-                onPressed: busy
-                    ? null
-                    : () => _openBrowsePage(_SourcePanelMode.search),
-                icon: const Icon(Icons.search),
-                label: const Text('搜索'),
-              ),
-            if (caps != null && caps.favorites)
-              FilledButton.tonalIcon(
-                onPressed: busy
-                    ? null
-                    : () => _openBrowsePage(_SourcePanelMode.favorites),
-                icon: const Icon(Icons.bookmarks_outlined),
-                label: const Text('收藏夹'),
-              ),
-            if (caps != null && _hasLoginCapability(caps))
-              OutlinedButton.icon(
-                onPressed: busy ? null : _openAccountsPage,
-                icon: const Icon(Icons.manage_accounts_outlined),
-                label: const Text('账号管理'),
-              ),
-            if (caps != null && caps.settings)
-              OutlinedButton.icon(
-                onPressed: busy ? null : _openSettings,
-                icon: const Icon(Icons.tune),
-                label: const Text('图源设置'),
-              ),
-            if (caps != null &&
-                caps.quality != null &&
-                caps.quality!.options.isNotEmpty)
-              _buildQualityControl(theme, caps.quality!, busy),
-            _SourceProbeButton(source: _activeSource),
-            if (!_showAccountsEntry && refreshButton != null) refreshButton,
-          ],
+          children: secondaryTools,
         ),
+        if (hasQuality) ...[
+          SizedBox(height: gap),
+          Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 10 : 12,
+              vertical: compact ? 6 : 8,
+            ),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainer.withValues(alpha: 0.65),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: _buildQualityControl(theme, caps.quality!, busy),
+          ),
+        ],
       ],
     );
   }
@@ -1442,45 +1531,50 @@ class _SourcePanelState extends State<SourcePanel> {
     Widget itemText(String s) =>
         Text(s, maxLines: 1, overflow: TextOverflow.ellipsis);
     return Row(
-      mainAxisSize: MainAxisSize.min,
       children: [
         ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 100),
+          constraints: const BoxConstraints(maxWidth: 112),
           child: Text(
             title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.labelMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),
-        const SizedBox(width: 6),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 168),
-          child: _CompactDropdown<int>(
-            value: custom ? -1 : (idx >= 0 ? idx : 0),
-            enabled: !busy && !_submitting,
-            items: [
-              if (custom) DropdownMenuItem(value: -1, child: itemText(raw)),
-              for (var i = 0; i < quality.options.length; i++)
-                DropdownMenuItem(
-                  value: i,
-                  child: itemText(
-                    quality.options[i].label.trim().isNotEmpty
-                        ? quality.options[i].label
-                        : '${quality.options[i].value}',
-                  ),
-                ),
-            ],
-            onChanged: (v) {
-              if (v != null && v >= 0) _selectQuality(quality, v);
-            },
+        const SizedBox(width: 10),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 220),
+              child: _CompactDropdown<int>(
+                value: custom ? -1 : (idx >= 0 ? idx : 0),
+                enabled: !busy && !_submitting,
+                items: [
+                  if (custom) DropdownMenuItem(value: -1, child: itemText(raw)),
+                  for (var i = 0; i < quality.options.length; i++)
+                    DropdownMenuItem(
+                      value: i,
+                      child: itemText(
+                        quality.options[i].label.trim().isNotEmpty
+                            ? quality.options[i].label
+                            : '${quality.options[i].value}',
+                      ),
+                    ),
+                ],
+                onChanged: (v) {
+                  if (v != null && v >= 0) _selectQuality(quality, v);
+                },
+              ),
+            ),
           ),
         ),
         if (_qualityBusy)
           const Padding(
-            padding: EdgeInsets.only(left: 6),
+            padding: EdgeInsets.only(left: 8),
             child: SizedBox(
               width: 14,
               height: 14,

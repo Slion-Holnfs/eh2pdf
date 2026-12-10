@@ -1,11 +1,13 @@
 include(FetchContent)
 # Declare the archive before libavif requests libaom so both inputs are
 # pinned, including on machines that do not have either codec installed.
+set(EH_LIBAOM_URL "https://storage.googleapis.com/aom-releases/libaom-3.14.1.tar.gz" CACHE STRING "")
+set(EH_LIBAVIF_URL "https://codeload.github.com/AOMediaCodec/libavif/tar.gz/c5240fc79fe5c2407e10afd35f5505ef6333ea49" CACHE STRING "")
 FetchContent_Declare(libaom
-  URL https://storage.googleapis.com/aom-releases/libaom-3.14.1.tar.gz
+  URL "${EH_LIBAOM_URL}"
   URL_HASH SHA256=44bf90dbd23e734d50e70a8c41c285193922938bd0d3bc2ee56764d181d55ef5)
 FetchContent_Declare(libavif
-  URL https://codeload.github.com/AOMediaCodec/libavif/tar.gz/c5240fc79fe5c2407e10afd35f5505ef6333ea49
+  URL "${EH_LIBAVIF_URL}"
   URL_HASH SHA256=5e9aa73e43af8021a57d744712ee0bc145267863afb7c9b118723a15dbd4cfbf)
 set(BUILD_SHARED_LIBS OFF)
 set(AVIF_CODEC_AOM LOCAL CACHE STRING "")

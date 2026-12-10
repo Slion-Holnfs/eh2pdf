@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
 import 'package:code_assets/code_assets.dart';
+import 'package:crypto/crypto.dart';
 // Reuse the checksums, extraction and locking of the same TLS SDK as ECH.
 // ignore: implementation_imports
 import 'package:ech_http/src/build_support/prebuilt.dart';
@@ -10,6 +12,98 @@ import 'package:hooks/hooks.dart';
 import 'package:path/path.dart' as p;
 
 import 'native_engines.dart';
+
+const _libaomUrl =
+    'https://storage.googleapis.com/aom-releases/libaom-3.14.1.tar.gz';
+const _libaomSha256 =
+    '44bf90dbd23e734d50e70a8c41c285193922938bd0d3bc2ee56764d181d55ef5';
+const _libavifUrl =
+    'https://codeload.github.com/AOMediaCodec/libavif/tar.gz/c5240fc79fe5c2407e10afd35f5505ef6333ea49';
+const _libavifSha256 =
+    '5e9aa73e43af8021a57d744712ee0bc145267863afb7c9b118723a15dbd4cfbf';
+
+bool _isTransientNetworkError(Object error) =>
+    error is HandshakeException ||
+    error is SocketException ||
+    error is HttpException ||
+    error is TimeoutException;
+
+Future<T> _retryDownload<T>(Future<T> Function() action) async {
+  const maxAttempts = 5;
+  for (var attempt = 1; ; attempt++) {
+    try {
+      return await action();
+    } catch (error) {
+      if (attempt >= maxAttempts || !_isTransientNetworkError(error)) {
+        rethrow;
+      }
+      await Future<void>.delayed(Duration(milliseconds: 600 * attempt));
+    }
+  }
+}
+
+Future<String> _preparePinnedArchive(
+  String cacheDir, {
+  required String fileName,
+  required String url,
+  required String expectedSha256,
+}) async {
+  final dir = Directory(cacheDir)..createSync(recursive: true);
+  final target = File(p.join(dir.path, fileName));
+  Future<bool> valid(File file) async {
+    if (!file.existsSync()) return false;
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString() == expectedSha256;
+  }
+
+  if (await valid(target)) return target.path;
+
+  final lockFile = File(p.join(dir.path, '$fileName.lock'));
+  final raf = lockFile.openSync(mode: FileMode.write);
+  try {
+    raf.lockSync(FileLock.blockingExclusive);
+    if (await valid(target)) return target.path;
+    await _retryDownload(() async {
+      final temp = File(
+        p.join(dir.path, '.$fileName.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp'),
+      );
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 30);
+      try {
+        final req = await client.getUrl(Uri.parse(url));
+        final resp = await req.close();
+        if (resp.statusCode != HttpStatus.ok) {
+          await resp.drain<void>();
+          throw HttpException(
+            'HTTP ${resp.statusCode} downloading $fileName',
+            uri: Uri.parse(url),
+          );
+        }
+        final sink = temp.openWrite();
+        try {
+          await sink.addStream(resp);
+        } finally {
+          await sink.close();
+        }
+        if (!await valid(temp)) {
+          throw StateError('SHA-256 mismatch for downloaded $fileName');
+        }
+        if (target.existsSync()) target.deleteSync();
+        temp.renameSync(target.path);
+      } finally {
+        client.close(force: true);
+        if (temp.existsSync()) temp.deleteSync();
+      }
+    });
+    return target.path;
+  } finally {
+    try {
+      raf.unlockSync();
+    } finally {
+      raf.closeSync();
+    }
+  }
+}
 
 Future<void> main(List<String> args) => build(args, (input, output) async {
   if (!input.config.buildCodeAssets) return;
@@ -34,13 +128,30 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     code.targetArchitecture,
     iosSdk: code.targetOS == OS.iOS ? code.iOS.targetSdk : null,
   );
-  final sdk = await preparePrebuilt(
-    PrebuiltDependency.fromManifest(
-      jsonDecode(await manifest.readAsString()),
-      target,
+  final sdk = await _retryDownload(
+    () => preparePrebuilt(
+      PrebuiltDependency.fromManifest(
+        jsonDecode(manifest.readAsStringSync()),
+        target,
+      ),
+      input.userDefines.path('binary_cache')?.toFilePath() ??
+          input.outputDirectoryShared.resolve('prebuilt/').toFilePath(),
     ),
-    input.userDefines.path('binary_cache')?.toFilePath() ??
-        input.outputDirectoryShared.resolve('prebuilt/').toFilePath(),
+  );
+  final archiveCache = input.outputDirectoryShared
+      .resolve('archives/')
+      .toFilePath();
+  final libaomArchive = await _preparePinnedArchive(
+    archiveCache,
+    fileName: 'libaom-3.14.1.tar.gz',
+    url: _libaomUrl,
+    expectedSha256: _libaomSha256,
+  );
+  final libavifArchive = await _preparePinnedArchive(
+    archiveCache,
+    fileName: 'libavif-c5240fc79fe5c2407e10afd35f5505ef6333ea49.tar.gz',
+    url: _libavifUrl,
+    expectedSha256: _libavifSha256,
   );
   final out = input.outputDirectory.toFilePath();
   final dir = Directory(out)..createSync(recursive: true);
@@ -171,6 +282,8 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     '-DCMAKE_BUILD_TYPE=Release',
     '-DEH_DEPS_ROOT=$sdk',
     '-DEH_OUT=$out',
+    '-DEH_LIBAOM_URL=${Uri.file(libaomArchive)}',
+    '-DEH_LIBAVIF_URL=${Uri.file(libavifArchive)}',
     ...flags,
   ]);
   final targets = ['ehviewer_tls', 'eh2pdf_avif', 'eh2pdf_pdf', 'eh2pdf_http'];

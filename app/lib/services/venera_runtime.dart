@@ -96,8 +96,7 @@ class _Runtime {
     ).firstMatch(scripts.last)?[1];
     if (name == null) throw const FormatException('未找到 ComicSource 类');
     vm.evaluate(
-      'const officialGallery = ${source.isEhGallery}, officialPicacg = ${source.isOfficialPicacg}, '
-      'publicFavoriteFolders = ${source.hasPublicFavoriteFolders}, officialHappy = ${source._official('happy')};\n$_bridge\n;void 0;',
+      'const officialGallery = ${source.isEhGallery}, officialWnacg = ${source.isOfficialWnacg};\n$_bridge\n;void 0;',
     );
     vm.evaluate(
       '(() => {\n${scripts.last}\n;globalThis.__source = new $name();})(); void 0;',
@@ -107,61 +106,18 @@ class _Runtime {
     if (key != source.key) {
       throw FormatException('图源 key 与目录不一致 ($key / ${source.key})');
     }
-    vm.evaluate(
-      'ComicSource.sources[__source.key]=__source; if (officialGallery) installGalleryFallback(__source); void 0;',
-    );
-    if (source.isOfficialWnacg) {
-      vm.evaluate('installWnacgBrowser(__source); void 0;');
-    }
-    if (source._official('hitomi')) {
-      vm.evaluate('prepareHitomiChapter(__source); void 0;');
-    }
-    if (source._official('jm')) {
-      vm.evaluate(_jmCheckInBridge, name: 'eh2pdf/jm-checkin.js');
-      vm.evaluate(
-        'preserveListCounts(__source,"total_photos"); preserveJmCounts(__source); void 0;',
-      );
-    } else if (source._official('hcomic')) {
-      vm.evaluate(
-        'preserveListCounts(__source,"num_pages"); preserveHcomicCounts(__source); void 0;',
-      );
-    }
-    final daily = source._official('jm')
-        ? 'dailyCheckIn'
-        : source._official('zaimanhua')
-        ? 'signTask'
-        : source.isEhGallery
-        ? 'checkEHEvent'
-        : null;
-    if (daily != null) {
-      _hasDailyWork =
-          vm.evaluate(
-            'installDailyTask(__source, ${jsonEncode(daily)}, ${jsonEncode(host.operation)})',
-          ) ==
-          true;
-    }
-    if (source.isOfficialWnacg || source._official('jm')) {
-      vm.evaluate(
-        'restoreMirrorSettings(__source, ${source.isOfficialWnacg}, '
-        '${jsonEncode(host.launchId)}); void 0;',
-      );
-    }
-    final catalog = Uri.parse(defaultVeneraIndex);
-    final scriptUrl = veneraFetchUrl(source.scriptUrl);
-    if (source.key == 'nhentai' &&
-        scriptUrl == catalog.resolve('nhentai.js').toString()) {
-      vm.evaluate('preserveNhTitles(__source); void 0;');
-    } else if (source.key == 'manga_dex' &&
-        scriptUrl == catalog.resolve('manga_dex.js').toString()) {
-      vm.evaluate('preserveMangaDexNames(__source); void 0;');
-    }
+    vm.evaluate('ComicSource.sources[__source.key]=__source; void 0;');
+    _hasDailyWork =
+        vm.evaluate(
+          'installDailyTasks(__source, ${jsonEncode(host.operation)})',
+        ) ==
+        true;
   }
 
   Future<dynamic> call(String op, List args) async {
     final json = await vm.evaluate(
       'runSource(${jsonEncode(op)},${jsonEncode(args)}).then(JSON.stringify)',
     );
-    if (host.folderReadFailure case final failure?) throw failure;
     return json == null ? null : jsonDecode(json);
   }
 
@@ -371,17 +327,7 @@ class _Runtime {
           File('$base.$ext').existsSync()) {
         return '$base.$ext';
       }
-      late String extension;
-      try {
-        extension = await readImage(url, number, base);
-      } on FileSystemException {
-        rethrow;
-      } catch (_) {
-        final alternate = host.pageAlternates[url];
-        if (alternate == null) rethrow;
-        host.checkSession();
-        extension = await readImage(alternate, number, base);
-      }
+      final extension = await readImage(url, number, base);
       host.checkSession();
       _write(marker, extension);
       return '$base.$extension';
@@ -409,6 +355,65 @@ class _Runtime {
     return files;
   }
 
+  Future<Map<String, dynamic>?> estimateSize(
+    String id,
+    String? chapter,
+    List<String> chapters,
+  ) async {
+    final plan =
+        await call('sizePlan', [id, chapter, chapters]) as Map<String, dynamic>?;
+    if (plan == null || host.stopped) return null;
+    final exactBytes = (plan['exactBytes'] as num?)?.toInt();
+    if (exactBytes != null && exactBytes > 0) {
+      final count = (plan['pageCount'] as num?)?.toInt();
+      return {
+        'bytes': exactBytes,
+        'exact': true,
+        'pageCount': count != null && count > 0 ? count : null,
+        'exactPageCount': plan['exactPageCount'] == true,
+        'sampledPages': 0,
+      };
+    }
+    final totalPages = (plan['totalPages'] as num?)?.toInt() ?? 0;
+    final allPagesSampled = plan['allPagesSampled'] == true;
+    final exactPageCount = plan['exactPageCount'] == true;
+    final samples = (plan['samples'] as List? ?? const [])
+        .whereType<Map>()
+        .toList();
+    if (totalPages <= 0 || samples.isEmpty) return null;
+
+    final measured = <int>[];
+    var next = 0;
+    Future<void> worker() async {
+      while (!host.stopped && next < samples.length) {
+        final sample = samples[next++];
+        final url = sample['url'] as String?;
+        if (url == null || url.isEmpty) continue;
+        final headers = (sample['headers'] as Map?)?.cast<String, dynamic>();
+        final size = await host.probeImageSize(url, headers: headers);
+        host.onCountProgress?.call();
+        if (size != null && size > 0) {
+          measured.add(size);
+        }
+      }
+    }
+
+    final concurrency = min(3, samples.length);
+    await Future.wait(List.generate(concurrency, (_) => worker()));
+    if (host.stopped || measured.isEmpty) return null;
+    final sum = measured.fold<int>(0, (a, b) => a + b);
+    final exact = allPagesSampled && measured.length == totalPages;
+    final bytes = exact ? sum : (sum * totalPages / measured.length).round();
+    if (bytes <= 0) return null;
+    return {
+      'bytes': bytes,
+      'exact': exact,
+      'pageCount': totalPages,
+      'exactPageCount': exactPageCount,
+      'sampledPages': measured.length,
+    };
+  }
+
   Future<void> close() async {
     await host.drain();
     vm.port.close();
@@ -418,173 +423,57 @@ class _Runtime {
 
 const _bridge = r'''
 const sdkFetchBytes = Network.fetchBytes, sdkSendMessage = globalThis.sendMessage;
-let wnacgBrowser = false;
 
 // Prime keeps one instance alive. Here search, details and download may each
 // run in their own isolate, even concurrently for the same signed-in account.
 let dailyWork;
-let prepareMirrorSettings;
-function installDailyTask(source, name, operation) {
-  const original = source[name];
-  if (typeof original !== 'function') return false;
-  const setting = {dailyCheckIn:'dailyCheckInTask', signTask:'signTask', checkEHEvent:'ehevent'}[name];
+function installDailyTasks(source, operation) {
   const automatic = ['search','favorites','favoriteFolders','details','pages','download','pageCount','archives','archiveUrl'].includes(operation);
-  if (name === 'signTask') {
-    // This source records the date on HTTP 200 before checking its business
-    // result. Reject that one response before it can suppress a later retry.
-    const post = Network.post;
-    Network.post = async function(url, ...args) {
-      const response = await post.call(this, url, ...args);
-      if (url === 'https://i.zaimanhua.com/lpi/v1/task/sign_in' &&
-          (response.status !== 200 || ![0,'0'].includes(JSON.parse(response.body).errno))) {
-        throw Error('签到未获图源确认');
-      }
-      return response;
-    };
-  } else if (name === 'checkEHEvent') {
-    // A challenge can be returned as HTTP 200. Only a news/event document
-    // may advance the source's UTC day stamp.
-    const get = Network.get;
-    Network.get = async function(url,...args) {
-      const response = await get.call(this,url,...args);
-      if (url === 'https://e-hentai.org/news.php') {
-        if (response.status !== 200) throw Error('黎明事件请求失败');
-        const doc = new HtmlDocument(response.body);
-        try {
-          if (!doc.querySelector('#newsouter, #eventpane')) throw Error('站点未返回新闻页');
-        } finally { doc.dispose(); }
-      }
-      return response;
-    };
-  }
-  let attempted = false;
+  let installed = false;
   let messages;
   const showMessage = UI.showMessage;
   UI.showMessage = message => {
-    if (messages) messages.push(settingText(source,message));
+    if (messages) messages.push(settingText(source, message));
     else showMessage(message);
   };
-  source[name] = function(...args) {
-    const manual = name === 'dailyCheckIn' && args[0] !== true && operation === 'settingAction';
-    if (!manual && (!automatic || !this.isLogged || !this.loadSetting(setting))) return;
-    if (attempted || !sdkSendMessage({method:'claim_daily'})) {
-      if (manual) throw Error('此账号的签到正在进行中');
-      return;
-    }
-    attempted = true;
-    if (!manual) messages = [];
-    const work = Promise.resolve().then(() => original.apply(this,args));
-    dailyWork = work.then(() => {
-      for (const message of messages ?? []) sdkSendMessage({method:'daily_notice',message});
-    }, () => {
-      if (!manual) sdkSendMessage({method:'daily_failure'});
-    }).finally(() => { messages = null; sdkSendMessage({method:'daily_finished'}); });
-    return manual ? work : dailyWork;
-  };
-  return true;
-}
-
-function restoreMirrorSettings(source, wnacg, launch) {
-  const update = wnacg ? 'overwriteDomains' : 'overwriteApiDomains';
-  const refresh = wnacg ? 'refreshDomains' : 'refreshApiDomains';
-  if (typeof source[update] !== 'function' || typeof source[refresh] !== 'function') return;
-  const originalUpdate = source[update].bind(source), originalRefresh = source[refresh].bind(source);
-  if (!wnacg) {
-    // JM's logout passes mirror hostnames to the SDK's URL-based cookie API.
-    const clear = Network.deleteCookies.bind(Network);
-    Network.deleteCookies = url => clear(/^[a-z0-9.-]+$/i.test(url) ? 'https://'+url+'/' : url);
-  }
-  const key = '_eh2pdf_mirrors_v1';
-  const saved = source.loadData(key);
-  const domains = saved?.domains ?? source.constructor.fallbackServers;
-  if (Array.isArray(domains) && domains.length) originalUpdate(domains);
-  source[update] = function(domains) {
-    originalUpdate(domains);
-    if (domains?.length) this.saveData(key,{domains,launch});
-  };
-  source[refresh] = function(manual) {
-    if (!manual && this.loadData(key)?.launch === launch) return;
-    return originalRefresh(manual);
-  };
-  prepareMirrorSettings = async () => {
-    if (wnacg && !saved?.domains?.length && source.loadSetting('refreshDomainsOnStart')) {
-      await source[refresh](false);
-    }
-  };
-  if (!wnacg && typeof source.refreshImgUrl === 'function' && typeof source.overwriteImgUrl === 'function') {
-    const stream = source.loadSetting('imageStream');
-    const imageKey = '_eh2pdf_jm_image_' + stream;
-    const image = source.loadData(imageKey);
-    const apply = source.overwriteImgUrl.bind(source), fetch = source.refreshImgUrl.bind(source);
-    if (image?.url) apply(image.url);
-    source.overwriteImgUrl = url => { apply(url); if (url) source.saveData(imageKey,{url,launch}); };
-    let pending;
-    source.refreshImgUrl = manual => {
-      if (!manual && image?.launch === launch) return;
-      pending = Promise.resolve(fetch(manual));
-      pending.catch(() => {}); // init() below owns the source's detached promise.
-      return pending;
-    };
-    const init = source.init?.bind(source);
-    source.init = async () => {
-      await init?.();
-      // The source has a fallback CDN. A failed discovery must not prevent a
-      // search or download from using a cached (or built-in) endpoint.
-      if (pending) await pending.catch(() => {});
+  for (const [name, setting] of [
+    ['dailyCheckIn', 'dailyCheckInTask'],
+    ['signTask', 'signTask'],
+    ['checkEHEvent', 'ehevent'],
+  ]) {
+    const original = source[name];
+    if (typeof original !== 'function' || !source.settings?.[setting]) continue;
+    installed = true;
+    let attempted = false;
+    source[name] = function(...args) {
+      const manual = name === 'dailyCheckIn' && args[0] !== true && operation === 'settingAction';
+      if (!manual && (!automatic || !this.isLogged || !this.loadSetting(setting))) return;
+      if (attempted || !sdkSendMessage({method:'claim_daily'})) {
+        if (manual) throw Error('此账号的签到正在进行中');
+        return;
+      }
+      attempted = true;
+      if (!manual) messages = [];
+      const work = Promise.resolve().then(() => original.apply(this, args));
+      dailyWork = work.then(() => {
+        for (const message of messages ?? []) sdkSendMessage({method:'daily_notice', message});
+      }, () => {
+        for (const message of messages ?? []) sdkSendMessage({method:'daily_notice', message});
+        if (!manual) sdkSendMessage({method:'daily_failure'});
+      }).finally(() => { messages = null; sdkSendMessage({method:'daily_finished'}); });
+      return manual ? work : dailyWork;
     };
   }
+  return installed;
 }
 
-// Older official scripts POST two fields and cannot present the site's captcha.
-function installWnacgBrowser(source) {
-  const account = source.account;
-  if (!account || typeof account.loginWithWebview?.checkStatus === 'function') return;
-  const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(source), 'baseUrl')?.get;
-  if (!base) return;
-  const configuredUrl = () => base.call(source).trim().replace(/\/+$/, '');
-  const apex = /^https:\/\/wnacg\.com(?::443)?$/i;
-  const loginOrigin = () => configuredUrl().replace(apex, 'https://www.wnacg.com');
-  Object.defineProperty(source, 'baseUrl', {get() {
-    const configured = configuredUrl();
-    // A host-only www cookie belongs on www. Keep older form sessions on their original host.
-    return apex.test(configured) && this.loadData('_browserOrigin') === 'https://www.wnacg.com'
-      ? 'https://www.wnacg.com' : configured;
-  }});
-  delete account.login;
-  wnacgBrowser = true;
-  account.loginWithWebview = {
-    get url() { return loginOrigin() + '/users-login.html'; },
-    checkStatus: (_url, _title, page) => sdkSendMessage({
-      method:'wnacg_session', url:loginOrigin(), page:page ?? null
-    }),
-    onLoginSuccess: () => source.saveData('_browserOrigin', loginOrigin()),
-  };
-}
-// Hitomi's page manifest lives on the source instance populated by loadInfo.
-// The download worker has a fresh instance even after the UI opened details.
-function prepareHitomiChapter(source) {
-  const comic = source.comic;
-  if (!('galleryCache' in source) || !comic?.loadInfo || !comic.loadEp) return;
-  const loadEp = comic.loadEp.bind(comic);
-  comic.loadEp = async (id, chapter) => {
-    const cache = source.galleryCache;
-    if (String(cache?.gid) !== String(id) || !Array.isArray(cache?.files)) {
-      await comic.loadInfo(id);
-    }
-    return loadEp(id, chapter);
-  };
-}
 const storedSetting = ComicSource.prototype.loadSetting;
 ComicSource.prototype.loadSetting = function(key) {
   // Some catalogs replace a setting definition with the value published by
   // their API during init. An explicit account setting still takes priority.
   const field = this.settings?.[key];
   const fallback = field != null && typeof field === 'object' ? field.default : field;
-  const value = storedSetting.call(this, key) ?? fallback;
-  if (officialPicacg && key === 'base_url' && typeof value === 'string') {
-    return (value.trim() || String(fallback ?? '')).replace(/\/+$/, '');
-  }
-  return value;
+  return storedSetting.call(this, key) ?? fallback;
 };
 compute = async (script, ...args) => (0, eval)(script)(...args);
 
@@ -599,12 +488,13 @@ const japaneseLocales = ['ja','ja-JP','ja_JP','jp','japanese'];
 const chineseLocales = ['zh-Hans','zh_CN','zh-CN','zh','zh-hans','zh-TW','zh_TW','zh-Hant'];
 const countFields = ['pageCount','pagesCount','page_count','pages_count','pagecount','num_pages','numPages',
   'filecount','totalPages','total_pages','total_photos','pages'];
+const sizeFields = ['fileSize','file_size','filesize','size'];
 function preserveBookFields(ctor) {
   return new Proxy(ctor, {construct(target, args, newTarget) {
     const book = Reflect.construct(target, args, newTarget);
     const extra = args[0];
     for (const key of ['authors','author','artists','artist','uploader','rating','tagStyles','tagNames',
-                       'titles','altTitles',...titleFields,...countFields]) {
+                       'titles','altTitles',...titleFields,...countFields,...sizeFields]) {
       if (book[key] == null && extra?.[key] != null) book[key] = extra[key];
     }
     return book;
@@ -612,129 +502,6 @@ function preserveBookFields(ctor) {
 }
 Comic = preserveBookFields(Comic);
 ComicDetails = preserveBookFields(ComicDetails);
-
-function preserveListCounts(source, field) {
-  if (typeof source.parseComic !== 'function') return;
-  const parse = source.parseComic.bind(source);
-  source.parseComic = row => {
-    const book = parse(row), count = positiveCount(row?.[field]);
-    if (book && count != null) book.pageCount = count;
-    return book;
-  };
-}
-
-// JM's decrypted album response contains the total for all chapters. Its
-// ComicDetails constructor keeps the series but discards that total.
-function preserveJmCounts(source) {
-  const comic = source.comic;
-  if (typeof source.get !== 'function' || typeof comic?.loadInfo !== 'function') return;
-  const counts = new Map(), get = source.get.bind(source), load = comic.loadInfo.bind(comic);
-  source.get = async (url, ...args) => {
-    const body = await get(url, ...args);
-    const album = /\/album\?id=(\d+)(?:&|$)/.exec(url);
-    if (!album || typeof body !== 'string') return body;
-    const data = JSON.parse(body);
-    if (!data || typeof data !== 'object') return body;
-    const count = positiveCount(data.total_photos);
-    if (count != null) counts.set(album[1], count);
-    // Recommendations are optional and some versions of the catalog map
-    // them unconditionally, before returning the otherwise valid album.
-    if (data.related_list == null && typeof data.name === 'string') {
-      data.related_list = [];
-      return JSON.stringify(data);
-    }
-    return body;
-  };
-  comic.loadInfo = async id => {
-    const book = await load(id);
-    const count = counts.get(String(id).replace(/^jm/i,''));
-    if (book && count != null) book.pageCount = count;
-    return book;
-  };
-}
-
-// HComic includes num_pages in the same detail document used to build its chapter ID.
-function preserveHcomicCounts(source) {
-  if (typeof source.extractData !== 'function' || typeof source.comic?.loadInfo !== 'function') return;
-  const extract = source.extractData.bind(source), load = source.comic.loadInfo.bind(source.comic);
-  const counts = new Map();
-  source.extractData = (...args) => {
-    const data = extract(...args), row = data?.comic, count = positiveCount(row?.num_pages);
-    if (row?.id != null && count != null) counts.set(String(row.id),count);
-    return data;
-  };
-  source.comic.loadInfo = async id => {
-    const book = await load(id), count = counts.get(String(id).split('|')[0]);
-    if (book && count != null) book.pageCount = count;
-    return book;
-  };
-}
-
-class GalleryAccessError extends Error {}
-
-function installGalleryFallback(source) {
-  // The encounter is carried with this gallery's details. Background metadata
-  // refreshes must never present a dialog or launch a link.
-  const showDialog = UI.showDialog;
-  UI.showDialog = (title,...rest) => {
-    if (title !== 'HentaiVerse') return showDialog(title,...rest);
-  };
-  // The catalog's empty-page handler deletes EX cookies and copies EH's jar
-  // over them. Login and the HTTP handoff already establish the profile's
-  // session. A failed list request must not discard its site-issued igneous.
-  if (typeof source.onLoadFailed === 'function') {
-    source.onLoadFailed = async () => {
-      throw new GalleryAccessError('请检查当前账号和画廊访问权限');
-    };
-  }
-  const comic = source.comic;
-  if (typeof comic?.loadInfo !== 'function') return;
-  const load = comic.loadInfo.bind(comic);
-  comic.loadInfo = async id => {
-    try { return await load(id); }
-    catch (error) {
-      if (!(error instanceof TypeError)) throw error;
-      const page = sdkSendMessage({method:'gallery_detail', id});
-      if (!page?.title) throw Error('站点未返回可读取的画廊详情，请检查当前账号和画廊访问权限');
-      return {...page, stars:page.rating};
-    }
-  };
-}
-
-// This catalog adapter chooses the English field before constructing Comic.
-// Keep the Japanese field from the very same response, without a second fetch.
-function preserveNhTitles(source) {
-  if (typeof source.parseComicFromApi === 'function') {
-    const parse = source.parseComicFromApi.bind(source);
-    source.parseComicFromApi = item => {
-      const book = parse(item);
-      if (book && item?.japanese_title) book.japaneseTitle = item.japanese_title;
-      return book;
-    };
-  }
-  if (typeof source.sendAuthRequest !== 'function' || typeof source.comic?.loadInfo !== 'function') return;
-  const request = source.sendAuthRequest.bind(source);
-  const titles = new Map();
-  source.sendAuthRequest = async (...args) => {
-    const response = await request(...args);
-    const id = /\/galleries\/(\d+)(?:\?|$)/.exec(String(args[1]))?.[1];
-    if (args[0] === 'GET' && id && response?.status === 200) {
-      try {
-        const data = JSON.parse(response.body);
-        const japanese = data.title?.japanese ?? data.japanese_title;
-        if (typeof japanese === 'string' && japanese.trim()) titles.set(id, japanese);
-      } catch (_) { /* Keep the source's own error handling. */ }
-    }
-    return response;
-  };
-  const load = source.comic.loadInfo.bind(source.comic);
-  source.comic.loadInfo = async id => {
-    const book = await load(id);
-    const key = String(typeof source.normalizeComicId === 'function' ? source.normalizeComicId(id) : id);
-    if (book && titles.has(key)) book.japaneseTitle = titles.get(key);
-    return book;
-  };
-}
 
 function titleText(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -751,37 +518,6 @@ function localizedTitle(titles, languages) {
 }
 function defaultTitle(book, id) {
   return titleText(book.title) || localizedTitle(book.title,['en','english','pretty','ja','japanese']) || String(id);
-}
-// MangaDex's detail constructor drops localized fields from its parsed list item.
-// The same manga response also contains the localized names of its tags.
-function preserveMangaDexNames(source) {
-  const api = source.api, comic = source.comic;
-  if (typeof api?.parseComic !== 'function' || typeof comic?.loadInfo !== 'function') return;
-  const known = new Map(), parse = api.parseComic.bind(api), load = comic.loadInfo.bind(comic);
-  api.parseComic = data => {
-    const book = parse(data);
-    if (!book || !data?.attributes) return book;
-    const attr = data.attributes;
-    const japanese = localizedTitle(attr.title,japaneseLocales) || localizedTitle(attr.altTitles,japaneseLocales);
-    const names = {};
-    for (const tag of attr.tags ?? []) {
-      const labels = tag?.attributes?.name;
-      const chinese = localizedTitle(labels,chineseLocales);
-      if (labels?.en && chinese) names[labels.en] = chinese;
-    }
-    if (japanese) book.japaneseTitle = japanese;
-    book.tagNames = {...book.tagNames,...names};
-    known.set(String(book.id),{japaneseTitle:japanese,tagNames:names});
-    return book;
-  };
-  comic.loadInfo = async id => {
-    const book = await load(id), extra = known.get(String(id));
-    if (book && extra) {
-      if (extra.japaneseTitle) book.japaneseTitle = extra.japaneseTitle;
-      book.tagNames = {...extra.tagNames,...book.tagNames};
-    }
-    return book;
-  };
 }
 function positiveCount(value) {
   if (typeof value === 'string' && /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(value.trim())) {
@@ -806,6 +542,45 @@ function labeledPageCount(book) {
   if (typeof book.description === 'string') {
     const match = /(?:^|[|\n])\s*(?:pages|page\s*count|[总總]?页数|[总總]?頁數)\s*[:：]\s*([\d,]+)\s*(?:页|頁|pages?)?\s*(?=[|\n]|$)/i.exec(book.description);
     if (match) return positiveCount(match[1]);
+  }
+  return null;
+}
+function parseHumanSize(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (/^\d+$/.test(text)) {
+    const n = Number(text);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  const match = /([\d,]+(?:\.\d+)?)\s*(Ti?B|Gi?B|Mi?B|Ki?B|B)\b/i.exec(text);
+  if (!match) return null;
+  const num = Number(match[1].replace(/,/g, ''));
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const unit = match[2].toLowerCase();
+  const mult = unit === 'b' ? 1
+    : (unit === 'kb' || unit === 'kib') ? 1024
+    : (unit === 'mb' || unit === 'mib') ? 1024 * 1024
+    : (unit === 'gb' || unit === 'gib') ? 1024 * 1024 * 1024
+    : (unit === 'tb' || unit === 'tib') ? 1024 * 1024 * 1024 * 1024 : 0;
+  const bytes = Math.round(num * mult);
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
+}
+function labeledFileSize(book) {
+  const label = /^(?:file\s*size|size|大小|体积|體積|文件大小|檔案大小)$/i;
+  if (book.tags && !Array.isArray(book.tags)) {
+    for (const [name,value] of entries(book.tags)) {
+      if (!label.test(name)) continue;
+      const field = Array.isArray(value) && value.length === 1 ? value[0] : value;
+      const size = parseHumanSize(field);
+      if (size != null) return size;
+    }
+  }
+  if (typeof book.description === 'string') {
+    const match = /(?:^|[|\n])\s*(?:file\s*size|size|大小|体积|體積|文件大小|檔案大小)\s*[:：]\s*([\d,]+(?:\.\d+)?\s*(?:Ti?B|Gi?B|Mi?B|Ki?B|B))\s*(?=[|\n]|$)/i.exec(book.description);
+    if (match) return parseHumanSize(match[1]);
   }
   return null;
 }
@@ -854,13 +629,12 @@ function bookMetadata(book, page = {}, detail = false) {
   const japanese = titleFields.map(k => clean(book[k])).find(Boolean) ||
     localizedTitle(book.title, japaneseLocales) || localizedTitle(book.titles,japaneseLocales) ||
     localizedTitle(book.altTitles,japaneseLocales);
-  // The official EH detail script defaults maxPage to 1 if its Length cell is missing.
-  const counts = [page.pageCount,...countFields.map(k=>book[k])];
-  if (!(detail && officialGallery)) counts.push(book.maxPage);
+  const counts = [page.pageCount,...countFields.map(k=>book[k]),book.maxPage];
+  const sizes = [page.fileSize,...sizeFields.map(k=>book[k])];
   return {
-    japaneseTitle:clean(page.japaneseTitle)||japanese||
-      (detail && officialGallery ? clean(book.subtitle)||clean(book.subTitle) : '')||null,
+    japaneseTitle:clean(page.japaneseTitle)||japanese||null,
     pageCount:counts.map(positiveCount).find(v=>v!=null) ?? labeledPageCount(book),
+    fileSize:sizes.map(parseHumanSize).find(v=>v!=null) ?? labeledFileSize(book),
     cover:clean(book.cover)||page.cover||null, subtitle:clean(book.subtitle)||clean(book.subTitle)||page.subtitle||null,
     authors:[...authors], uploader:clean(book.uploader)||page.uploader||null,
     rating:page.rating ?? (Number.isFinite(n) && n>=0 && n<=5 ? n : null),
@@ -920,17 +694,11 @@ function qualityField(settings) {
   for (const [key,field] of Object.entries(settings)) {
     if (isQuality(key,field)) return {key,...field};
   }
-  if (officialHappy && settings.originalImage?.type === 'switch') {
-    return {key:'originalImage',...settings.originalImage,options:[{value:false,text:'网页画质'},{value:true,text:'原图画质'}]};
-  }
   return null;
 }
 
 function sourceSettings(settings, quality = qualityField(settings)) {
   if (quality) delete settings[quality.key];
-  // This application has no comment reader. Keep the saved source value for
-  // script compatibility without presenting a control that cannot affect a task.
-  if (officialHappy) delete settings.commentOrder;
   return settings;
 }
 
@@ -972,7 +740,7 @@ async function runSettingAction(source, key) {
 
 function capabilities(s) {
   const comic = s.comic, account = s.account, f = s.favorites;
-  const web = wnacgBrowser || (!!account?.loginWithWebview?.url && typeof account.loginWithWebview.checkStatus === 'function');
+  const web = !!account?.loginWithWebview?.url && typeof account.loginWithWebview.checkStatus === 'function';
   const settings = settingsFor(s);
   const quality = qualityField(settings);
   const form = !!(account?.login || account?.loginWithCookies?.validate);
@@ -983,7 +751,7 @@ function capabilities(s) {
     tagSuggestions: !!(s.search?.load || s.search?.loadNext) && s.search.enableTagsSuggestions === true,
     archives: typeof comic?.archive?.getArchives === 'function' && typeof comic.archive.getDownloadUrl === 'function',
     favorites: !!(f?.loadComics || f?.loadNext),
-    publicFavoriteFolders: publicFavoriteFolders && !!f?.loadFolders,
+    publicFavoriteFolders: f?.publicFolders === true && !!f?.loadFolders,
     folders: !!(f?.multiFolder && f?.loadFolders),
     login: form || web, formLogin: form,
     webLogin: web, loggedIn: s.isLogged, settings: Object.keys(sourceSettings(settings, quality)).length !== 0, quality,
@@ -1033,7 +801,7 @@ function favoritesPage(f, folder, page) {
 }
 
 async function signedInAction(s, action) {
-  if (!publicFavoriteFolders && s.account && !s.isLogged) throw Error('请先登录当前图源的账号');
+  if (s.favorites?.publicFolders !== true && s.account && !s.isLogged) throw Error('请先登录当前图源的账号');
   try {
     return await action();
   } catch (error) {
@@ -1083,7 +851,7 @@ async function bookDetails(comic, input, linkHost, countOnly = false) {
   if (officialGallery) {
     if (countOnly) {
       const doc = sdkSendMessage({method:'gallery_detail',id});
-      page = {pageCount:doc?.maxPage};
+      page = {pageCount:doc?.maxPage, fileSize:doc?.fileSize};
     } else {
       page = (await sdkSendMessage({method:'gallery_previews',ids:[String(id)],details:true,
         tags:{[String(id)]:bookMetadata(book).tags}}))[id];
@@ -1120,6 +888,100 @@ async function galleryPageCount(comic,id,includeChapters,chapterId,chapterIds) {
     sdkSendMessage({method:'count_progress'});
   }
   return total;
+}
+
+async function prepareProbeTarget(comic, id, chapter, url) {
+  if (typeof comic?.onImageLoad !== 'function') {
+    return {url: String(url), headers: {}};
+  }
+  const config = await withImageHookLock(async () =>
+    (await comic.onImageLoad(url, id, chapter)) ?? {}
+  );
+  const method = (config.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' || config.data != null || config.onResponse) {
+    return null;
+  }
+  return {url: String(config.url ?? url), headers: config.headers ?? {}};
+}
+
+async function sizePlan(comic, id, chapterId, chapterIds) {
+  let ids = chapterIds?.length ? chapterIds : chapterId != null ? [chapterId] : null;
+  let knownPageCount = null;
+  if (!ids) {
+    if (typeof comic?.loadInfo === 'function') {
+      const [, , chapters, metadata] = await bookDetails(comic, id, null, true);
+      if (metadata.fileSize != null) {
+        return {
+          exactBytes: metadata.fileSize,
+          pageCount: metadata.pageCount,
+          exactPageCount: metadata.pageCount != null,
+        };
+      }
+      knownPageCount = metadata.pageCount;
+      ids = chapters.length ? [...new Set(chapters.map(c => c[0]))] : [null];
+    } else {
+      ids = [null];
+    }
+  }
+  if (typeof comic?.loadEp !== 'function') return null;
+
+  const maxChaptersToScan = 6;
+  let chaptersToScan = ids;
+  let allChaptersLoaded = true;
+  if (ids.length > maxChaptersToScan) {
+    allChaptersLoaded = false;
+    chaptersToScan = [...new Set([ids[0], ids[ids.length >> 1], ids[ids.length - 1]])];
+  }
+
+  const pageEntries = [];
+  for (const ch of chaptersToScan) {
+    const images = (await comic.loadEp(id, ch))?.images;
+    if (!Array.isArray(images) || !images.length) continue;
+    for (const img of images) {
+      if (typeof img === 'string' && img.trim()) {
+        pageEntries.push({chapter: ch, url: img.trim()});
+      }
+    }
+    sdkSendMessage({method: 'count_progress'});
+  }
+  if (!pageEntries.length) return null;
+
+  const totalPages = allChaptersLoaded
+    ? pageEntries.length
+    : (knownPageCount ?? Math.max(pageEntries.length, Math.round(pageEntries.length * ids.length / chaptersToScan.length)));
+  const exactPageCount = allChaptersLoaded || knownPageCount != null;
+
+  const maxSamples = 5;
+  let picked;
+  let allPagesSampled = false;
+  if (allChaptersLoaded && pageEntries.length <= maxSamples) {
+    picked = pageEntries;
+    allPagesSampled = true;
+  } else {
+    const n = pageEntries.length;
+    const indices = new Set([
+      0,
+      Math.floor((n - 1) / 4),
+      Math.floor((n - 1) / 2),
+      Math.floor(((n - 1) * 3) / 4),
+      n - 1,
+    ]);
+    picked = [...indices].map(i => pageEntries[i]);
+  }
+
+  const samples = [];
+  for (const entry of picked) {
+    try {
+      const target = await prepareProbeTarget(comic, id, entry.chapter, entry.url);
+      if (target && /^https?:\/\//i.test(target.url)) {
+        samples.push(target);
+      }
+    } catch (_) {
+      // Skip individual hook failures so remaining samples can still estimate size.
+    }
+  }
+  if (!samples.length) return null;
+  return {totalPages, allPagesSampled, exactPageCount, samples};
 }
 
 async function probeSource(source, accountOnly) {
@@ -1175,7 +1037,7 @@ async function probeSource(source, accountOnly) {
     await sdkSendMessage({method:'probe_page',url});
     return outcome(true);
   } catch (error) {
-    if (officialGallery && !accountOnly && error instanceof GalleryAccessError &&
+    if (officialGallery && !accountOnly && /permission to access this page|访问权限/i.test(String(error)) &&
         source.loadSetting('domain') === 'exhentai.org' && responses().includes(200)) {
       return source.isLogged ? 'inconclusive' : 'signedOut';
     }
@@ -1190,21 +1052,20 @@ async function runSource(operation, args) {
   const web = account?.loginWithWebview;
   if (operation === 'capabilities') return capabilities(source);
   if (operation === 'fields') return account?.login ? ['账号','密码'] : (account?.loginWithCookies?.fields ?? []);
-  const wnLogin = wnacgBrowser && ['webUrl','webFields','browserLogin','webLogin','probeAccount'].includes(operation);
+  const wnSession = officialWnacg && !!web;
+  const wnLogin = wnSession && ['webUrl','webFields','browserLogin','webLogin','probeAccount'].includes(operation);
   if (wnLogin && Number(source.loadSetting('domainSelection') ?? 0) !== 0) await source.init?.();
   if (operation === 'webUrl') return web?.url;
   if (operation === 'webFields') return {
-    url:web?.url, fields:wnacgBrowser ? ['Cookie'] : (account?.loginWithCookies?.validate ? account.loginWithCookies.fields : null),
+    url:web?.url, fields:wnSession ? ['Cookie'] : (account?.loginWithCookies?.validate ? account.loginWithCookies.fields : null),
   };
   if (operation === 'settings') return settingsFor(source);
   if (operation === 'sourceSettings') {
-    await prepareMirrorSettings?.();
+    await source.prepareSettings?.();
     return sourceSettings(settingsFor(source));
   }
   if (operation === 'settingAction') {
-    // JM/WNACG mirror actions use their restored routes and ask before applying.
-    // Running their startup refresh here would bypass that confirmation.
-    if (!prepareMirrorSettings) await source.init?.();
+    if (!source.settings?.[args[0]]?.skipInit) await source.init?.();
     return runSettingAction(source,args[0]);
   }
   if (operation === 'formatSearchTag') {
@@ -1228,7 +1089,7 @@ async function runSource(operation, args) {
   switch (operation) {
     case 'probeSource': return probeSource(source,false);
     case 'probeAccount':
-      if (wnacgBrowser) {
+      if (wnSession) {
         if (!source.isLogged) return 'signedOut';
         try {
           return await sdkSendMessage({method:'wnacg_session',url:source.baseUrl}) ? 'available' : 'signedOut';
@@ -1237,7 +1098,6 @@ async function runSource(operation, args) {
       return probeSource(source,true);
     case 'login':
       if (account?.login) {
-        if (officialPicacg && args.length === 2) args[0] = args[0].trim();
         if (args.length !== 2 || await account.login(...args) === false) throw Error('图源未接受登录信息');
         source.saveData('account', args);
       } else if (account?.loginWithCookies?.validate) {
@@ -1251,8 +1111,8 @@ async function runSource(operation, args) {
     case 'browserLogin': {
       const page = args[0];
       await sendMessage({method:'browser_page',loginUrl:web.url,page});
-      const signedIn = wnacgBrowser
-        ? await web.checkStatus(page.url, page.title, page)
+      const signedIn = wnSession
+        ? await sdkSendMessage({method:'wnacg_session',url:web.url,page})
         : await web.checkStatus(page.url, page.title);
       if (!signedIn) return false;
       await web.onLoginSuccess?.();
@@ -1261,10 +1121,10 @@ async function runSource(operation, args) {
       return true;
     }
     case 'webLogin': {
-      if (wnacgBrowser) {
+      if (wnSession) {
         if (!await sdkSendMessage({method:'wnacg_session',url:web.url,expectedOrigin:args[1] ?? null,cookie:args[0].Cookie}))
           throw Error('站点未确认登录状态');
-        await web.onLoginSuccess();
+        await web.onLoginSuccess?.();
         source.saveData('account','ok');
         sendMessage({method:'signed_in'});
         return true;
@@ -1301,6 +1161,7 @@ async function runSource(operation, args) {
       [String(a.id), String(a.title ?? a.id), String(a.description ?? '')]);
     case 'archiveUrl': return await source.comic.archive.getDownloadUrl(...args);
     case 'pageCount': return galleryPageCount(source.comic,...args);
+    case 'sizePlan': return sizePlan(source.comic,...args);
     case 'pages': return (await source.comic.loadEp(...args)).images;
     default: throw Error('未知图源操作');
   }

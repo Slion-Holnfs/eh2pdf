@@ -7,6 +7,7 @@ mod ffi;
 mod jpeg;
 mod lossless;
 mod page;
+mod png;
 mod raster;
 mod unpack;
 mod vault;

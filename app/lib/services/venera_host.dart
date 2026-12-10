@@ -63,7 +63,6 @@ class _Host {
   final String userAgent;
   VeneraLoginConnectionException? loginConnectionError;
   PicacgLoginException? picacgLoginError;
-  _JmCheckInFailure? jmCheckInFailure;
   void Function()? onCountProgress;
   void Function(int)? onDownloadChunk;
   bool Function()? claimDaily;
@@ -77,7 +76,6 @@ class _Host {
   final _Cookies cookies;
   final HttpClientAdapter transport;
   final docs = <int, _Html>{};
-  final pageAlternates = <String, String>{};
   final images = <img.Image>[];
   final random = Random.secure();
 
@@ -96,8 +94,7 @@ class _Host {
   }
 
   String operation = 'thumbnail';
-  late String launchId;
-  Object? folderReadFailure;
+  bool _dailyClaimed = false;
   String get _logScope => source == null ? 'venera' : 'venera/${source!.key}';
   bool stopped = false;
   // Non-null only while a user-initiated availability probe runs.
@@ -138,23 +135,41 @@ class _Host {
     return done.future;
   }
 
-  dynamic message(dynamic input) {
-    if (stopped) throw StateError('图源已关闭');
-    final value = _dispatch(input as Map);
-    if (value is Future) {
-      pending.add(value);
-      unawaited(
-        value.then<void>(
-          (_) {
-            pending.remove(value);
-          },
-          onError: (_, _) {
-            pending.remove(value);
-          },
-        ),
-      );
+  void _freeJsHandles(dynamic value) {
+    if (value is JSInvokable) {
+      value.free();
+    } else if (value is Map) {
+      for (final item in value.values) {
+        _freeJsHandles(item);
+      }
+    } else if (value is List) {
+      for (final item in value) {
+        _freeJsHandles(item);
+      }
     }
-    return value;
+  }
+
+  dynamic message(dynamic input) {
+    try {
+      if (stopped) throw StateError('图源已关闭');
+      final value = _dispatch(input as Map);
+      if (value is Future) {
+        pending.add(value);
+        unawaited(
+          value.then<void>(
+            (_) {
+              pending.remove(value);
+            },
+            onError: (_, _) {
+              pending.remove(value);
+            },
+          ),
+        );
+      }
+      return value;
+    } finally {
+      _freeJsHandles(input);
+    }
   }
 
   dynamic _dispatch(Map m) {
@@ -162,29 +177,23 @@ class _Host {
     switch (m['method']) {
       case 'claim_daily':
         checkSession();
-        return claimDaily?.call() ?? false;
-      case 'jm_checkin_failure':
-        if (source?._official('jm') != true) {
-          throw UnsupportedError('jm_checkin_failure');
-        }
-        jmCheckInFailure = _JmCheckInFailure.fromReport(m);
-        return jmCheckInFailure!.message;
+        final claimed = claimDaily?.call() ?? false;
+        if (claimed) _dailyClaimed = true;
+        return claimed;
       case 'daily_failure':
         Diagnostics.log(
           'warning',
           _logScope,
           '每日任务未完成，将在下次使用图源时重试',
-          error: jmCheckInFailure?.diagnosticMessage,
         );
         return null;
       case 'daily_finished':
+        _dailyClaimed = false;
         onDailyFinished?.call();
         return null;
       case 'daily_notice':
         checkSession();
-        if (source?.isEhGallery == true ||
-            source?._official('jm') == true ||
-            source?._official('zaimanhua') == true) {
+        if (_dailyClaimed) {
           final text = (m['message'] as String).trim();
           if (text.isNotEmpty) {
             onDailyNotice?.call(text);
@@ -347,19 +356,6 @@ class _Host {
           final body = m['data'] as String;
           final document = html.parse(body);
           gallery?.parsed(body, document);
-          if (operation == 'download' && source?._official('jcomic') == true) {
-            for (final image in document.querySelectorAll('img.comic-thumb')) {
-              final attrs = image.attributes;
-              final src = (attrs['src'] ?? '').trim();
-              final url = src.isNotEmpty ? src : attrs['data-src']?.trim();
-              if (url == null || url.isEmpty) continue;
-              attrs['src'] = url;
-              final alternate = Uri.tryParse(attrs['data-fallback'] ?? '');
-              if (alternate != null && alternate.isScheme('https') && alternate.hasAuthority && alternate.toString() != url) {
-                pageAlternates[url] = alternate.toString();
-              }
-            }
-          }
           docs[id] = _Html(document);
           return null;
         }
@@ -635,8 +631,9 @@ class _Host {
     Uri uri,
     Headers headers,
     List<int>? body,
-    bool picacgLogin,
-  ) async {
+    bool picacgLogin, {
+    Duration? receiveTimeout,
+  }) async {
     final bytes = body == null
         ? null
         : (body is Uint8List ? body : Uint8List.fromList(body));
@@ -652,8 +649,10 @@ class _Host {
               ? headers.value(field.key)
               : field.value,
       },
-      connectTimeout: _sourceConnectTimeout,
-      receiveTimeout: const Duration(seconds: 40),
+      connectTimeout: receiveTimeout != null && receiveTimeout < _sourceConnectTimeout
+          ? receiveTimeout
+          : _sourceConnectTimeout,
+      receiveTimeout: receiveTimeout ?? const Duration(seconds: 40),
       followRedirects: false,
       preserveHeaderCase: true,
     );
@@ -674,26 +673,20 @@ class _Host {
     Future<void> Function(ResponseBody)? streamTo,
     int maxBytes = 64 << 20,
     bool sameOrigin = false,
+    Duration? receiveTimeout,
   }) async {
     final watch = Stopwatch()..start();
     final method = m['http_method'];
     final uri = Uri.tryParse(m['url'] is String ? m['url'] : '');
     final host = uri?.host ?? '';
-    // LANraragi supports public categories. Its script catches a denied or
-    // failed category request during init and can return stale cached folders.
-    final readingFolders = source?.hasPublicFavoriteFolders == true &&
-        (operation == 'favoriteFolders' || operation == 'favorites') &&
-        uri?.path.endsWith('/api/categories') == true;
     try {
       final response = await _networkRequest(
         m,
         streamTo: streamTo,
         maxBytes: maxBytes,
         sameOrigin: sameOrigin,
+        receiveTimeout: receiveTimeout,
       );
-      if (readingFolders && response['status'] != HttpStatus.ok) {
-        folderReadFailure = HttpException('HTTP ${response['status']}', uri: uri);
-      }
       Diagnostics.log(
         'debug',
         _logScope,
@@ -701,7 +694,6 @@ class _Host {
       );
       return response;
     } catch (e, st) {
-      if (readingFolders) folderReadFailure = e;
       if (!stopped && e is! DownloadInterrupt) {
         // Request headers, request/response bodies and login form values never enter this event.
         Diagnostics.log(
@@ -815,11 +807,133 @@ class _Host {
     }
   }
 
+  Future<int?> probeImageSize(
+    String url, {
+    Map<String, dynamic>? headers,
+  }) {
+    if (stopped) return Future<int?>.value(null);
+    final future = _probeImageSize(url, headers: headers);
+    pending.add(future);
+    unawaited(
+      future.then<void>(
+        (_) {
+          pending.remove(future);
+        },
+        onError: (_, _) {
+          pending.remove(future);
+        },
+      ),
+    );
+    return future;
+  }
+
+  static bool _isNonImageContentType(Headers headers) {
+    final ct =
+        headers.value(HttpHeaders.contentTypeHeader)?.toLowerCase() ?? '';
+    return ct.startsWith('text/html') ||
+        ct.startsWith('application/xhtml') ||
+        ct.startsWith('text/plain') ||
+        ct.startsWith('application/json') ||
+        ct.startsWith('text/xml') ||
+        ct.startsWith('application/xml');
+  }
+
+  static int? _validProbedLength(int? value) =>
+      value != null && value > 0 && value <= (64 << 20) ? value : null;
+
+  static int? _extractContentLength(ResponseBody response) {
+    final headers = Headers.fromMap(response.headers);
+    if (_isNonImageContentType(headers)) return null;
+    final encoding =
+        headers.value(HttpHeaders.contentEncodingHeader)?.toLowerCase() ?? '';
+    if (encoding.isNotEmpty && encoding != 'identity') return null;
+    final fromHeader = int.tryParse(
+      headers.value(HttpHeaders.contentLengthHeader)?.trim() ?? '',
+    );
+    return _validProbedLength(
+      response.contentLength > 0 ? response.contentLength : fromHeader,
+    );
+  }
+
+  static int? _extractContentRangeTotal(ResponseBody response) {
+    final headers = Headers.fromMap(response.headers);
+    if (_isNonImageContentType(headers)) return null;
+    final range = headers.value(HttpHeaders.contentRangeHeader) ?? '';
+    final match = RegExp(
+      r'bytes\s+\d+-\d+/(\d+)',
+      caseSensitive: false,
+    ).firstMatch(range);
+    if (match == null) return null;
+    return _validProbedLength(int.tryParse(match[1]!));
+  }
+
+  Future<int?> _probeImageSize(
+    String url, {
+    Map<String, dynamic>? headers,
+  }) async {
+    const probeTimeout = Duration(seconds: 12);
+    int? size;
+    try {
+      await network(
+        {
+          'http_method': 'HEAD',
+          'url': url,
+          if (headers != null && headers.isNotEmpty) 'headers': headers,
+          'bytes': true,
+        },
+        receiveTimeout: probeTimeout,
+        streamTo: (response) async {
+          try {
+            if (response.statusCode >= 200 && response.statusCode < 300) {
+              size = _extractContentLength(response);
+            }
+          } finally {
+            await response.stream.listen(null).cancel();
+          }
+        },
+      );
+      if (size != null) return size;
+    } catch (_) {
+      if (stopped) return null;
+    }
+    if (stopped) return null;
+    try {
+      final rangeHeaders = <String, dynamic>{
+        ...?headers,
+        'Range': 'bytes=0-0',
+      };
+      await network(
+        {
+          'http_method': 'GET',
+          'url': url,
+          'headers': rangeHeaders,
+          'bytes': true,
+        },
+        receiveTimeout: probeTimeout,
+        streamTo: (response) async {
+          try {
+            if (response.statusCode == HttpStatus.partialContent) {
+              size = _extractContentRangeTotal(response);
+            } else if (response.statusCode == HttpStatus.ok) {
+              size = _extractContentLength(response);
+            }
+          } finally {
+            await response.stream.listen(null).cancel();
+          }
+        },
+      );
+      return size;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Map> _networkRequest(
     Map m, {
     required Future<void> Function(ResponseBody)? streamTo,
     required int maxBytes,
     required bool sameOrigin,
+    Duration? receiveTimeout,
   }) async {
     var uri = _networkUri(m['url']),
         method = (m['http_method'] as String).toUpperCase();
@@ -955,6 +1069,7 @@ class _Host {
         outgoingHeaders,
         bodyBytes,
         picaLogin,
+        receiveTimeout: receiveTimeout,
       );
       final responseFields = Headers.fromMap(res.headers);
       try {

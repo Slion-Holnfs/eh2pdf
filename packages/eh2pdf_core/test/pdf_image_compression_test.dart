@@ -72,9 +72,144 @@ void main() {
       final images = pdfPageImages(output);
       expect(images, hasLength(sources.length));
       for (var i = 0; i < images.length; i++) {
-        expect(images[i].dictionary, contains('/Predictor 2'));
+        expect(images[i].dictionary, contains('/Predictor 15'));
         expectPdfPixels(images[i], sources[i]);
       }
+    },
+  );
+
+  test(
+    'PNG passthrough keeps stream size close to source, preserves indexed palettes and works encrypted',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('pdf-png-passthrough-');
+      addTearDown(() => dir.delete(recursive: true));
+
+      // 1) Continuous-tone RGB PNG (multi-filter)
+      final rgb = img.Image(width: 256, height: 192, numChannels: 3);
+      for (final p in rgb) {
+        p.setRgb(
+          (p.x * 3 + p.y) & 255,
+          (p.x + p.y * 5) & 255,
+          ((p.x ^ p.y) + 64) & 255,
+        );
+      }
+      final rgbBytes = img.encodePng(rgb, level: 9);
+      final rgbFile = File('${dir.path}/rgb.png')..writeAsBytesSync(rgbBytes);
+
+      // 2) Indexed (palette) 8-bit PNG
+      final indexed = img.Image(width: 128, height: 96, withPalette: true);
+      for (var i = 0; i < 16; i++) {
+        indexed.palette!.setRgb(i, i * 16, 255 - i * 16, (i * 37) & 255);
+      }
+      for (final p in indexed) {
+        p.index = (p.x ~/ 8 + p.y ~/ 6) % 16;
+      }
+      final indexedBytes = img.encodePng(indexed, level: 9);
+      final indexedFile = File('${dir.path}/indexed.png')
+        ..writeAsBytesSync(indexedBytes);
+
+      // 3) Opaque RGBA PNG (must drop unused alpha and apply Predictor 15)
+      final opaqueRgba = img.Image(width: 200, height: 160, numChannels: 4);
+      for (final p in opaqueRgba) {
+        p.setRgba(
+          (p.x * 2 + p.y) & 255,
+          (p.y * 3 + 17) & 255,
+          (p.x + p.y * 2) & 255,
+          255,
+        );
+      }
+      final rgbaBytes = img.encodePng(opaqueRgba, level: 6);
+      final rgbaFile = File('${dir.path}/opaque_rgba.png')
+        ..writeAsBytesSync(rgbaBytes);
+
+      final out = await PdfBuilder.build(
+        imagePaths: [rgbFile.path, indexedFile.path, rgbaFile.path],
+        outPath: '${dir.path}/passthrough.pdf',
+        normalizeImageSize: false,
+      );
+      final pages = pdfPageImages(out);
+      expect(pages, hasLength(3));
+
+      // RGB PNG passes through its IDAT zlib stream directly.
+      expect(pages[0].dictionary, contains('/Predictor 15'));
+      expect(pages[0].bytes.length, lessThanOrEqualTo(rgbBytes.length));
+      expectPdfPixels(pages[0], rgb);
+
+      // Indexed PNG stays /Indexed without 3x RGB expansion.
+      expect(pages[1].colorSpace, 'Indexed');
+      expect(pages[1].dictionary, contains('/Predictor 15'));
+      expect(pages[1].bytes.length, lessThanOrEqualTo(indexedBytes.length));
+      expectPdfPixels(pages[1], indexed);
+
+      // Opaque RGBA omits /SMask, predicts with Predictor 15, and stays compact.
+      expect(pages[2].mask, isNull);
+      expect(pages[2].dictionary, contains('/Predictor 15'));
+      expect(pages[2].bytes.length, lessThan(rgbaBytes.length * 1.15));
+      expectPdfPixels(pages[2], opaqueRgba);
+
+      // Also verify encrypted PDF with indexed + RGB PNG via Poppler pdfimages & pdftoppm.
+      const password = 'indexed-pass-42';
+      final encrypted = await PdfBuilder.build(
+        imagePaths: [rgbFile.path, indexedFile.path, rgbaFile.path],
+        outPath: '${dir.path}/encrypted.pdf',
+        password: password,
+        normalizeImageSize: false,
+      );
+      try {
+        final extract = await Process.run('pdfimages', [
+          '-upw',
+          password,
+          '-png',
+          encrypted.path,
+          '${dir.path}/ext',
+        ]);
+        expect(extract.exitCode, 0, reason: extract.stderr.toString());
+        final render = await Process.run('pdftoppm', [
+          '-upw',
+          password,
+          '-r',
+          '96',
+          '-png',
+          encrypted.path,
+          '${dir.path}/enc',
+        ]);
+        expect(render.exitCode, 0, reason: render.stderr.toString());
+      } on ProcessException {
+        return;
+      }
+      final extractedRgb = img.decodePng(
+        File('${dir.path}/ext-000.png').readAsBytesSync(),
+      )!;
+      expect(
+        extractedRgb.getBytes(order: img.ChannelOrder.rgb),
+        rgb.getBytes(order: img.ChannelOrder.rgb),
+      );
+      final extractedIndexed = img.decodePng(
+        File('${dir.path}/ext-001.png').readAsBytesSync(),
+      )!;
+      expect(
+        extractedIndexed.getBytes(order: img.ChannelOrder.rgb),
+        indexed
+            .convert(format: img.Format.uint8, numChannels: 3)
+            .getBytes(order: img.ChannelOrder.rgb),
+      );
+      final extractedRgba = img.decodePng(
+        File('${dir.path}/ext-002.png').readAsBytesSync(),
+      )!;
+      expect(
+        extractedRgba.getBytes(order: img.ChannelOrder.rgb),
+        opaqueRgba
+            .convert(format: img.Format.uint8, numChannels: 3)
+            .getBytes(order: img.ChannelOrder.rgb),
+      );
+      final renderedIndexed = img.decodePng(
+        File('${dir.path}/enc-2.png').readAsBytesSync(),
+      )!;
+      expect((renderedIndexed.width, renderedIndexed.height), (128, 96));
+      final swatch = renderedIndexed.getPixel(4, 3);
+      expect([swatch.r, swatch.g, swatch.b], [0, 255, 0]);
+      final swatch2 = renderedIndexed.getPixel(12, 3);
+      expect([swatch2.r, swatch2.g, swatch2.b], [16, 239, 37]);
     },
   );
 

@@ -143,6 +143,11 @@ class ConvertOptions {
   /// | original(原图,GP/高峰画廊自动降级重采样)。
   final String imageSize;
 
+  /// 预览体积计算使用的有效图片尺寸:归档看 dltype,直下看 imageSize。
+  String get effectivePreviewImageSize => mode == 'archive'
+      ? (dltype == 'res' ? 'resample' : 'original')
+      : imageSize;
+
   Map<String, Object?> toJson() => {
         'mode': mode,
         'source': source,
@@ -373,8 +378,14 @@ class ConvertTask {
         thumbUrl: json['thumb'] as String?,
         category: json['category'] as String?,
         uploader: json['uploader'] as String?,
-        filecount: (json['filecount'] as num?)?.toInt(),
-        filesize: (json['filesize'] as num?)?.toInt(),
+        filecount: switch ((json['filecount'] as num?)?.toInt()) {
+          final n? when n > 0 => n,
+          _ => null,
+        },
+        filesize: switch ((json['filesize'] as num?)?.toInt()) {
+          final n? when n > 0 => n,
+          _ => null,
+        },
         rating: (json['rating'] as num?)?.toDouble(),
       );
     }
@@ -1359,7 +1370,7 @@ class Coordinator {
 
       // 1. 元数据。暂停/恢复的任务已持有 meta(含页数/标题),直接跳过
       // 重复解析与预览,从下载阶段继续(修复「暂停后继续重复请求元数据」)。
-      final GalleryMeta meta;
+      GalleryMeta meta;
       // confirmed=true 表示该任务已进入过下载阶段(或无需确认):
       // 暂停/恢复、应用重启后跳过重复解析与预览。
       // 未确认的任务(如重启前停留在待确认)→ 仍需预览与确认。
@@ -1392,15 +1403,53 @@ class Coordinator {
 
       if (t.options.requireConfirm && !t.confirmed) {
         checkInterrupted();
-        // 1.5 画廊页:封面(确认窗口展示)+ My Tags 样式(高亮);
+        // 1.5 画廊页:封面(确认窗口展示)+ My Tags 样式(高亮)+ 缺省体积/发布时间回填;
         // 失败静默,均非必需。
         String? coverUrl;
         final tagStyles = {...?t.options.galleryBook?.tagStyles};
         try {
           final coverHtml =
               await client.galleryPageHtml(t.parsed!, meta.token, page: 0);
-          coverUrl = EhClient.extractCoverUrl(coverHtml);
-          tagStyles.addAll(EhClient.extractTagStyles(coverHtml));
+          final parsedPage = EhClient.parseGalleryPreviewPage(
+            coverHtml,
+            t.parsed!,
+            meta.token,
+          );
+          coverUrl = parsedPage.coverUrl;
+          tagStyles.addAll(parsedPage.tagStyles);
+          final pageMeta = parsedPage.meta;
+          final missingSize = meta.filesize == null || meta.filesize! <= 0;
+          final missingCount = meta.filecount == null || meta.filecount! <= 0;
+          if ((missingSize && pageMeta.filesize != null) ||
+              (meta.posted == null && pageMeta.posted != null) ||
+              (missingCount && pageMeta.filecount != null) ||
+              (meta.category == null && pageMeta.category != null) ||
+              (meta.uploader == null && pageMeta.uploader != null)) {
+            meta = GalleryMeta(
+              gid: meta.gid,
+              token: meta.token,
+              site: meta.site,
+              sourceUrl: meta.sourceUrl,
+              sourceName: meta.sourceName,
+              authors: meta.authors,
+              title: meta.title,
+              titleJpn: meta.titleJpn ?? pageMeta.titleJpn,
+              thumbUrl: meta.thumbUrl ?? pageMeta.thumbUrl,
+              category: meta.category ?? pageMeta.category,
+              uploader: meta.uploader ?? pageMeta.uploader,
+              posted: meta.posted ?? pageMeta.posted,
+              filecount: missingCount ? pageMeta.filecount : meta.filecount,
+              filesize: missingSize ? pageMeta.filesize : meta.filesize,
+              rating: meta.rating ?? pageMeta.rating,
+              tags: meta.tags.isNotEmpty ? meta.tags : pageMeta.tags,
+              tagNames: meta.tagNames,
+              comicInfo: meta.comicInfo,
+            );
+            t.meta = meta;
+            if (t.pageTotal <= 0 && (meta.filecount ?? 0) > 0) {
+              t.pageTotal = meta.filecount!;
+            }
+          }
         } on DownloadInterrupt {
           rethrow;
         } on DioException catch (e) {
@@ -1464,9 +1513,7 @@ class Coordinator {
                 coverUrl: coverUrl,
                 tagStyles: tagStyles,
                 myTags: myTags,
-                imageSize: t.options.mode == 'archive'
-                    ? (t.options.dltype == 'res' ? 'resample' : 'original')
-                    : t.options.imageSize),
+                imageSize: t.options.effectivePreviewImageSize),
           },
         ));
         if (t.state == TaskState.awaitingConfirm && !pending.isCompleted) {
@@ -1980,8 +2027,14 @@ class Coordinator {
       String imageSize = 'resample'}) {
     final info = db == null ? null : translateTags(meta.tags, db);
     final watched = myTags?.watchedColors;
-    // 预览体积跟随直下图片尺寸:原图=元数据大小;重采样按估算系数
-    final estSize = estimateDownloadedSize(meta.filesize, imageSize);
+    // 预览体积跟随下载图片尺寸:原图=元数据大小;重采样按页数和单页均值估算
+    final origSize =
+        (meta.filesize != null && meta.filesize! > 0) ? meta.filesize : null;
+    final estSize = estimateDownloadedSize(
+      origSize,
+      imageSize,
+      filecount: meta.filecount,
+    );
     return {
       'gid': meta.gid,
       'url': meta.galleryUrl,
@@ -1997,9 +2050,12 @@ class Coordinator {
       'posted': meta.posted,
       'filecount': meta.filecount,
       'filesize': estSize,
-      'size_estimated': estSize != meta.filesize,
+      'original_filesize': origSize,
+      'size_estimated': estSize != null && estSize != origSize,
       'rating': meta.rating,
       'size_human': estSize != null ? humanReadableSize(estSize) : null,
+      'original_size_human':
+          origSize != null ? humanReadableSize(origSize) : null,
       'tags': [
         if (info != null)
           for (final i in info)

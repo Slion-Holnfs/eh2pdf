@@ -55,6 +55,7 @@ class _GalleryDocuments {
       'uploader': meta.uploader,
       'cover': meta.thumbUrl,
       'maxPage': meta.filecount,
+      'fileSize': meta.filesize,
       'rating': meta.rating,
       if (encounter != null &&
           encounter.scheme == 'https' &&
@@ -170,6 +171,7 @@ class _GalleryDocuments {
         ...?page,
         'japaneseTitle': page?['japaneseTitle'] ?? api?.titleJpn,
         'pageCount': page?['maxPage'] ?? api?.filecount ?? row?.pages,
+        'fileSize': page?['fileSize'] ?? api?.filesize,
         'cover': page?['cover'] ?? api?.thumbUrl ?? row?.thumbUrl,
         'uploader': page?['uploader'] ?? api?.uploader,
         'rating': page?['rating'] ?? api?.rating,

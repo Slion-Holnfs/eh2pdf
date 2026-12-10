@@ -1,6 +1,8 @@
 /// 共享数据模型。
 library;
 
+import 'dart:math' as math;
+
 import 'comic_info.dart';
 import 'direct_dns_provider.dart';
 import 'venera_repository.dart';
@@ -110,6 +112,11 @@ class GalleryMeta {
   /// 从 gdata 响应条目构造。
   factory GalleryMeta.fromGdata(Map<String, dynamic> json, EhSite site) {
     final rating = json['rating'];
+    int? positiveInt(Object? v) {
+      final n = v is num ? v.toInt() : int.tryParse(v?.toString().trim() ?? '');
+      return n != null && n > 0 ? n : null;
+    }
+
     return GalleryMeta(
       gid: json['gid'] as int,
       token: json['token'] as String,
@@ -119,15 +126,9 @@ class GalleryMeta {
       thumbUrl: json['thumb'] as String?,
       category: json['category'] as String?,
       uploader: json['uploader'] as String?,
-      posted: json['posted'] is String
-          ? int.tryParse(json['posted'] as String)
-          : json['posted'] as int?,
-      filecount: json['filecount'] is String
-          ? int.tryParse(json['filecount'] as String)
-          : json['filecount'] as int?,
-      filesize: json['filesize'] is num
-          ? (json['filesize'] as num).toInt()
-          : int.tryParse(json['filesize'] as String? ?? ''),
+      posted: positiveInt(json['posted']),
+      filecount: positiveInt(json['filecount']),
+      filesize: positiveInt(json['filesize']),
       rating: rating is num ? rating.toDouble() : double.tryParse('$rating'),
       tags: (json['tags'] as List? ?? const [])
           .map((e) => e.toString())
@@ -188,14 +189,61 @@ String galleryOutputBaseName(GalleryMeta meta) {
   return name;
 }
 
-/// 按直下图片尺寸估算的下载体积(预览用;归档模式为原图,不受影响)。
+/// 解析人类可读文件大小字符串(如 `83.55 MiB` / `12.4 MB` / `512 KiB` / `900 B`)为字节数。
+/// 无法识别或 `<= 0` 时返回 null。
+int? parseHumanFileSize(String? raw) {
+  if (raw == null) return null;
+  final m = RegExp(
+    r'([\d,]+(?:\.\d+)?)\s*(Ti?B|Gi?B|Mi?B|Ki?B|B)\b',
+    caseSensitive: false,
+  ).firstMatch(raw);
+  if (m == null) return null;
+  final value = double.tryParse(m.group(1)!.replaceAll(',', ''));
+  if (value == null || !value.isFinite || value <= 0) return null;
+  final unit = m.group(2)!.toLowerCase();
+  final double multiplier = switch (unit) {
+    'b' => 1,
+    'kb' || 'kib' => 1024,
+    'mb' || 'mib' => 1024 * 1024,
+    'gb' || 'gib' => 1024 * 1024 * 1024,
+    'tb' || 'tib' => 1024 * 1024 * 1024 * 1024,
+    _ => 0,
+  };
+  if (multiplier <= 0) return null;
+  final bytes = value * multiplier;
+  if (!bytes.isFinite || bytes <= 0 || bytes > (1 << 53)) return null;
+  return bytes.round();
+}
+
+/// 按直下图片尺寸估算的下载体积(预览用;归档原图不受影响)。
 ///
-/// resample(1280px)与原图的比例按典型 EH 图页估算,取 0.25 的保守系数;
-/// 返回 null 表示原图大小未知。
-int? estimateDownloadedSize(int? filesize, String imageSize) {
-  if (filesize == null) return null;
+/// - `original` 返回原始画廊字节数;
+/// - `resample`(1280px JPEG)在已知页数时按单页原图大小做对数饱和估算,
+///   避免小图集被过度低估、超大 PNG 原图集被过度高估;未知页数时沿用 0.25 系数;
+/// - 返回 null 表示原图大小未知或无效(`<= 0`)。
+int? estimateDownloadedSize(
+  int? filesize,
+  String imageSize, {
+  int? filecount,
+}) {
+  if (filesize == null || filesize <= 0) return null;
   if (imageSize == 'original') return filesize;
-  return (filesize * 0.25).round();
+  if (filecount == null || filecount <= 0) {
+    return (filesize * 0.25).round().clamp(1, filesize);
+  }
+  final avgOriginal = filesize / filecount;
+  const smallThreshold = 200 * 1024.0;
+  final double perPage;
+  if (avgOriginal <= smallThreshold) {
+    perPage = avgOriginal * 0.85;
+  } else {
+    final saturated = 170 * 1024.0 +
+        55 * 1024.0 * math.log(avgOriginal / smallThreshold);
+    final upper = math.min(avgOriginal * 0.9, 450 * 1024.0);
+    final lower = math.min(avgOriginal * 0.02, upper);
+    perPage = saturated.clamp(lower, upper).toDouble();
+  }
+  return (perPage * filecount).round().clamp(1, filesize);
 }
 
 /// E-Hentai 账号(登录 cookie)。

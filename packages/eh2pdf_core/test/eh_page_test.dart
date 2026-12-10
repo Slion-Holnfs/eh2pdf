@@ -54,4 +54,28 @@ void main() {
     );
     expect(meta.tags, containsAll(['female:tanlines', 'artist:someone']));
   });
+
+  test('画廊页解析:从 #gdd 提取体积、页数与发布时间', () {
+    const htmlWithGdd = '''
+<html><body>
+<h1 id="gn">Sample Gallery</h1>
+<div id="gdd"><table>
+  <tr><td class="gdt1">Posted:</td><td class="gdt2">2024-06-01 12:34</td></tr>
+  <tr><td class="gdt1">File Size:</td><td class="gdt2">83.55 MiB</td></tr>
+  <tr><td class="gdt1">Length:</td><td class="gdt2">35 pages</td></tr>
+</table></div>
+</body></html>
+''';
+    final meta = client.parseGalleryPage(
+      htmlWithGdd,
+      ParsedUrl(site: EhSite.ehentai, gid: 4359655, token: 'abcdef1234'),
+      'abcdef1234',
+    );
+    expect(meta.filecount, 35);
+    expect(meta.filesize, (83.55 * 1024 * 1024).round());
+    expect(
+      meta.posted,
+      DateTime.utc(2024, 6, 1, 12, 34).millisecondsSinceEpoch ~/ 1000,
+    );
+  });
 }

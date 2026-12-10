@@ -12,7 +12,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart' show CancelToken;
-import 'package:eh2pdf_core/eh2pdf_core.dart' show SourceRequest;
+import 'package:eh2pdf_core/eh2pdf_core.dart'
+    show SourceRequest, humanReadableSize;
 
 import '../services/search_tags.dart';
 import '../services/venera_library.dart';
@@ -192,6 +193,7 @@ class SourceBookLabel extends StatelessWidget {
     this.profileId,
     this.expanded = false,
     this.showPageCount = true,
+    this.showFileSize = true,
     this.onPageCountResolved,
   });
 
@@ -201,6 +203,7 @@ class SourceBookLabel extends StatelessWidget {
   final String? profileId;
   final bool expanded;
   final bool showPageCount;
+  final bool showFileSize;
   final ValueChanged<int>? onPageCountResolved;
 
   static const int _compactMaxTags = 4;
@@ -557,6 +560,8 @@ class SourceBookLabel extends StatelessWidget {
       height: 1.3,
     );
 
+    final knownFileSize = showFileSize ? _validPageCount(book.fileSize) : null;
+
     final metaItems = <Widget>[
       if (rating != null) _SourceBookRating(rating: rating, expanded: expanded),
       if (showBookPageCount)
@@ -569,6 +574,13 @@ class SourceBookLabel extends StatelessWidget {
           knownPageCount: knownPageCount,
           expanded: expanded,
           onPageCountResolved: onPageCountResolved,
+        ),
+      if (knownFileSize != null)
+        Text(
+          humanReadableSize(knownFileSize),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: secondaryStyle,
         ),
       if (authors.isNotEmpty)
         Text(

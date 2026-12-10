@@ -983,9 +983,38 @@ class EhClient {
     return gtr ?? tr ?? gl ?? link.parent;
   }
 
-  /// 画廊页解析兜底:标题 / 页数 / 标签 / 缩略图链接。
+  /// 画廊页解析兜底:标题 / 页数 / 体积 / 发布时间 / 标签 / 缩略图链接。
   GalleryMeta parseGalleryPage(String html, ParsedUrl u, String galleryToken) =>
       galleryMetadataFromDocument(html_parser.parse(html), u, galleryToken);
+
+  /// 一次 HTML 解析同时提取封面、标签样式与画廊元数据(避免重复 parse)。
+  static ({
+    String? coverUrl,
+    Map<String, GalleryTagStyle> tagStyles,
+    GalleryMeta meta,
+  }) parseGalleryPreviewPage(String html, ParsedUrl u, String galleryToken) {
+    final doc = html_parser.parse(html);
+    return (
+      coverUrl: coverFromDocument(doc),
+      tagStyles: tagStylesFromDocument(doc),
+      meta: galleryMetadataFromDocument(doc, u, galleryToken),
+    );
+  }
+
+  static int? _parseEhPostedUtc(String text) {
+    final m = RegExp(r'(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})')
+        .firstMatch(text);
+    if (m == null) return null;
+    final dt = DateTime.utc(
+      int.parse(m.group(1)!),
+      int.parse(m.group(2)!),
+      int.parse(m.group(3)!),
+      int.parse(m.group(4)!),
+      int.parse(m.group(5)!),
+    );
+    final sec = dt.millisecondsSinceEpoch ~/ 1000;
+    return sec > 0 ? sec : null;
+  }
 
   static GalleryMeta galleryMetadataFromDocument(
       dom.Document doc, ParsedUrl u, String galleryToken) {
@@ -998,13 +1027,44 @@ class EhClient {
     final jpn = doc.querySelector('#gj')?.text.trim();
     final titleJpn = (jpn == null || jpn.isEmpty) ? null : jpn;
 
+    final gdd = doc.querySelector('#gdd');
+    final gddText = gdd?.text ?? '';
+    int? filesize;
+    int? posted;
+    if (gdd != null) {
+      for (final row in gdd.querySelectorAll('tr')) {
+        final label = row.querySelector('.gdt1')?.text.trim().toLowerCase() ?? '';
+        final value = row.querySelector('.gdt2')?.text.trim() ?? '';
+        if (value.isEmpty) continue;
+        if (filesize == null && label.startsWith('file size')) {
+          filesize = parseHumanFileSize(value);
+        } else if (posted == null && label.startsWith('posted')) {
+          posted = _parseEhPostedUtc(value);
+        }
+      }
+    }
+    filesize ??= parseHumanFileSize(
+      RegExp(
+        r'File\s*Size\s*:\s*([\d,]+(?:\.\d+)?\s*(?:Ti?B|Gi?B|Mi?B|Ki?B|B))\b',
+        caseSensitive: false,
+      ).firstMatch(gddText)?.group(1),
+    );
+    posted ??= _parseEhPostedUtc(
+      RegExp(r'Posted\s*:\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})',
+              caseSensitive: false)
+          .firstMatch(gddText)
+          ?.group(1) ??
+          '',
+    );
+
     final length = RegExp(r'([\d,]+)\s+pages?\b', caseSensitive: false)
-            .firstMatch(doc.querySelector('#gdd')?.text ?? '')
+            .firstMatch(gddText)
             ?.group(1) ??
         RegExp(r'\bof\s+([\d,]+)\s+images?\b', caseSensitive: false)
             .firstMatch(doc.querySelector('.gpc')?.text ?? '')
             ?.group(1);
     var filecount = int.tryParse(length?.replaceAll(',', '') ?? '');
+    if (filecount != null && filecount <= 0) filecount = null;
     if (filecount == null &&
         doc.querySelector('.ptt a[href*="p="], a[rel="next"]') == null) {
       final numbers =
@@ -1041,7 +1101,9 @@ class EhClient {
       site: u.site,
       title: title,
       titleJpn: titleJpn,
+      posted: posted,
       filecount: filecount,
+      filesize: filesize,
       uploader: doc.querySelector('#gdn a')?.text.trim(),
       category: doc.querySelector('#gdc .cn, #gdc .cs')?.text.trim(),
       rating: double.tryParse((doc.querySelector('#rating_label')?.text ?? '')

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ffi' show NativePort;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
@@ -42,8 +41,8 @@ part 'venera_gallery.dart';
 part 'venera_diagnostics.dart';
 part 'venera_gallery_metadata.dart';
 part 'venera_page_counts.dart';
+part 'venera_size_estimates.dart';
 part 'venera_host.dart';
-part 'venera_jm_checkin.dart';
 part 'venera_runtime.dart';
 
 typedef VeneraSettingDialog = Future<int?> Function(
@@ -72,7 +71,6 @@ class VeneraSource {
           Uri.parse(defaultVeneraIndex).resolve('$id.js').toString();
   bool get isOfficialPicacg => _official('picacg');
   bool get isOfficialWnacg => _official('wnacg');
-  bool get hasPublicFavoriteFolders => _official('lanraragi');
   VeneraSource withProfile(String id) => VeneraSource(
     key,
     name,
@@ -91,6 +89,7 @@ class VeneraBook extends BookMetadata {
     super.subtitle,
     super.japaneseTitle,
     super.pageCount,
+    super.fileSize,
     super.tags,
     super.tagNames,
     super.thumbnailHook,
@@ -115,6 +114,7 @@ class VeneraBook extends BookMetadata {
          subtitle: data.subtitle,
          japaneseTitle: data.japaneseTitle,
          pageCount: data.pageCount,
+         fileSize: data.fileSize,
          tags: data.tags,
          tagNames: data.tagNames,
          thumbnailHook: data.thumbnailHook,
@@ -165,6 +165,7 @@ class VeneraDetails extends VeneraBook {
         subtitle: subtitle ?? book.subtitle,
         japaneseTitle: japaneseTitle ?? book.japaneseTitle,
         pageCount: pageCount ?? book.pageCount,
+        fileSize: fileSize ?? book.fileSize,
         authors: {...authors, ...book.authors}.toList(),
         uploader: uploader ?? book.uploader,
         rating: rating ?? book.rating,
@@ -386,7 +387,9 @@ Uri repositoryIndex(String value) {
   final parts = u.pathSegments.where((e) => e.isNotEmpty).toList();
   if (u.host.toLowerCase() == 'github.com' && parts.length >= 2) {
     final repo = parts[1].replaceFirst(RegExp(r'\.git$'), '');
-    final official = parts[0] == 'venera-app' && repo == 'venera-configs';
+    final official =
+        (parts[0] == 'Slion-Holnfs' || parts[0] == 'venera-app') &&
+        repo == 'venera-configs';
     var path = [official ? 'main' : 'HEAD', 'index.json'];
     if (parts.length >= 4 && {'blob', 'tree', 'raw'}.contains(parts[2])) {
       path = parts.sublist(3);
@@ -1146,7 +1149,6 @@ Future<dynamic> _runSource(
 }
 
 String? _privateDiagnosticReason(Object error) {
-  if (error is _JmCheckInFailure) return error.diagnosticMessage;
   if (error is PicacgLoginException ||
       error is VeneraLoginConnectionException) {
     return error.toString();
@@ -1177,13 +1179,6 @@ bool _privateOperation(String op) => const {
 }.contains(op);
 
 String _dailyGate(Directory session) => 'eh2pdf.daily.${_hash(session.path)}';
-final _standaloneLaunchId = const Uuid().v4();
-// The UI and download coordinators share the same routing service for this
-// launch. Switching callers must not retrigger a startup mirror refresh.
-String get _sourceLaunchId {
-  final broker = SystemRoutes.broker;
-  return broker == null ? _standaloneLaunchId : '$pid/${broker.nativePort}';
-}
 
 void _releaseDaily(Directory session, SendPort? owner) {
   final gate = _dailyGate(session);
@@ -1312,8 +1307,7 @@ Future<dynamic> _invokeSource(
         }
       case 'error':
         result.completeError(
-          interrupted ??
-              (event[1] is _JmCheckInFailure ? event[1] : StateError(event[1])),
+          interrupted ?? StateError(event[1]),
           event.length > 2 ? StackTrace.fromString(event[2] as String) : null,
         );
       case 'loginConnection':
@@ -1360,7 +1354,6 @@ Future<dynamic> _invokeSource(
         CredentialVault.isolateKey,
         onBytes != null,
         Diagnostics.sink != null,
-        _sourceLaunchId,
       ],
       onError: port.sendPort,
       onExit: port.sendPort,
@@ -1402,7 +1395,6 @@ Future<void> _sourceWorker(List request) async {
     allowDisabled: request[2] == 'logout',
   );
   runtime.host.operation = request[2] as String;
-  runtime.host.launchId = request[13] as String;
   final control = ReceivePort();
   final interrupted = Completer<void>();
   runtime.host.claimDaily = () => IsolateNameServer.registerPortWithName(
@@ -1427,7 +1419,7 @@ Future<void> _sourceWorker(List request) async {
       }
     };
   }
-  if (request[2] == 'pageCount') {
+  if (request[2] == 'pageCount' || request[2] == 'estimateSize') {
     runtime.host.onCountProgress = () => port.send(['heartbeat', null]);
   }
   control.listen((_) {
@@ -1484,6 +1476,14 @@ Future<void> _sourceWorker(List request) async {
         onChunk,
       );
     }
+    if (request[2] == 'estimateSize') {
+      final a = request[3] as List;
+      return runtime.estimateSize(
+        a[0] as String,
+        a[1] as String?,
+        (a[2] as List).cast<String>(),
+      );
+    }
     if (request[2] == 'thumbnail') {
       final input = (request[3] as List).single;
       return runtime.vm.evaluate(
@@ -1533,11 +1533,7 @@ Future<void> _sourceWorker(List request) async {
           (request[2] == 'browserLogin' || request[2] == 'webLogin');
       response = [
         'error',
-        if (request[2] == 'settingAction' &&
-            runtime.host.jmCheckInFailure != null)
-          runtime.host.jmCheckInFailure
-        else
-          webLogin ? message.split('\n').first : message,
+        webLogin ? message.split('\n').first : message,
         stack,
       ];
     }

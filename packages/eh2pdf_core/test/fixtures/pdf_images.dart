@@ -83,21 +83,93 @@ class PdfImageStream {
       RegExp(r'/ColorSpace\s*\[?\s*/(\w+)').firstMatch(dictionary)![1]!;
   String get filter => RegExp(r'/Filter\s*/(\w+)').firstMatch(dictionary)![1]!;
 
+  Uint8List? get indexedPalette {
+    final match = RegExp(
+      r'/ColorSpace\s*\[\s*/Indexed\s+(?:/\w+|\[\s*/ICCBased\s+\d+\s+0\s+R\s*\])\s+\d+\s*<([0-9a-fA-F]+)>\s*\]',
+    ).firstMatch(dictionary);
+    if (match == null) return null;
+    final hex = match[1]!;
+    return Uint8List.fromList([
+      for (var i = 0; i < hex.length; i += 2)
+        int.parse(hex.substring(i, i + 2), radix: 16),
+    ]);
+  }
+
+  static int _paeth(int a, int b, int c) {
+    final p = a + b - c;
+    final pa = (p - a).abs();
+    final pb = (p - b).abs();
+    final pc = (p - c).abs();
+    if (pa <= pb && pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+  }
+
   List<int> get samples {
     expect(filter, 'FlateDecode');
-    final raw = zlib.decode(bytes);
+    var raw = zlib.decode(bytes);
     if (dictionary.contains('/DecodeParms')) {
-      expect(_integer('Predictor'), 2);
-      expect(bits, 8);
+      final predictor = _integer('Predictor');
       expect(_integer('Columns'), width);
       final colors = _integer('Colors');
-      final row = colors * width;
-      expect(raw.length, row * height);
-      for (var start = 0; start < raw.length; start += row) {
-        for (var i = start + colors; i < start + row; i++) {
-          raw[i] = (raw[i] + raw[i - colors]) & 255;
+      final parmsBits = RegExp(r'/DecodeParms<<.*?/BitsPerComponent\s+(\d+)')
+          .firstMatch(dictionary);
+      final bpc = parmsBits == null ? bits : int.parse(parmsBits[1]!);
+      expect(bpc, bits);
+      if (predictor == 2) {
+        expect(bits, 8);
+        final row = colors * width;
+        expect(raw.length, row * height);
+        for (var start = 0; start < raw.length; start += row) {
+          for (var i = start + colors; i < start + row; i++) {
+            raw[i] = (raw[i] + raw[i - colors]) & 255;
+          }
+        }
+      } else {
+        expect(predictor, inInclusiveRange(10, 15));
+        final bpp = (colors * bits + 7) ~/ 8;
+        final rowBytes = (width * colors * bits + 7) ~/ 8;
+        final stride = rowBytes + 1;
+        expect(raw.length, stride * height);
+        final out = Uint8List(rowBytes * height);
+        for (var y = 0; y < height; y++) {
+          final srcOff = y * stride;
+          final dstOff = y * rowBytes;
+          final prevOff = (y - 1) * rowBytes;
+          final filterType = raw[srcOff];
+          for (var x = 0; x < rowBytes; x++) {
+            final s = raw[srcOff + 1 + x];
+            final left = x < bpp ? 0 : out[dstOff + x - bpp];
+            final up = y == 0 ? 0 : out[prevOff + x];
+            final upLeft = (y == 0 || x < bpp) ? 0 : out[prevOff + x - bpp];
+            out[dstOff + x] = switch (filterType) {
+              0 => s,
+              1 => (s + left) & 255,
+              2 => (s + up) & 255,
+              3 => (s + ((left + up) >> 1)) & 255,
+              4 => (s + _paeth(left, up, upLeft)) & 255,
+              _ => throw StateError('unexpected PNG filter $filterType'),
+            };
+          }
+        }
+        raw = out;
+      }
+    }
+    if (bits < 8) {
+      final colors = colorSpace == 'DeviceRGB' ? 3 : 1;
+      final rowBytes = (width * colors * bits + 7) ~/ 8;
+      final mask = (1 << bits) - 1;
+      final unpacked = <int>[];
+      for (var y = 0; y < height; y++) {
+        final rowStart = y * rowBytes;
+        for (var x = 0; x < width * colors; x++) {
+          final bitIndex = x * bits;
+          final byte = raw[rowStart + (bitIndex >> 3)];
+          final shift = 8 - bits - (bitIndex & 7);
+          unpacked.add((byte >> shift) & mask);
         }
       }
+      return unpacked;
     }
     if (bits == 8) return raw;
     expect(bits, 16);
@@ -106,6 +178,25 @@ class PdfImageStream {
 }
 
 void expectPdfPixels(PdfImageStream page, img.Image source) {
+  if (page.colorSpace == 'Indexed') {
+    expect((page.width, page.height), (source.width, source.height));
+    final palette = page.indexedPalette!;
+    final indices = page.samples;
+    expect(indices, hasLength(source.width * source.height));
+    final expanded = <int>[
+      for (final idx in indices) ...[
+        palette[idx * 3],
+        palette[idx * 3 + 1],
+        palette[idx * 3 + 2],
+      ],
+    ];
+    final rgb = source.convert(format: img.Format.uint8, numChannels: 3);
+    expect(
+      expanded,
+      orderedEquals([for (final p in rgb) ...[p.r, p.g, p.b]]),
+    );
+    return;
+  }
   final gray = source.numChannels <= 2;
   expect(
     (page.width, page.height, page.bits),

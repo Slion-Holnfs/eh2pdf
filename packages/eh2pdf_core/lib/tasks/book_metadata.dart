@@ -7,6 +7,7 @@ class BookMetadata {
     this.subtitle,
     this.japaneseTitle,
     this.pageCount,
+    this.fileSize,
     this.authors = const [],
     this.uploader,
     this.rating,
@@ -17,7 +18,7 @@ class BookMetadata {
   });
 
   final String? cover, subtitle, uploader, japaneseTitle;
-  final int? pageCount;
+  final int? pageCount, fileSize;
   final double? rating;
   final List<String> authors, tags;
   final Map<String, String> tagNames;
@@ -37,7 +38,9 @@ class BookMetadata {
         uploader: gallery.uploader ?? uploader,
         posted: gallery.posted,
         filecount: gallery.filecount ?? pageCount,
-        filesize: gallery.filesize,
+        filesize: (gallery.filesize != null && gallery.filesize! > 0)
+            ? gallery.filesize
+            : fileSize,
         rating: gallery.rating ?? rating,
         authors: {...gallery.authors, ...authors}.toList(),
         tags: {...gallery.tags, ...tags}.toList(),
@@ -47,6 +50,7 @@ class BookMetadata {
 
   BookMetadata withPageCount(int count) => BookMetadata(
         pageCount: count,
+        fileSize: fileSize,
         japaneseTitle: japaneseTitle,
         cover: cover,
         subtitle: subtitle,
@@ -75,11 +79,18 @@ class BookMetadata {
     final styles = value['tagStyles'];
     final rating = value['rating'];
     final count = int.tryParse(value['pageCount']?.toString() ?? '');
+    final rawSize = value['fileSize'];
+    final parsedSize = rawSize is num
+        ? rawSize.toInt()
+        : rawSize is String
+            ? int.tryParse(rawSize.trim()) ?? parseHumanFileSize(rawSize)
+            : null;
     return BookMetadata(
       cover: text(value['cover']),
       subtitle: text(value['subtitle']),
       japaneseTitle: text(value['japaneseTitle']),
       pageCount: count != null && count > 0 ? count : null,
+      fileSize: parsedSize != null && parsedSize > 0 ? parsedSize : null,
       uploader: text(value['uploader']),
       authors:
           {...strings(value['authors']), ...authorsFromTags(tags)}.toList(),
@@ -135,6 +146,7 @@ class BookMetadata {
         if (subtitle != null) 'subtitle': subtitle,
         if (japaneseTitle != null) 'japaneseTitle': japaneseTitle,
         if (pageCount != null) 'pageCount': pageCount,
+        if (fileSize != null) 'fileSize': fileSize,
         if (authors.isNotEmpty) 'authors': authors,
         if (uploader != null) 'uploader': uploader,
         if (rating != null) 'rating': rating,

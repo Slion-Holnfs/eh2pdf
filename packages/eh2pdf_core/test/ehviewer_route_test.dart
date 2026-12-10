@@ -82,7 +82,9 @@ void main() {
           final route = settings.sourceNetwork(officialGalleryScript, null);
           expect(route.ehViewerDirect, viewer);
           expect(route.directDns, dns ? DirectDnsProvider.google : null);
-          expect(settings.directSourceUrls.map(veneraStorageUrl), [alias]);
+          expect(settings.directSourceUrls.map(veneraStorageUrl), [
+            veneraStorageUrl(officialGalleryScript),
+          ]);
           expect(
             settings
                 .sourceNetwork('https://example.org/ehentai.js', null)

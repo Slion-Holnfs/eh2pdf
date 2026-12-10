@@ -5,13 +5,14 @@ use std::ops::Range;
 
 use flate2::{bufread, write::ZlibEncoder, Compression};
 
-mod rgb_flate;
-pub(crate) use rgb_flate::RgbFlate;
+mod png_predictor;
+use png_predictor::PngPredictor;
 
 use crate::{
     cipher,
     ffi::{Offsets, PageSpec},
     jpeg::{self, Jpeg},
+    png::{IdatReader, PngColor, PngPassthrough},
     Result,
 };
 
@@ -20,8 +21,7 @@ const END_STREAM: &[u8] = b"\nendstream\nendobj\n";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Prediction {
     None,
-    Horizontal,
-    RgbTriplets,
+    Png,
 }
 
 pub(crate) struct LosslessImage<'a> {
@@ -290,54 +290,92 @@ impl Read for PixelPlane<'_> {
     }
 }
 
-// fdeflate writes short chunks. Buffer them in memory until the existing PDF
-// stream writer asks for more, including when AES needs a whole CBC block.
-struct FlateOutput<'a>(&'a RefCell<Vec<u8>>);
-
-impl Write for FlateOutput<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(bytes);
-        Ok(bytes.len())
+fn encode_pdf_hex_string(bytes: &[u8], key: &[u8]) -> Result<String> {
+    let encoded: std::borrow::Cow<'_, [u8]> = if key.is_empty() {
+        std::borrow::Cow::Borrowed(bytes)
+    } else {
+        let mut encrypted = Vec::with_capacity(stored_length(bytes.len() as u64, key) as usize);
+        let mut slice = bytes;
+        write_encrypted_stream(&mut slice, bytes.len() as u64, &mut encrypted, key)?;
+        std::borrow::Cow::Owned(encrypted)
+    };
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(encoded.len() * 2);
+    for &byte in encoded.as_ref() {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
     }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-struct PredictedFlate<'a> {
-    groups: std::slice::Chunks<'a, u8>,
-    encoder: Option<fdeflate::Compressor<BufWriter<FlateOutput<'a>>>>,
-    buffer: &'a RefCell<Vec<u8>>,
-    consumed: usize,
-}
-
-impl Read for PredictedFlate<'_> {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        if output.is_empty() {
-            return Ok(0);
-        }
-        while self.consumed == self.buffer.borrow().len() {
-            self.buffer.borrow_mut().clear();
-            self.consumed = 0;
-            let Some(mut encoder) = self.encoder.take() else {
-                return Ok(0);
-            };
-            if let Some(group) = self.groups.next() {
-                encoder.write_data(group)?;
-                self.encoder = Some(encoder);
-            } else {
-                encoder.finish()?.flush()?;
-            }
-        }
-        let n = (&self.buffer.borrow()[self.consumed..]).read(output)?;
-        self.consumed += n;
-        Ok(n)
-    }
+    Ok(out)
 }
 
 fn standard_flate(source: impl BufRead) -> impl Read {
-    bufread::ZlibEncoder::new(source, Compression::fast())
+    bufread::ZlibEncoder::new(source, Compression::default())
+}
+
+pub(crate) fn write_png_passthrough_fragment(
+    fragment: &str,
+    page: &PageSpec,
+    key: &[u8],
+    png: &PngPassthrough,
+    file: &mut File,
+) -> Result<Offsets> {
+    validate_page(page, key)?;
+    let (base_device, signature) = png.color.base_device();
+    let profile = png
+        .icc
+        .as_deref()
+        .filter(|icc| icc.get(16..20) == Some(signature));
+    if profile.is_some() && page.profile == 0 {
+        return Err("missing PDF image resource object number".into());
+    }
+    let base_space = if profile.is_some() {
+        format!("[/ICCBased {} 0 R]", page.profile)
+    } else {
+        format!("/{base_device}")
+    };
+    let space = if png.color == PngColor::Indexed {
+        let palette = png.palette.as_deref().ok_or("missing PNG palette")?;
+        let hival = palette.len() / 3 - 1;
+        let hex = encode_pdf_hex_string(palette, key)?;
+        format!("[/Indexed {base_space} {hival} <{hex}>]")
+    } else {
+        base_space
+    };
+    let colors = png.color.stream_colors();
+    let info = format!(
+        "{} 0 obj\n<</Type/XObject/Subtype/Image/Width {}/Height {}/BitsPerComponent {}/ColorSpace{space}/DecodeParms<</Predictor 15/Colors {colors}/BitsPerComponent {}/Columns {}>>/Filter/FlateDecode/Length {}>>\nstream\n",
+        page.image,
+        png.width,
+        png.height,
+        png.bits,
+        png.bits,
+        png.width,
+        stored_length(png.zlib_len, key),
+    );
+    let mut out = BufWriter::with_capacity(32 * 1024, File::create_new(fragment)?);
+    let mut offsets = Offsets::default();
+    out.write_all(info.as_bytes())?;
+    let idat = IdatReader::new(file, &png.idat_ranges, png.zlib_len);
+    let length = write_stream(idat, Some(png.zlib_len), &mut out, key)?;
+    out.write_all(END_STREAM)?;
+    let mut next = info.len() as u64 + length + END_STREAM.len() as u64;
+    if let Some(icc) = profile {
+        offsets.profile = next;
+        let dictionary = format!(
+            "/N {}/Alternate/{base_device}",
+            png.color.icc_components()
+        );
+        next = write_flate_stream(
+            &mut out,
+            next,
+            page.profile,
+            &dictionary,
+            standard_flate(icc),
+            key,
+        )?;
+    }
+    offsets.contents = next;
+    finish_page(out, page, key, 1, offsets)
 }
 
 fn write_flate_stream(
@@ -378,8 +416,6 @@ pub(crate) fn write_lossless_fragment(
     let stride = color_bytes + usize::from(image.has_alpha) * sample_bytes;
     if pixels == 0
         || !matches!(image.bits, 8 | 16)
-        || (image.prediction != Prediction::None && (image.bits != 8 || image.has_alpha))
-        || (image.prediction == Prediction::RgbTriplets && image.components != 3)
         || pixels.checked_mul(stride as u64) != Some(image.samples.len() as u64)
     {
         return Err("invalid lossless PDF sample buffer".into());
@@ -407,10 +443,10 @@ pub(crate) fn write_lossless_fragment(
         image.width, image.height, image.bits
     );
     let mut color = format!("{geometry}/ColorSpace{space}");
-    if image.prediction != Prediction::None {
+    if image.prediction == Prediction::Png {
         color.push_str(&format!(
-            "/DecodeParms<</Predictor 2/Colors {}/BitsPerComponent 8/Columns {}>>",
-            image.components, image.width
+            "/DecodeParms<</Predictor 15/Colors {}/BitsPerComponent {}/Columns {}>>",
+            image.components, image.bits, image.width
         ));
     }
     if has_transparency {
@@ -420,54 +456,83 @@ pub(crate) fn write_lossless_fragment(
     let mut offsets = Offsets::default();
     let swap_u16 = cfg!(target_endian = "little") && image.bits == 16;
     let plane = |channels| PixelPlane::new(image.samples, stride, channels, swap_u16);
-    let mut next = if image.prediction == Prediction::RgbTriplets {
-        write_flate_stream(
+    let mut next = match (image.prediction, image.has_alpha || swap_u16) {
+        (Prediction::Png, true) => write_flate_stream(
             &mut out,
             0,
             page.image,
             &color,
-            RgbFlate::new(image.samples)?,
+            standard_flate(PngPredictor::new(
+                plane(0..color_bytes),
+                image.width,
+                image.components,
+                image.bits,
+            )),
             key,
-        )?
-    } else if image.prediction == Prediction::Horizontal {
-        let buffer = RefCell::new(Vec::with_capacity(64 * 1024));
-        let encoder = fdeflate::Compressor::new(BufWriter::new(FlateOutput(&buffer)))?;
-        let stream = PredictedFlate {
-            groups: image.samples.chunks(32 * 1024),
-            encoder: Some(encoder),
-            buffer: &buffer,
-            consumed: 0,
-        };
-        write_flate_stream(&mut out, 0, page.image, &color, stream, key)?
-    } else if image.has_alpha || swap_u16 {
-        write_flate_stream(
+        )?,
+        (Prediction::Png, false) => write_flate_stream(
+            &mut out,
+            0,
+            page.image,
+            &color,
+            standard_flate(PngPredictor::new(
+                image.samples,
+                image.width,
+                image.components,
+                image.bits,
+            )),
+            key,
+        )?,
+        (Prediction::None, true) => write_flate_stream(
             &mut out,
             0,
             page.image,
             &color,
             standard_flate(plane(0..color_bytes)),
             key,
-        )?
-    } else {
-        write_flate_stream(
+        )?,
+        (Prediction::None, false) => write_flate_stream(
             &mut out,
             0,
             page.image,
             &color,
             standard_flate(image.samples),
             key,
-        )?
+        )?,
     };
     if has_transparency {
         offsets.mask = next;
-        next = write_flate_stream(
-            &mut out,
-            next,
-            page.mask,
-            &format!("{geometry}/ColorSpace/DeviceGray"),
-            standard_flate(plane(color_bytes..stride)),
-            key,
-        )?;
+        let predict_mask =
+            image.prediction == Prediction::Png && pixels.saturating_mul(sample_bytes as u64) >= 4096;
+        let mut mask_dict = format!("{geometry}/ColorSpace/DeviceGray");
+        if predict_mask {
+            mask_dict.push_str(&format!(
+                "/DecodeParms<</Predictor 15/Colors 1/BitsPerComponent {}/Columns {}>>",
+                image.bits, image.width
+            ));
+            next = write_flate_stream(
+                &mut out,
+                next,
+                page.mask,
+                &mask_dict,
+                standard_flate(PngPredictor::new(
+                    plane(color_bytes..stride),
+                    image.width,
+                    1,
+                    image.bits,
+                )),
+                key,
+            )?;
+        } else {
+            next = write_flate_stream(
+                &mut out,
+                next,
+                page.mask,
+                &mask_dict,
+                standard_flate(plane(color_bytes..stride)),
+                key,
+            )?;
+        }
     }
     if let Some(icc) = profile {
         offsets.profile = next;

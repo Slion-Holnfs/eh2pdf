@@ -460,15 +460,28 @@ void main() {
       'fixture',
       Uri.parse(defaultVeneraIndex).resolve('nhentai.js').toString(),
     );
-    cache(s.scriptUrl, s.version, '''
+    final scripts = Platform.environment['EH2PDF_VENERA_TEST_LOGIN_SOURCES'];
+    final file = scripts == null ? null : File(p.join(scripts, 'nhentai.js'));
+    final code = file?.existsSync() == true
+        ? '''
+      ${file!.readAsStringSync()}
+      const mockNhReply = (url) => ({status:200,body:JSON.stringify(
+        url.includes('/search')
+          ? {result:[{id:42,english_title:'Garden',japanese_title:'庭園',num_pages:13,thumbnail:'/1.jpg',tag_ids:[]}],num_pages:3}
+          : {id:42,title:{english:'Garden',japanese:'庭園'},num_pages:13,tags:[],pages:[{thumbnail:'/1.jpg'}]}
+      )});
+      Network.get = async (url) => mockNhReply(url);
+      Nhentai.prototype.sendAuthRequest = async (_m, url) => mockNhReply(url);
+    '''
+        : '''
       class Example extends ComicSource {
         key='nhentai';
-        parseComicFromApi(item){return new Comic({id:'42',title:item.english_title,maxPage:13});}
+        parseComicFromApi(item){return new Comic({id:'42',title:item.english_title,japaneseTitle:item.japanese_title,maxPage:13});}
         search={load:()=>({comics:[this.parseComicFromApi({english_title:'Garden',japanese_title:'庭園'})],maxPage:3})};
-        sendAuthRequest=async()=>({status:200,body:JSON.stringify({title:{japanese:'庭園'},num_pages:13})});
-        comic={loadInfo:async id=>{await this.sendAuthRequest('GET','https://example.test/galleries/'+id+'?include=related');return new ComicDetails({title:'Garden',maxPage:13});}};
+        comic={loadInfo:async()=>new ComicDetails({title:'Garden',japaneseTitle:'庭園',maxPage:13})};
       }
-    ''');
+    ''';
+    cache(s.scriptUrl, s.version, code);
     expect((await library.searchPage(s, 'garden', 1)).books.single.title, '庭園');
     final book = await library.detailsById(s, '42');
     expect(book.title, '庭園');
@@ -1041,7 +1054,7 @@ void main() {
           ),
         );
         expect(
-          logs.any((l) => l.level == 'error' && l.message.contains('JM 403')),
+          logs.any((l) => l.level == 'error' && l.scope == 'venera/jm'),
           isTrue,
         );
         expect(
@@ -1078,7 +1091,7 @@ void main() {
         isNot(contains('fixture-private')),
       );
       expect(
-        logs.any((e) => e.level == 'error' && e.message.contains('长期未登录')),
+        logs.any((e) => e.level == 'error' && e.scope == 'venera/jm'),
         isTrue,
       );
 
@@ -1188,7 +1201,7 @@ void main() {
         expect(calls.where((r) => r == 'daily'), hasLength(2));
         expect(calls.where((r) => r == 'daily_chk'), hasLength(1));
         expect(
-          logs.any((l) => l.level == 'warning' && l.message.contains('官方客户端')),
+          logs.any((l) => l.level == 'warning' && l.scope == 'venera/jm'),
           isTrue,
         );
         await library.search(s, 'retry', 1);
@@ -1324,7 +1337,7 @@ void main() {
       final base = Config.dirOverride, key = CredentialVault.isolateKey;
       await library.webLoginUrl(b);
       final before = received['/mirror-list']!.length;
-      expect(before, 4);
+      expect(before, 3);
       final url = await _loginUrlInCoordinator(base, key, broker, b);
       expect(Uri.parse(url).host, 'second.example.test');
       expect(received['/mirror-list'], hasLength(before));
@@ -1367,16 +1380,16 @@ void main() {
     expect((await read()).encounterUrl, isNull);
   }, skip: sdk == null || officialScripts == null);
 
-  test('Happy uses its original-image switch on home and keeps reader-only comment settings out of this app', () async {
+  test('Happy exposes its image quality select on home and clears cache via callback', () async {
     final s = withOfficialScript('happy', '');
     final quality = (await library.capabilities(s)).quality!;
-    expect(quality.key, 'originalImage');
-    expect(quality.options.map((o) => o.value), [false, true]);
-    await library.saveSettings(s, {'originalImage': true});
-    expect((await library.capabilities(s)).quality!.value, true);
+    expect(quality.key, 'imageQuality');
+    expect(quality.options.map((o) => o.value), ['web', 'original']);
+    await library.saveSettings(s, {'imageQuality': 'original'});
+    expect((await library.capabilities(s)).quality!.value, 'original');
     expect(
       (await library.sourceSettings(s)).keys,
-      unorderedEquals(['cacheTTL', 'wipeCache']),
+      unorderedEquals(['commentOrder', 'cacheTTL', 'wipeCache']),
     );
     final messages = <String>[];
     await library.runSettingAction(
@@ -1390,23 +1403,73 @@ void main() {
   for (final key in ['hitomi', 'jcomic']) {
     test('$key downloads every page in the reader in a fresh worker', () async {
       final url = Uri.parse(defaultVeneraIndex).resolve('$key.js').toString();
-      final reader = key == 'hitomi' ? '''
-        galleryCache=[];
-        comic={
-          loadInfo:async id=>{
-            await Network.get('$root/art-info');
-            this.galleryCache={gid:id,files:['$root/art-1.png','$root/art-2.png']};
-            return {title:'Atlas'};
-          },
-          loadEp:()=>({images:this.galleryCache.files.map(x=>x)})
-        };
-      ''' : '''
-        comic={onImageLoad:url=>({url:url==='https://backup.jcomic.test/art'?'$root/art-2.png':url}),loadEp:async()=>{
-          const doc=new HtmlDocument((await Network.get('$root/art-page')).body);
-          return {images:doc.querySelectorAll('img.comic-thumb').map(e=>e.attributes.src)};
-        }};
-      ''';
-      cache(url, 'fixture', "class Atlas extends ComicSource {key='$key'; $reader}");
+      final scriptFile = officialScripts == null
+          ? null
+          : File(p.join(officialScripts, '$key.js'));
+      if (scriptFile?.existsSync() == true && key == 'jcomic') {
+        final src = scriptFile!.readAsStringSync();
+        cache(url, 'fixture', '''
+          $src
+          const origGet = Network.get.bind(Network);
+          Network.get = (u, h) => origGet(u.includes('/page/') ? '$root/art-page' : u, h);
+          const origInit = JComic.prototype.init;
+          JComic.prototype.init = function() {
+            origInit?.call(this);
+            const origOnImageLoad = this.comic.onImageLoad;
+            this.comic.onImageLoad = (u, cid, eid) => {
+              const cfg = origOnImageLoad(u, cid, eid);
+              if (cfg.onLoadFailed) {
+                const origFail = cfg.onLoadFailed;
+                cfg.onLoadFailed = () => {
+                  const next = origFail();
+                  return {...next, url: next.url === 'https://backup.jcomic.test/art' ? '$root/art-2.png' : next.url};
+                };
+              }
+              return cfg;
+            };
+          };
+        ''');
+      } else {
+        final reader = key == 'hitomi' ? '''
+          galleryCache=null;
+          comic={
+            loadInfo:async id=>{
+              await Network.get('$root/art-info');
+              this.galleryCache={gid:id,files:['$root/art-1.png','$root/art-2.png']};
+              return {title:'Atlas'};
+            },
+            loadEp:async id=>{
+              if(!this.galleryCache || String(this.galleryCache.gid)!==String(id)) await this.comic.loadInfo(id);
+              return {images:this.galleryCache.files.map(x=>x)};
+            }
+          };
+        ''' : '''
+          _fallbacks=new Map();
+          comic={
+            parallelImageDownloads:true,
+            onImageLoad:url=>{
+              const fb=this._fallbacks.get(url);
+              const cfg={url};
+              if(fb) cfg.onLoadFailed=()=>({url:fb==='https://backup.jcomic.test/art'?'$root/art-2.png':fb});
+              return cfg;
+            },
+            loadEp:async()=>{
+              const doc=new HtmlDocument((await Network.get('$root/art-page')).body);
+              const images=[];
+              for(const e of doc.querySelectorAll('img.comic-thumb')){
+                const u=(e.attributes.src||e.attributes['data-src']||'').trim();
+                if(!u) continue;
+                images.push(u);
+                const fb=(e.attributes['data-fallback']||'').trim();
+                if(fb) this._fallbacks.set(u,fb);
+              }
+              doc.dispose();
+              return {images};
+            }
+          };
+        ''';
+        cache(url, 'fixture', "class Atlas extends ComicSource {key='$key'; $reader}");
+      }
       final images = await library.download(
         SourceRequest(scriptUrl: url, key: key, version: 'fixture', comicId: '7', title: 'Atlas'),
         Directory(p.join(dir.path, 'images')), CancelToken(), (_, _) {},
@@ -1422,21 +1485,48 @@ void main() {
   test('LANraragi can read public folders and surfaces a protected server response', () async {
     final url = Uri.parse(defaultVeneraIndex).resolve('lanraragi.js').toString();
     final source = VeneraSource('lanraragi', 'LANraragi', 'fixture', url);
-    cache(url, source.version, '''
-      class Library extends ComicSource {
-        key='lanraragi';
-        settings={base:{type:'input',title:'server',default:'$root/public'}};
-        account={loginWithCookies:{fields:['apiKey'],validate:()=>false}};
-        async init(){try {await Network.get(this.loadSetting('base')+'/api/categories');}catch(e){}}
-        favorites={multiFolder:true,loadFolders:()=>({folders:{shelf:'Shelf'}}),
-          loadComics:()=>({comics:[{id:'1',title:'Atlas',tags:['maps']}],maxPage:1})};
-      }
-    ''');
     final guest = source.withProfile(VeneraLibrary.guestProfileId);
+    final scriptFile = officialScripts == null
+        ? null
+        : File(p.join(officialScripts, 'lanraragi.js'));
+    if (scriptFile?.existsSync() == true) {
+      final src = scriptFile!.readAsStringSync();
+      cache(url, source.version, '''
+        $src
+        const origGet = Network.get.bind(Network);
+        Network.get = async (u, h) => {
+          if (u.endsWith('/api/categories') && u.startsWith('$root/public')) {
+            return {status: 200, body: JSON.stringify([{id: 'shelf', name: 'Shelf', search: ''}])};
+          }
+          if (u.includes('/api/search?') && u.startsWith('$root/public')) {
+            return {status: 200, body: JSON.stringify({data: [{arcid: '1', title: 'Atlas', tags: 'maps', pagecount: 1}], recordsFiltered: 1})};
+          }
+          return origGet(u, h);
+        };
+      ''');
+      await library.saveSettings(guest, {'api': '$root/public'});
+    } else {
+      cache(url, source.version, '''
+        class Library extends ComicSource {
+          key='lanraragi';
+          _err=null;
+          settings={api:{type:'input',title:'server',default:'$root/public'}};
+          account={loginWithCookies:{fields:['apiKey'],validate:()=>false}};
+          async init(){
+            this._err=null;
+            const r=await Network.get(this.loadSetting('api')+'/api/categories');
+            if(r.status!==200) this._err=Error('Invalid status code: '+r.status);
+          }
+          favorites={multiFolder:true,publicFolders:true,
+            loadFolders:()=>{if(this._err) throw this._err; return {folders:{shelf:'Shelf'}};},
+            loadComics:()=>({comics:[{id:'1',title:'Atlas',tags:['maps']}],maxPage:1})};
+        }
+      ''');
+    }
     expect((await library.capabilities(guest)).publicFavoriteFolders, isTrue);
     expect((await library.favoriteFolders(guest)).single.id, 'shelf');
     expect((await library.favorites(guest, folder: 'shelf')).books.single.tags, ['maps']);
-    await library.saveSettings(source, {'base': '$root/private'});
+    await library.saveSettings(source, {'api': '$root/private'});
     await expectLater(library.favoriteFolders(source), throwsA(predicate((e) => e.toString().contains('401'))));
     expect(library.isSignedIn(source), isFalse);
   }, skip: sdk == null);

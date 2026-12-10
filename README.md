@@ -16,7 +16,7 @@
 
 ## 功能特性
 
-- **多图源与离线本地合成**：支持 [Venera](https://github.com/venera-app/venera-configs) 配置源（默认 jsDelivr CDN，可自定义或清空仓库）以及独立本地图片文件夹入口（可选读取 `ComicInfo.xml`，无需联网或登录即可离线封装）。
+- **多图源与离线本地合成**：支持 [Venera](https://github.com/Slion-Holnfs/venera-configs) 配置源（默认 jsDelivr CDN，可自定义或清空仓库）以及独立本地图片文件夹入口（可选读取 `ComicInfo.xml`，无需联网或登录即可离线封装）。
 - **E-Hentai / ExHentai 完整支持**：在官方图源目录中选择 `ehentai` 后，支持 `gid/token` 与链接批量导入、直下（原图 / 1280px 重采样）、归档下载（AAH 密钥池 / 官方归档，1–16 路 Range 并发与断点续传）、下载前预览及 EhTagTranslation 中文标签。
 - **灵活的 PDF / CBZ 导出**：支持按主流图片尺寸等比例规范化、可选图片压缩、自动生成含标题/作者/标签/彩色 Emoji 的信息扉页、合成前页面校序与可选 PDF 密码加密，并可同步导出 CBZ。
 - **多账号隔离与本地加密**：各图源共用统一账号管理页，账号、收藏、搜索历史与图源设置按源严格隔离；配置、Cookie、会话与密钥默认采用 **AES-256-GCM** 加密存储。

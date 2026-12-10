@@ -432,9 +432,11 @@ class Fixture extends ComicSource {
       });
       final fields =
           '''
-      get baseUrl(){return this.loadSetting('server') || '$origin';}
+      get _configured(){return (this.loadSetting('server') || '$origin').trim().replace(/\\/+\$/,'');}
+      get baseUrl(){const c=this._configured;return /^https:\\/\\/wnacg\\.com(?::443)?\$/i.test(c)&&this.loadData('_browserOrigin')==='https://www.wnacg.com'?'https://www.wnacg.com':c;}
+      get loginOrigin(){return this._configured.replace(/^https:\\/\\/wnacg\\.com(?::443)?\$/i,'https://www.wnacg.com');}
       settings={server:{type:'input',default:'$origin'}};
-      account={login:()=>Network.post(this.baseUrl+'/users-check_login.html',{},'legacy')};
+      account=(()=>{const self=this;return {loginWithWebview:{get url(){return self.loginOrigin+'/users-login.html';},checkStatus:(u)=>typeof u==='string'&&u.startsWith(self.loginOrigin+'/')&&!/\\/users-login/.test(u),onLoginSuccess:()=>self.saveData('_browserOrigin',self.loginOrigin)}};})();
       comic={loadInfo:async id=>({title:(await Network.get(this.baseUrl+'/identity',{})).body})};
     ''';
       final source = seedSource('wnacg', fields, official: true);
@@ -448,7 +450,7 @@ class Fixture extends ComicSource {
       expect(loginForm.fields, ['Cookie']);
       expect(loginForm.url.toString(), await library.webLoginUrl(source));
       expect(
-        (await library.capabilities(seedSource('wnacg', fields))).formLogin,
+        (await library.capabilities(seedSource('wnacg', fields))).webLogin,
         isTrue,
       );
       await library.saveSettings(other, {'server': 'https://wnacg.com'});
@@ -670,8 +672,11 @@ class Fixture extends ComicSource {
         Network.setCookies('https://exhentai.org',[{name:'igneous',value:'fixture-ex',path:'/'}]);
       }};
       async onLoadFailed(){
-        Network.deleteCookies('https://exhentai.org');
-        throw Error('failed to load page');
+        const ex = await Network.getCookies('https://exhentai.org');
+        if (!Array.isArray(ex) || !ex.some(c => c.name === 'igneous' && c.value)) {
+          Network.setCookies('https://exhentai.org', []);
+        }
+        throw Error('You may not have permission to access this page.');
       }
       search={load:async()=>{
         await Network.get('$root/profile');
@@ -734,8 +739,9 @@ class Fixture extends ComicSource {
     });
     final source = seedSource('picacg', '''
       settings={base_url:{type:'input',default:'https://127.0.0.1:${closed.port}'}};
-      account={login:(user,password)=>Network.post(this.loadSetting('base_url')+'/auth/sign-in',
-        {http_client:'dart:io'},JSON.stringify({email:user,password}))};
+      get apiBaseUrl(){const v=String(this.loadSetting('base_url')??'').trim();return (v||this.settings.base_url.default).replace(/\\/+\$/,'');}
+      account={login:(user,password)=>Network.post(this.apiBaseUrl+'/auth/sign-in',
+        {http_client:'dart:io'},JSON.stringify({email:String(user??'').trim(),password}))};
     ''', official: true);
     library.setAccountProxy(source, 'direct');
     await library.saveSettings(source, {'base_url': '   '});
@@ -1353,6 +1359,10 @@ class Fixture extends ComicSource {
     expect(official.scriptUrl, officialGalleryScript);
     expect(official.isEhGallery, isTrue);
     for (final alias in [
+      'https://raw.githubusercontent.com/Slion-Holnfs/venera-configs/HEAD/ehentai.js',
+      'https://cdn.jsdelivr.net/gh/Slion-Holnfs/venera-configs@HEAD/ehentai.js',
+      'https://raw.githubusercontent.com/venera-app/venera-configs/main/ehentai.js',
+      'https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/ehentai.js',
       'https://raw.githubusercontent.com/venera-app/venera-configs/HEAD/ehentai.js',
       'https://cdn.jsdelivr.net/gh/venera-app/venera-configs@HEAD/ehentai.js',
     ]) {
@@ -1360,6 +1370,11 @@ class Fixture extends ComicSource {
       expect(veneraFetchUrl(alias), officialGalleryScript);
       expect(veneraStorageAliases(official.scriptUrl), contains(alias));
     }
+    expect(
+      repositoryIndex('https://github.com/Slion-Holnfs/venera-configs')
+          .toString(),
+      defaultVeneraIndex,
+    );
     expect(
       repositoryIndex('https://github.com/venera-app/venera-configs')
           .toString(),

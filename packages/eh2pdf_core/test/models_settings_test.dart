@@ -224,10 +224,44 @@ void main() {
       expect(long.length, lessThanOrEqualTo(80));
     });
 
-    test('预览体积按尺寸估算', () {
+    test('预览体积按尺寸与页数合理估算', () {
       expect(estimateDownloadedSize(100000000, 'original'), 100000000);
       expect(estimateDownloadedSize(100000000, 'resample'), 100000000 * 0.25);
       expect(estimateDownloadedSize(null, 'resample'), isNull);
+      expect(estimateDownloadedSize(0, 'original'), isNull);
+      expect(estimateDownloadedSize(-10, 'resample'), isNull);
+
+      // 小图集(平均 150 KiB/页):1280px 重采样不会按 0.25x 过度低估。
+      final smallTotal = 20 * 150 * 1024;
+      final smallRes = estimateDownloadedSize(
+        smallTotal,
+        'resample',
+        filecount: 20,
+      )!;
+      expect(smallRes, greaterThan((smallTotal * 0.7).round()));
+      expect(smallRes, lessThanOrEqualTo(smallTotal));
+
+      // 超大 PNG 原图集(35 页 80 MiB ≈ 2.3 MiB/页):1280px 重采样不会按 0.25x 过度高估。
+      final bigPngTotal = 83578967;
+      final bigPngRes = estimateDownloadedSize(
+        bigPngTotal,
+        'resample',
+        filecount: 35,
+      )!;
+      expect(bigPngRes, inInclusiveRange(8 * 1024 * 1024, 15 * 1024 * 1024));
+      expect(
+        estimateDownloadedSize(bigPngTotal, 'original', filecount: 35),
+        bigPngTotal,
+      );
+    });
+
+    test('parseHumanFileSize 解析常见字节与二进制单位', () {
+      expect(parseHumanFileSize('83.55 MiB'), (83.55 * 1024 * 1024).round());
+      expect(parseHumanFileSize('1,024.5 KiB'), (1024.5 * 1024).round());
+      expect(parseHumanFileSize('1.5 GB'), (1.5 * 1024 * 1024 * 1024).round());
+      expect(parseHumanFileSize('512 B'), 512);
+      expect(parseHumanFileSize('0 MiB'), isNull);
+      expect(parseHumanFileSize('unknown'), isNull);
     });
   });
 }

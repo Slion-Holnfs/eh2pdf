@@ -14,10 +14,17 @@ class _MetadataPauseAdapter implements HttpClientAdapter {
   _MetadataPauseAdapter({
     this.pauseOn = 'gdata',
     this.onHeld,
+    this.gdataFilesize = 102400,
+    this.gdataPosted = '1700000000',
+    this.galleryHtml =
+        '<html><div id="gd1"><img src="https://ehgt.org/t/01/02/cover.jpg"/></div></html>',
   });
 
   final String pauseOn;
   final void Function()? onHeld;
+  final Object? gdataFilesize;
+  final Object? gdataPosted;
+  final String galleryHtml;
 
   int gdataCalls = 0;
   int galleryHtmlCalls = 0;
@@ -57,9 +64,9 @@ class _MetadataPauseAdapter implements HttpClientAdapter {
               'category': 'Doujinshi',
               'thumb': 'https://ehgt.org/t/01/02/sample.jpg',
               'uploader': 'tester',
-              'posted': '1700000000',
+              'posted': gdataPosted,
               'filecount': '12',
-              'filesize': 102400,
+              'filesize': gdataFilesize,
               'rating': '4.50',
               'tags': ['artist:demo', 'language:chinese'],
             }
@@ -84,7 +91,7 @@ class _MetadataPauseAdapter implements HttpClientAdapter {
         );
       }
       return ResponseBody.fromString(
-        '<html><div id="gd1"><img src="https://ehgt.org/t/01/02/cover.jpg"/></div></html>',
+        galleryHtml,
         200,
       );
     }
@@ -1237,6 +1244,89 @@ void main() {
       } finally {
         Config.dirOverride = oldOverride;
       }
+    });
+
+    test('gdata 缺失体积或返回 0 时，预览阶段从画廊页 #gdd 回填体积并正确估算', () async {
+      final dir = await Directory.systemTemp.createTemp('coord_size_backfill_');
+      final oldOverride = Config.dirOverride;
+      Config.dirOverride = dir.path;
+      addTearDown(() async {
+        Config.dirOverride = oldOverride;
+        await dir.delete(recursive: true);
+      });
+      await const TagDb(
+        namespaces: {'artist': '作者'},
+        tags: {'artist:demo': '示例'},
+        version: 'test',
+      ).save(Config.dataDirPath);
+      final adapter = _MetadataPauseAdapter(
+        pauseOn: 'none',
+        gdataFilesize: 0,
+        gdataPosted: null,
+        galleryHtml: '''
+<html><body>
+<div id="gd1"><img src="https://ehgt.org/t/01/02/cover.jpg"/></div>
+<div id="gdd"><table>
+  <tr><td class="gdt1">Posted:</td><td class="gdt2">2024-06-01 12:34</td></tr>
+  <tr><td class="gdt1">File Size:</td><td class="gdt2">80.00 MiB</td></tr>
+  <tr><td class="gdt1">Length:</td><td class="gdt2">35 pages</td></tr>
+</table></div>
+</body></html>
+''',
+      );
+      final c = Coordinator(
+        config: const Config(),
+        maxConcurrency: 1,
+        persistJobs: false,
+        jobsDir: dir.path,
+        galleryAccount: (id, site) => Account(
+          id: 'venera:ehentai:$id',
+          name: id,
+          throttleSeconds: 0,
+        ),
+        ehClientFactory: (account, session, limiter, cancelToken) => EhClient(
+          session: session,
+          limiter: limiter,
+          cancelToken: cancelToken,
+          retryAttempts: 1,
+          dio: Dio()..httpClientAdapter = adapter,
+        ),
+      );
+      addTearDown(c.dispose);
+
+      final previews = <Map<String, dynamic>>[];
+      final sub = c.events.listen((event) {
+        if (event.type == 'preview' && event.data?['preview'] is Map) {
+          previews.add(Map<String, dynamic>.from(event.data!['preview'] as Map));
+        }
+      });
+      addTearDown(sub.cancel);
+
+      final task = c.submit(
+        'https://e-hentai.org/g/123456/abcdef1234/',
+        const ConvertOptions(
+          mode: 'direct',
+          imageSize: 'resample',
+          requireConfirm: true,
+          galleryProfileId: 'default',
+        ),
+      );
+      for (var i = 0; i < 80 && task.state != TaskState.awaitingConfirm; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(task.state, TaskState.awaitingConfirm);
+      expect(task.meta?.filesize, 80 * 1024 * 1024);
+      expect(
+        task.meta?.posted,
+        DateTime.utc(2024, 6, 1, 12, 34).millisecondsSinceEpoch ~/ 1000,
+      );
+      expect(previews, hasLength(1));
+      final p = previews.single;
+      expect(p['original_filesize'], 80 * 1024 * 1024);
+      expect(p['original_size_human'], '80.0 MB');
+      expect(p['size_estimated'], isTrue);
+      expect(p['size_human'], isNotNull);
+      expect(p['filesize'], lessThan(80 * 1024 * 1024));
     });
   });
 }

@@ -1,6 +1,10 @@
 /// 转前预览:元数据解析完成后、下载开始前的确认面板(含画廊封面)。
 library;
 
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -42,6 +46,13 @@ class _PreviewSheetState extends State<PreviewSheet> {
   Object? _activeCacheKey;
   Future<VeneraBook>? _activeBookFuture;
   int? _resolvedSourcePageCount;
+  Object? _sizeEstimateKey;
+  VeneraSizeEstimate? _sizeEstimate;
+  bool _sizeEstimateLoading = false;
+  bool _sizeEstimateUnavailable = false;
+  bool _sizeEstimateFailed = false;
+  CancelToken? _sizeEstimateCancel;
+  int _sizeEstimateSeq = 0;
   _EhCoverConfig? _ehCoverConfig;
   bool? _ehPreferJapanese;
   Object? _ehConfigTaskRef;
@@ -73,6 +84,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
 
   @override
   void dispose() {
+    _cancelSourceSizeEstimate();
     _unbindPreviewListenable();
     super.dispose();
   }
@@ -136,14 +148,167 @@ class _PreviewSheetState extends State<PreviewSheet> {
       if (!seenTagKeys.add(rawKey.toLowerCase())) continue;
       tags.add(t);
     }
+    if (tags.isEmpty) {
+      for (final raw in widget.task.meta?.tags ?? const <String>[]) {
+        final trimmed = raw.trim();
+        if (trimmed.isEmpty || !seenTagKeys.add(trimmed.toLowerCase())) continue;
+        tags.add({'raw': trimmed, 'display': trimmed});
+      }
+    }
     _cachedEhTagsSource = preview;
     _cachedEhTags = List<Map>.unmodifiable(tags);
     return _cachedEhTags;
   }
 
+  void _cancelSourceSizeEstimate() {
+    _sizeEstimateSeq++;
+    final token = _sizeEstimateCancel;
+    _sizeEstimateCancel = null;
+    if (token != null && !token.isCancelled) {
+      token.cancel('preview-closed');
+    }
+    _sizeEstimateLoading = false;
+  }
+
+  Object _sourceSizeEstimateKey(
+    SourceRequest request,
+    VeneraSource source,
+    String? profileId,
+  ) => (
+    source.key,
+    source.identityUrl,
+    source.version,
+    profileId ?? '',
+    _nonEmpty(request.comicId) ?? '',
+    _nonEmpty(request.chapterId) ?? '',
+    request.chapterIds.join('\u0000'),
+    _nonEmpty(request.archiveId) ?? '',
+    _nonEmpty(request.qualityKey) ?? '',
+    '${request.qualityValue ?? ''}',
+    widget.task.stage,
+  );
+
+  void _syncSourceSizeEstimate(
+    SourceRequest request,
+    VeneraSource source,
+    String? profileId,
+  ) {
+    final key = _sourceSizeEstimateKey(request, source, profileId);
+    if (_sizeEstimateKey == key) return;
+    _cancelSourceSizeEstimate();
+    _sizeEstimateKey = key;
+    _sizeEstimate = null;
+    _sizeEstimateUnavailable = false;
+    _sizeEstimateFailed = false;
+
+    final comicId = _nonEmpty(request.comicId);
+    if (comicId == null ||
+        request.archiveId != null ||
+        widget.task.stage == 'review_pages') {
+      return;
+    }
+    if (!request.hasChapterSelection &&
+        (request.metadata?.fileSize ?? 0) > 0) {
+      return;
+    }
+    final cached = VeneraLibrary.instance.cachedSizeEstimate(
+      source,
+      comicId,
+      request: request,
+    );
+    if (cached != null) {
+      _sizeEstimate = cached;
+      return;
+    }
+    if (VeneraLibrary.instance.isSourceReadyForEstimate(source)) {
+      _startSourceSizeEstimate(
+        key: key,
+        source: source,
+        comicId: comicId,
+        request: request,
+      );
+    }
+  }
+
+  void _startSourceSizeEstimate({
+    required Object key,
+    required VeneraSource source,
+    required String comicId,
+    required SourceRequest request,
+  }) {
+    _cancelSourceSizeEstimate();
+    final seq = ++_sizeEstimateSeq;
+    final token = CancelToken();
+    _sizeEstimateCancel = token;
+    _sizeEstimateLoading = true;
+    _sizeEstimateUnavailable = false;
+    _sizeEstimateFailed = false;
+    unawaited(
+      VeneraLibrary.instance
+          .estimateSize(source, comicId, token, request: request)
+          .then<void>(
+            (estimate) {
+              if (!mounted || seq != _sizeEstimateSeq || key != _sizeEstimateKey) {
+                return;
+              }
+              setState(() {
+                _sizeEstimateLoading = false;
+                _sizeEstimateCancel = null;
+                if (estimate != null && estimate.bytes > 0) {
+                  _sizeEstimate = estimate;
+                  _sizeEstimateUnavailable = false;
+                  _sizeEstimateFailed = false;
+                  if (!request.hasChapterSelection &&
+                      _resolvedSourcePageCount == null &&
+                      estimate.pageCount != null &&
+                      estimate.pageCount! > 0) {
+                    _resolvedSourcePageCount = estimate.pageCount;
+                  }
+                } else {
+                  _sizeEstimateUnavailable = true;
+                  _sizeEstimateFailed = false;
+                }
+              });
+            },
+            onError: (Object error, StackTrace _) {
+              if (!mounted ||
+                  seq != _sizeEstimateSeq ||
+                  key != _sizeEstimateKey ||
+                  token.isCancelled) {
+                return;
+              }
+              setState(() {
+                _sizeEstimateLoading = false;
+                _sizeEstimateCancel = null;
+                _sizeEstimateFailed = true;
+                _sizeEstimateUnavailable = false;
+              });
+            },
+          ),
+    );
+  }
+
+  int? _localDownloadedSizeBytes() {
+    if (widget.task.stage != 'review_pages') return null;
+    final files = widget.task.reviewPages;
+    if (files.isEmpty) return null;
+    var total = 0;
+    for (final path in files) {
+      final file = File(path);
+      if (!file.existsSync()) return null;
+      total += file.lengthSync();
+    }
+    return total > 0 ? total : null;
+  }
+
   void _syncSourceBinding() {
     final request = widget.task.sourceRequest;
     if (request == null) {
+      _cancelSourceSizeEstimate();
+      _sizeEstimateKey = null;
+      _sizeEstimate = null;
+      _sizeEstimateUnavailable = false;
+      _sizeEstimateFailed = false;
       _boundSource = null;
       _thumbnailProfileId = null;
       _syncBook = null;
@@ -166,6 +331,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
 
     _boundSource = source;
     _thumbnailProfileId = thumbnailProfileId;
+    _syncSourceSizeEstimate(request, source, thumbnailProfileId);
 
     final meta = request.metadata;
     if (meta != null) {
@@ -533,6 +699,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
       profileId: profileId,
       expanded: true,
       showPageCount: !isChapterTask,
+      showFileSize: false,
       onPageCountResolved: isChapterTask
           ? null
           : (count) => _handleSourcePageCountResolved(cacheKey, count),
@@ -658,6 +825,16 @@ class _PreviewSheetState extends State<PreviewSheet> {
       if (qualityValue != null) ('画质', qualityValue),
     ];
 
+    final sizeRow = _buildSourceSizeRow(
+      context,
+      request: request,
+      source: source,
+      book: book,
+      isChapterTask: isChapterTask,
+    );
+
+    final hasInfoCard = items.isNotEmpty || sizeRow != null;
+
     return ListView(
       controller: controller,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
@@ -735,7 +912,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
             ),
           ),
         ],
-        if (items.isNotEmpty) ...[
+        if (hasInfoCard) ...[
           const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -756,11 +933,143 @@ class _PreviewSheetState extends State<PreviewSheet> {
                     ),
                   _infoRow(context, items[i].$1, items[i].$2),
                 ],
+                if (sizeRow != null) ...[
+                  if (items.isNotEmpty)
+                    Divider(
+                      height: 12,
+                      thickness: 0.5,
+                      color: colors.outlineVariant,
+                    ),
+                  sizeRow,
+                ],
               ],
             ),
           ),
         ],
       ],
+    );
+  }
+
+  Widget? _buildSourceSizeRow(
+    BuildContext context, {
+    required SourceRequest request,
+    required VeneraSource source,
+    required VeneraBook? book,
+    required bool isChapterTask,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final valueStyle = theme.textTheme.bodyMedium?.copyWith(height: 1.4);
+    final mutedStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: colors.onSurfaceVariant,
+      height: 1.4,
+    );
+
+    final localBytes = _localDownloadedSizeBytes();
+    if (localBytes != null) {
+      return _infoRow(context, '体积', humanReadableSize(localBytes));
+    }
+    final metadataSize = !isChapterTask
+        ? (_positiveInt(book?.fileSize) ??
+              _positiveInt(request.metadata?.fileSize) ??
+              _positiveInt(widget.task.meta?.filesize))
+        : null;
+    if (metadataSize != null) {
+      return _infoRow(context, '体积', humanReadableSize(metadataSize));
+    }
+    if (request.archiveId != null || widget.task.stage == 'review_pages') {
+      return null;
+    }
+    final comicId = _nonEmpty(request.comicId);
+    if (comicId == null) return null;
+
+    if (_sizeEstimate case final estimate?) {
+      final human = humanReadableSize(estimate.bytes);
+      final label = estimate.exact ? '体积' : '预估体积';
+      final text = estimate.exact ? human : '约 $human';
+      return _infoRow(context, label, text);
+    }
+
+    if (_sizeEstimateLoading) {
+      return _infoWidgetRow(
+        context,
+        '预估体积',
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: colors.primary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(child: Text('正在估算…', style: mutedStyle)),
+          ],
+        ),
+      );
+    }
+
+    void triggerEstimate() {
+      final key = _sizeEstimateKey;
+      if (key == null) return;
+      setState(() {
+        _startSourceSizeEstimate(
+          key: key,
+          source: source,
+          comicId: comicId,
+          request: request,
+        );
+      });
+    }
+
+    if (_sizeEstimateFailed || _sizeEstimateUnavailable) {
+      return _infoWidgetRow(
+        context,
+        '预估体积',
+        Wrap(
+          spacing: 8,
+          runSpacing: 2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              _sizeEstimateFailed ? '估算失败' : '暂无法估算',
+              style: mutedStyle,
+            ),
+            TextButton(
+              onPressed: triggerEstimate,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return _infoWidgetRow(
+      context,
+      '预估体积',
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          onPressed: triggerEstimate,
+          style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: valueStyle,
+          ),
+          child: const Text('估算体积'),
+        ),
+      ),
     );
   }
 
@@ -834,9 +1143,11 @@ class _PreviewSheetState extends State<PreviewSheet> {
   ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final meta = widget.task.meta;
     final tags = _resolveEhTags(preview);
     const maxTags = 80;
-    final coverUrl = _nonEmpty(preview['cover_url']);
+    final coverUrl =
+        _nonEmpty(preview['cover_url']) ?? _nonEmpty(meta?.thumbUrl);
     final cover =
         _ehCoverConfig ??
         ehCoverParams(
@@ -847,10 +1158,10 @@ class _PreviewSheetState extends State<PreviewSheet> {
 
     final preferJapaneseTitle = _ehPreferJapanese ?? _preferJapaneseTitle();
     final primaryTitle =
-        _nonEmpty(preview['title']) ?? _nonEmpty(widget.task.meta?.title);
+        _nonEmpty(preview['title']) ?? _nonEmpty(meta?.title);
     final japaneseTitle =
         _nonEmpty(preview['title_jpn']) ??
-        _nonEmpty(widget.task.meta?.titleJpn);
+        _nonEmpty(meta?.titleJpn);
     final fallbackTitle = _nonEmpty(widget.task.url) ?? '画廊预览';
     final mainTitle = preferJapaneseTitle
         ? (japaneseTitle ?? primaryTitle ?? fallbackTitle)
@@ -861,21 +1172,50 @@ class _PreviewSheetState extends State<PreviewSheet> {
             _normalizeCompare(rawSecondary) != _normalizeCompare(mainTitle))
         ? rawSecondary
         : null;
-    final authors = _stringList(preview['authors']);
+    final previewAuthors = _stringList(preview['authors']);
+    final authors = previewAuthors.isNotEmpty
+        ? previewAuthors
+        : (meta?.authors.isNotEmpty == true
+              ? meta!.authors
+              : BookMetadata.authorsFromTags(
+                  meta?.tags ?? const <String>[],
+                ).toSet().toList());
     final previewUrl = _nonEmpty(preview['url']) ?? _nonEmpty(widget.task.url);
 
-    final category = _nonEmpty(preview['category']);
-    final uploader = _nonEmpty(preview['uploader']);
+    final category = _nonEmpty(preview['category']) ?? _nonEmpty(meta?.category);
+    final uploader = _nonEmpty(preview['uploader']) ?? _nonEmpty(meta?.uploader);
     final filecount =
         _positiveInt(preview['filecount']) ??
-        _positiveInt(widget.task.meta?.filecount);
-    final sizeHuman = _nonEmpty(preview['size_human']);
+        _positiveInt(meta?.filecount);
+    final origBytes =
+        _positiveInt(preview['original_filesize']) ??
+        _positiveInt(meta?.filesize);
+    final previewSizeHuman = _nonEmpty(preview['size_human']);
+    final fallbackEstBytes = previewSizeHuman != null || origBytes == null
+        ? null
+        : estimateDownloadedSize(
+            origBytes,
+            widget.task.options.effectivePreviewImageSize,
+            filecount: filecount,
+          );
+    final sizeHuman =
+        previewSizeHuman ??
+        (fallbackEstBytes != null ? humanReadableSize(fallbackEstBytes) : null);
+    final isSizeEstimated = previewSizeHuman != null
+        ? preview['size_estimated'] == true
+        : (fallbackEstBytes != null && fallbackEstBytes != origBytes);
+    final originalSizeHuman =
+        _nonEmpty(preview['original_size_human']) ??
+        (origBytes != null ? humanReadableSize(origBytes) : null);
     final sizeText = sizeHuman == null
         ? null
-        : preview['size_estimated'] == true
-        ? '约 $sizeHuman'
+        : isSizeEstimated
+        ? (originalSizeHuman != null && originalSizeHuman != sizeHuman
+              ? '约 $sizeHuman（原图 $originalSizeHuman）'
+              : '约 $sizeHuman')
         : sizeHuman;
-    final ratingText = _formatRating(preview['rating']);
+    final ratingText = _formatRating(preview['rating'] ?? meta?.rating);
+    final posted = preview['posted'] ?? meta?.posted;
 
     final metaChips = <Widget>[
       if (category != null) _block('分类：$category'),
@@ -883,7 +1223,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
       if (filecount != null) _block('页数：$filecount'),
       if (sizeText != null) _block('体积：$sizeText'),
       if (ratingText != null) _block('评分：$ratingText'),
-      _block('发布：${_fmtDate(preview['posted'])}'),
+      _block('发布：${_fmtDate(posted)}'),
     ];
 
     return ListView(
@@ -1012,13 +1352,23 @@ class _PreviewSheetState extends State<PreviewSheet> {
   }
 
   Widget _infoRow(BuildContext context, String label, String value) {
+    final valueStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
+      height: 1.4,
+    );
+    return _infoWidgetRow(
+      context,
+      label,
+      SelectableText(value, style: valueStyle),
+    );
+  }
+
+  Widget _infoWidgetRow(BuildContext context, String label, Widget value) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final labelStyle = theme.textTheme.bodySmall?.copyWith(
       color: colors.onSurfaceVariant,
       height: 1.4,
     );
-    final valueStyle = theme.textTheme.bodyMedium?.copyWith(height: 1.4);
     final largeText = MediaQuery.textScalerOf(context).scale(14) >= 19;
 
     return Padding(
@@ -1031,7 +1381,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
               children: [
                 Text(label, style: labelStyle),
                 const SizedBox(height: 2),
-                SelectableText(value, style: valueStyle),
+                value,
               ],
             );
           }
@@ -1040,7 +1390,7 @@ class _PreviewSheetState extends State<PreviewSheet> {
             children: [
               SizedBox(width: 72, child: Text(label, style: labelStyle)),
               const SizedBox(width: 8),
-              Expanded(child: SelectableText(value, style: valueStyle)),
+              Expanded(child: value),
             ],
           );
         },

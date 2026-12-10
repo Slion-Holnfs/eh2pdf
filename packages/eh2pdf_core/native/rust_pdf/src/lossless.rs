@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek, Write};
+use std::io::{BufRead, BufReader, Seek};
 
 use fast_image_resize::{images::Image, MulDiv, PixelType};
 use image::{
@@ -17,7 +17,8 @@ use zune_jpeg::JpegDecoder;
 use crate::{
     ffi::{Offsets, PageSpec, Target},
     jpeg::{self, Jpeg},
-    page::{write_lossless_fragment, LosslessImage, Prediction, RgbFlate},
+    page::{write_lossless_fragment, write_png_passthrough_fragment, LosslessImage, Prediction},
+    png,
     raster::{raster_decoder, resize_box},
     Result,
 };
@@ -31,82 +32,7 @@ pub(crate) struct Samples<'a> {
 
 type DecodedRaster = (Samples<'static>, Option<Vec<u8>>);
 
-// Continuous-tone pages often have a different, nearby value in each adjacent
-// pixel. Encoding their horizontal differences (PDF TIFF predictor 2) makes
-// those values cheaper to deflate. Sample a bounded number of neighbors so
-// flat ink, small pages and uncorrelated noise keep the ordinary Flate stream.
-fn predict_horizontal<const CHANNELS: usize>(bytes: &mut [u8], width: u32) -> Result<Prediction> {
-    if bytes.len() < 128 * 1024 || width < 32 {
-        return Ok(Prediction::None);
-    }
-    let step = bytes.len() / 1024;
-    let neighbors = bytes[CHANNELS..].iter().zip(bytes.iter()).step_by(step);
-    let mut nearby = 0;
-    let mut count = 0;
-    for (&sample, &left) in neighbors {
-        nearby += usize::from((1..=31).contains(&sample.abs_diff(left)));
-        count += 1;
-    }
-    if nearby * 2 <= count {
-        return Ok(Prediction::None);
-    }
-    let row_bytes = width as usize * CHANNELS;
-    // A regularly repeating color ramp can have small deltas and already
-    // deflate very well. Compare the actual encoders on three 4 KiB strips.
-    let mut ordinary = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-    let mut predicted = fdeflate::Compressor::new(Vec::new())?;
-    let mut strip = [0; 4096];
-    let mut rgb = Vec::new();
-    for quarter in 1..=3 {
-        let start = bytes.len() / 4 * quarter;
-        ordinary.write_all(&bytes[start..][..strip.len()])?;
-        for (j, output) in strip.iter_mut().enumerate() {
-            let i = start + j;
-            *output = if i % row_bytes < CHANNELS {
-                bytes[i]
-            } else {
-                bytes[i].wrapping_sub(bytes[i - CHANNELS])
-            };
-        }
-        predicted.write_data(&strip)?;
-        if CHANNELS == 3 {
-            // Only whole RGB pixels belong in the length-three match trial.
-            let aligned = start.next_multiple_of(3) - start;
-            rgb.extend_from_slice(strip[aligned..].as_chunks::<3>().0.as_flattened());
-        }
-    }
-    let ordinary_size = ordinary.finish()?.len();
-    let predicted_size = predicted.finish()?.len();
-    let mut prediction = if predicted_size * 10 < ordinary_size * 9 {
-        Prediction::Horizontal
-    } else {
-        Prediction::None
-    };
-    if CHANNELS == 3
-        && rgb
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .filter(|[r, g, b]| r == g && g == b)
-            .count()
-            > rgb.len() / 6
-    {
-        let size = io::copy(&mut RgbFlate::new(&rgb)?, &mut io::sink())? as usize;
-        if size * 10 < predicted_size.min(ordinary_size) * 9 {
-            prediction = Prediction::RgbTriplets;
-        }
-    }
-    if prediction == Prediction::None {
-        return Ok(prediction);
-    }
-    for row in bytes.chunks_exact_mut(row_bytes) {
-        // Work backwards so the left sample still holds its original value.
-        for i in (CHANNELS..row.len()).rev() {
-            row[i] = row[i].wrapping_sub(row[i - CHANNELS]);
-        }
-    }
-    Ok(prediction)
-}
+const MIN_PREDICTOR_BYTES: u64 = 4096;
 
 impl<'a> Samples<'a> {
     pub(crate) fn rgba(bytes: &'a [u8], width: u32, height: u32, bits: u8) -> Result<Self> {
@@ -224,20 +150,18 @@ impl<'a> Samples<'a> {
         target: &Target,
         icc: Option<&[u8]>,
     ) -> Result<Offsets> {
-        let mut samples = self.into_pdf_samples(target)?;
+        let samples = self.into_pdf_samples(target)?;
         let has_alpha = samples.has_alpha();
         let components = samples.color.channel_count() - u8::from(has_alpha);
-        let prediction = match (&mut samples.bytes, samples.color) {
-            (Cow::Owned(data), ExtendedColorType::L8) => {
-                predict_horizontal::<1>(data, samples.width)?
-            }
-            (Cow::Owned(data), ExtendedColorType::Rgb8) => {
-                predict_horizontal::<3>(data, samples.width)?
-            }
-            (Cow::Owned(data), ExtendedColorType::Cmyk8) => {
-                predict_horizontal::<4>(data, samples.width)?
-            }
-            _ => Prediction::None,
+        let bits = samples.bits();
+        let color_plane_bytes = u64::from(samples.width)
+            .saturating_mul(u64::from(samples.height))
+            .saturating_mul(u64::from(components))
+            .saturating_mul(u64::from(bits / 8));
+        let prediction = if color_plane_bytes >= MIN_PREDICTOR_BYTES {
+            Prediction::Png
+        } else {
+            Prediction::None
         };
         write_lossless_fragment(
             fragment,
@@ -247,7 +171,7 @@ impl<'a> Samples<'a> {
                 width: samples.width,
                 height: samples.height,
                 components,
-                bits: samples.bits(),
+                bits,
                 has_alpha,
                 prediction,
                 samples: &samples.bytes,
@@ -509,7 +433,12 @@ pub(crate) fn prepare_raster(
     target: &Target,
 ) -> Result<Offsets> {
     target.validate_size()?;
-    let (samples, profile) = decode(BufReader::new(File::open(input)?))?;
+    let mut file = File::open(input)?;
+    if let Some(passthrough) = png::inspect_passthrough(&mut file, target)? {
+        return write_png_passthrough_fragment(fragment, page, key, &passthrough, &mut file);
+    }
+    file.rewind()?;
+    let (samples, profile) = decode(BufReader::new(file))?;
     samples.write(fragment, page, key, target, profile.as_deref())
 }
 
@@ -526,88 +455,6 @@ mod tests {
             height,
             quality: 1,
         }
-    }
-
-    #[test]
-    fn horizontal_prediction_preserves_each_scanline_and_channel() {
-        fn check<const CHANNELS: usize>() {
-            let width = 257;
-            let row_len = width * CHANNELS;
-            let mut random = 75486132u32;
-            let source: Vec<_> = (0..row_len * 530)
-                .map(|i| {
-                    random = random.wrapping_mul(1664525).wrapping_add(1013904223);
-                    ((i / CHANNELS) * (1 + i % CHANNELS)
-                        + i / row_len * 67
-                        + i % CHANNELS * 43
-                        + (random >> 28) as usize) as u8
-                })
-                .collect();
-            let mut data = source.clone();
-            assert_ne!(
-                predict_horizontal::<CHANNELS>(&mut data, width as u32).unwrap(),
-                Prediction::None
-            );
-            for row in data.chunks_exact_mut(row_len) {
-                for i in CHANNELS..row.len() {
-                    row[i] = row[i].wrapping_add(row[i - CHANNELS]);
-                }
-            }
-            assert_eq!(data, source);
-            let mut solid = vec![243; source.len()];
-            assert_eq!(
-                predict_horizontal::<CHANNELS>(&mut solid, width as u32).unwrap(),
-                Prediction::None
-            );
-            assert!(solid.iter().all(|&v| v == 243));
-            let ramp: Vec<_> = (0..source.len()).map(|i| (i / CHANNELS) as u8).collect();
-            let mut repeated = ramp.clone();
-            assert_eq!(
-                predict_horizontal::<CHANNELS>(&mut repeated, width as u32).unwrap(),
-                Prediction::None
-            );
-            assert_eq!(repeated, ramp);
-        }
-        check::<1>();
-        check::<3>();
-        check::<4>();
-    }
-
-    #[test]
-    fn correlated_rgb_differences_round_trip_through_the_selected_flate_stream() {
-        use std::io::Read;
-        let width = 347;
-        let mut random = 98324u32;
-        let mut original = Vec::new();
-        for y in 0..220 {
-            for x in 0..width {
-                random = random.wrapping_mul(1664525).wrapping_add(1013904223);
-                let tone = (x / 4 + y + (random >> 27)) as u8;
-                let red = tone.wrapping_add((x / 24 + y / 3) as u8);
-                let blue = tone.wrapping_sub((x / 33 + y / 2) as u8);
-                original.extend([red, tone, blue]);
-            }
-        }
-        let mut predicted = original.clone();
-        assert_eq!(
-            predict_horizontal::<3>(&mut predicted, width).unwrap(),
-            Prediction::RgbTriplets
-        );
-        let mut encoded = Vec::new();
-        RgbFlate::new(&predicted)
-            .unwrap()
-            .read_to_end(&mut encoded)
-            .unwrap();
-        let mut pixels = Vec::new();
-        flate2::read::ZlibDecoder::new(&encoded[..])
-            .read_to_end(&mut pixels)
-            .unwrap();
-        for row in pixels.chunks_exact_mut(width as usize * 3) {
-            for i in 3..row.len() {
-                row[i] = row[i].wrapping_add(row[i - 3]);
-            }
-        }
-        assert_eq!(pixels, original);
     }
 
     const ROTATE_90: &[u8] = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";

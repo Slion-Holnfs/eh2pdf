@@ -6,7 +6,28 @@ set -euo pipefail
 
 APP_ROOT="$(cd "$(dirname "$0")/../app" && pwd)"
 VERSION="$(grep -E '^version:' "$APP_ROOT/pubspec.yaml" | awk '{print $2}' | cut -d+ -f1)"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+  echo "Error: invalid version parsed from pubspec.yaml: '$VERSION'" >&2
+  exit 1
+fi
+RECIPE="$APP_ROOT/linux/assets/AppImageBuilder.yml"
 OUT_NAME="EH-To-PDF-${VERSION}-Linux-x86_64.AppImage"
+
+# Sync ONLY indented AppDir.app_info.version; keep top-level recipe `version: 1` intact.
+sed -i -E "/^[[:space:]]+app_info:[[:space:]]*$/,/^[[:space:]]{0,2}[^[:space:]#]/ s/^([[:space:]]+version:[[:space:]]*).*/\1${VERSION}/" "$RECIPE"
+if [ "$(head -n 1 "$RECIPE")" != "version: 1" ]; then
+  echo "Error: $RECIPE line 1 must remain 'version: 1', got '$(head -n 1 "$RECIPE")'" >&2
+  exit 1
+fi
+if ! awk -v ver="$VERSION" '
+  /^[[:space:]]+app_info:[[:space:]]*$/ { in_info=1; next }
+  in_info && /^[[:space:]]{0,2}[^[:space:]#]/ { in_info=0 }
+  in_info && $1 == "version:" && $2 == ver { found=1 }
+  END { exit(found ? 0 : 1) }
+' "$RECIPE"; then
+  echo "Error: failed to sync AppDir.app_info.version to $VERSION in $RECIPE" >&2
+  exit 1
+fi
 
 cd "$APP_ROOT"
 flutter build linux --release

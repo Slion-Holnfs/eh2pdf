@@ -3,29 +3,30 @@ description: eh2pdf 核心库:E-Hentai 图廊解析/下载/PDF 组装(与 UI 无
 version: 0.1.0
 publish_to: none
 environment:
-  sdk: ^3.10.0
+  sdk: ^3.14.0
 resolution: workspace
 dependencies:
   characters: ^1.4.1
-  crypto: ^3.0.7
+  crypto: ^3.0.8
   # Streaming downloads reuse this version's response-stream handler.
-  dio: 5.11.0
+  dio: 5.11.1
   # The TLS build hook shares this version's verified BoringSSL SDK and roots.
   ech_http: 0.2.4
-  code_assets: ^2.0.0
+  # Keep <2.2.0 until hook/native_engines.dart migrates targetVersion -> deploymentVersion.major.
+  code_assets: '>=2.1.0 <2.2.0'
   hooks: ^2.2.0
   ffi: ^2.2.0
-  http: ^1.6.0
+  http: ^1.7.0
   socks5_proxy: ^2.1.2
   saslprep: ^1.0.3
   pointycastle: ^4.0.0
-  html: ^0.15.4
-  image: ^4.2.0
-  path: ^1.9.0
+  html: ^0.15.8
+  image: ^4.13.1
+  path: ^1.9.1
   xml: '>=6.6.1 <8.0.0'
   # GalleryPdfWriter uses the object encoder supplied by this version.
-  pdf: 3.13.0
+  pdf: 3.13.1
 dev_dependencies:
-  archive: ^4.0.0
-  lints: ^6.0.0
+  archive: ^4.7.1
+  lints: ^6.1.0
   test: ^1.25.0

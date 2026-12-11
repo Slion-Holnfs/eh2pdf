@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../platform/services.dart';
 import 'field_body_hit_boundary.dart';

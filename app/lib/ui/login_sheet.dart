@@ -9,7 +9,7 @@ import 'dart:io' show Platform;
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 

@@ -5,7 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart' show Diagnostics;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../services/local_folder.dart';

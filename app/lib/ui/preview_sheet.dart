@@ -7,7 +7,7 @@ import 'dart:io';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:eh2pdf_core/eh2pdf_core.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../services/search_tags.dart';
 import '../services/venera_library.dart';

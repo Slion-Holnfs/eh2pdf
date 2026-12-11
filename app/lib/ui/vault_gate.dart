@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../l10n/zh_localizations.dart';
 

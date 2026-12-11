@@ -1,7 +1,7 @@
 /// 共享工作台页面容器与圆角分组卡片。
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 印本归档工作台通用二级页面容器。
 ///

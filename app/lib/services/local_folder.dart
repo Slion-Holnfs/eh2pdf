@@ -98,11 +98,68 @@ Future<void> prepareFolderPicker(BuildContext context) async {
   }
 }
 
+String? directoryPathFromPickedUri(
+  Uri uri, {
+  bool? windows,
+  String externalStorageRoot = '/storage/emulated/0',
+}) {
+  if (uri.isScheme('file')) {
+    final isWin = windows ?? Platform.isWindows;
+    final raw = uri.toFilePath(windows: isWin);
+    final ctx = p.Context(style: isWin ? p.Style.windows : p.Style.posix);
+    return ctx.normalize(raw);
+  }
+  if (!uri.isScheme('content')) return null;
+
+  final segments = uri.pathSegments;
+  if (uri.host == 'com.android.externalstorage.documents') {
+    final treeIndex = segments.indexOf('tree');
+    if (treeIndex < 0 || treeIndex + 1 >= segments.length) return null;
+    final treeDocId = segments[treeIndex + 1];
+    final colon = treeDocId.indexOf(':');
+    if (colon <= 0) return null;
+    final volumeId = treeDocId.substring(0, colon);
+    final rel = treeDocId.substring(colon + 1);
+    if (volumeId.contains('/') || volumeId.contains('..')) return null;
+    final relParts = rel.split('/').where((part) => part.isNotEmpty).toList();
+    if (relParts.any((part) => part == '..' || part.contains('\u0000'))) {
+      return null;
+    }
+    final root = volumeId.toLowerCase() == 'primary'
+        ? externalStorageRoot.replaceFirst(RegExp(r'/+$'), '')
+        : '/storage/$volumeId';
+    return relParts.isEmpty ? root : '$root/${relParts.join('/')}';
+  }
+  if (uri.host == 'com.android.providers.downloads.documents') {
+    final idIndex = segments.indexWhere((s) => s == 'tree' || s == 'document');
+    if (idIndex < 0 || idIndex + 1 >= segments.length) return null;
+    final docId = segments[idIndex + 1];
+    if (docId == 'downloads') {
+      return '${externalStorageRoot.replaceFirst(RegExp(r'/+$'), '')}/Download';
+    }
+    if (docId.startsWith('raw:')) {
+      final rawPath = docId.substring(4);
+      final parts = rawPath.split('/');
+      if (rawPath.startsWith('/') && !parts.contains('..')) {
+        return p.posix.normalize(rawPath);
+      }
+    }
+  }
+  return null;
+}
+
 Future<String?> pickSystemFolder({
   required bool images,
   String? initialDirectory,
-}) => images && Platform.isAndroid
-    ? _localImages.invokeMethod<String>('pick', {
-        'initialDirectory': initialDirectory,
-      })
-    : FilePicker.getDirectoryPath(initialDirectory: initialDirectory);
+}) async {
+  if (images && Platform.isAndroid) {
+    return _localImages.invokeMethod<String>('pick', {
+      'initialDirectory': initialDirectory,
+    });
+  }
+  final picked = await FilePicker.pickDirectory(
+    initialDirectory: initialDirectory,
+  );
+  if (picked == null) return null;
+  return directoryPathFromPickedUri(picked);
+}

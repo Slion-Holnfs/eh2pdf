@@ -10,7 +10,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:eh2pdf_core/eh2pdf_core.dart'
     show SourceRequest, humanReadableSize;

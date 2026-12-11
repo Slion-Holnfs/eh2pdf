@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:eh2pdf_app/platform/browser_cookies.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pointycastle/export.dart' as pc;
+import 'package:sqlite3/sqlite3.dart';
 
 Uint8List _deriveKey() {
   final d = pc.PBKDF2KeyDerivator(pc.HMac(pc.SHA1Digest(), 64))
@@ -52,5 +53,21 @@ void main() {
       isNull,
     );
     expect(decryptChromiumV10(Uint8List(10), [key]), isNull);
+  });
+
+  test('sqlite3 3.x build hook loads native sqlite3 and closes cleanly', () {
+    final db = sqlite3.openInMemory();
+    try {
+      db.execute('CREATE TABLE cookies (name TEXT, value TEXT)');
+      db.execute(
+        'INSERT INTO cookies (name, value) VALUES (?, ?)',
+        ['ipb_member_id', '123456'],
+      );
+      final rows = db.select('SELECT name, value FROM cookies');
+      expect(rows, hasLength(1));
+      expect(rows.single['value'], '123456');
+    } finally {
+      db.close();
+    }
   });
 }

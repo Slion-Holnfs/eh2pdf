@@ -1,18 +1,54 @@
 /// 平台服务:通知(三端)+ 前台服务(Android)+ 托盘/最小化(桌面)。
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart' show Diagnostics;
 
 import '../services/app_log.dart';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
+
+@visibleForTesting
+abstract interface class DesktopWindowController {
+  bool get isMinimized;
+  void restore();
+  void show();
+  void focus();
+  void hide();
+  bool close();
+}
+
+final class _NativeDesktopWindow implements DesktopWindowController {
+  _NativeDesktopWindow(this._window);
+
+  final Window _window;
+
+  @override
+  bool get isMinimized => _window.isMinimized;
+
+  @override
+  void restore() => _window.restore();
+
+  @override
+  void show() => _window.show();
+
+  @override
+  void focus() => _window.focus();
+
+  @override
+  void hide() => _window.hide();
+
+  @override
+  bool close() => _window.close();
+}
 
 class PlatformServices {
   PlatformServices._();
@@ -27,6 +63,14 @@ class PlatformServices {
   /// 桌面托盘是否成功初始化;为 false 时关闭窗口 = 正常退出,
   /// 避免「窗口已隐藏但无托盘可恢复」的僵尸态。
   static bool _trayAvailable = false;
+  static DesktopWindowController? _desktopWindow;
+  static Window? _nativeWindow;
+  static ListenerId? _windowListenerId;
+  static TrayIcon? _trayIcon;
+  static Image? _trayImage;
+  static Menu? _trayMenu;
+  static List<MenuItem> _trayMenuItems = const [];
+  static bool _allowWindowClose = false;
 
   /// 前台服务通知「取消全部任务」按钮回调(由 AppState 注入)。
   static Future<void> Function()? onCancelAll;
@@ -41,6 +85,25 @@ class PlatformServices {
   static const _foregroundIcon = NotificationIcon(
     metaDataName: 'org.slion.eh2pdf.NOTIFICATION_ICON',
   );
+
+  @visibleForTesting
+  static void debugConfigureDesktop({
+    DesktopWindowController? window,
+    bool trayAvailable = false,
+  }) {
+    _desktopWindow = window;
+    _trayAvailable = trayAvailable;
+    _allowWindowClose = false;
+    _exitPending = false;
+  }
+
+  @visibleForTesting
+  static void debugResetDesktop() {
+    _desktopWindow = null;
+    _trayAvailable = false;
+    _allowWindowClose = false;
+    _exitPending = false;
+  }
 
   static Future<void> copyPassword(String password) {
     if (defaultTargetPlatform == TargetPlatform.android) {
@@ -190,36 +253,140 @@ class PlatformServices {
 
   // ------------------------------------------------------------ 桌面窗口/托盘
 
+  static DesktopWindowController? _resolveDesktopWindow() {
+    final existing = _desktopWindow;
+    if (existing != null) return existing;
+    if (!Platform.isLinux && !Platform.isWindows) return null;
+    try {
+      final native =
+          WindowManager.instance.getCurrent() ??
+          WindowManager.instance.getAll().firstOrNull;
+      if (native == null) return null;
+      _nativeWindow = native;
+      return _desktopWindow = _NativeDesktopWindow(native);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void _showDesktopWindow() {
+    final window = _resolveDesktopWindow();
+    if (window == null) return;
+    if (window.isMinimized) {
+      window.restore();
+    }
+    window.show();
+    window.focus();
+  }
+
+  static void _disposeTray() {
+    _trayAvailable = false;
+    _trayIcon?.dispose();
+    _trayIcon = null;
+    _trayMenu?.dispose();
+    _trayMenu = null;
+    for (final item in _trayMenuItems) {
+      item.dispose();
+    }
+    _trayMenuItems = const [];
+    _trayImage?.dispose();
+    _trayImage = null;
+  }
+
+  @visibleForTesting
+  static void handleDesktopCloseRequest() {
+    if (_exitPending) return;
+    // 关闭 = 最小化到托盘(托盘菜单里才有真正的退出);
+    // 托盘不可用时不可隐藏(否则窗口无法恢复),直接退出
+    if (_trayAvailable) {
+      _resolveDesktopWindow()?.hide();
+    } else {
+      unawaited(requestExit());
+    }
+  }
+
   static Future<void> _initDesktop() async {
-    await windowManager.ensureInitialized();
-    const options = WindowOptions(
-      size: Size(1200, 760),
-      minimumSize: Size(360, 420),
-      center: true,
-      title: 'EH To PDF',
-    );
-    windowManager.waitUntilReadyToShow(options, () async {
-      await windowManager.show();
-      await windowManager.focus();
-    });
-    await windowManager.setPreventClose(true);
-    windowManager.addListener(_WindowListener());
+    try {
+      final window =
+          WindowManager.instance.getCurrent() ??
+          WindowManager.instance.getAll().firstOrNull;
+      if (window != null) {
+        if (_windowListenerId != null && _nativeWindow != null) {
+          _nativeWindow!.removeListener(_windowListenerId!);
+        }
+        _nativeWindow = window;
+        _desktopWindow = _NativeDesktopWindow(window);
+        window.setSize(const Size(1200, 760).toNative(), false);
+        window.minimumSize = const Size(360, 420).toNative();
+        window.title = 'EH To PDF';
+        window.center();
+        window.show();
+        window.focus();
+        _windowListenerId = window.addListener((event) {
+          if (event is WindowCloseRequestedEvent) {
+            if (_allowWindowClose) return;
+            event.request.cancel();
+            handleDesktopCloseRequest();
+          }
+        });
+      }
+    } catch (e, st) {
+      Diagnostics.handled('platform', '桌面窗口初始化失败', e, st, level: 'warning');
+    }
 
     try {
-      await trayManager.setIcon(
-        Platform.isWindows
-            ? 'windows/runner/resources/app_icon.ico'
-            : 'assets/icons/small.svg',
+      final iconPath = Platform.isWindows
+          ? 'windows/runner/resources/app_icon.ico'
+          : 'assets/icons/small.svg';
+      final image = ImageAsset.fromAsset(iconPath);
+      if (image == null) {
+        throw StateError('无法加载托盘图标: $iconPath');
+      }
+      final trayIcon = TrayIcon.create();
+      if (trayIcon == null) {
+        image.dispose();
+        throw StateError('无法创建系统托盘图标');
+      }
+      final menu = Menu.create();
+      final showItem = MenuItem.createWithLabelAndType(
+        '显示主窗口',
+        MenuItemType.normal,
       );
-      final menu = Menu(
-        items: [
-          MenuItem(key: 'show', label: '显示主窗口'),
-          MenuItem.separator(),
-          MenuItem(key: 'exit', label: '退出'),
-        ],
+      final exitItem = MenuItem.createWithLabelAndType(
+        '退出',
+        MenuItemType.normal,
       );
-      await trayManager.setContextMenu(menu);
-      trayManager.addListener(_TrayListener());
+      if (menu == null || showItem == null || exitItem == null) {
+        showItem?.dispose();
+        exitItem?.dispose();
+        menu?.dispose();
+        trayIcon.dispose();
+        image.dispose();
+        throw StateError('无法创建系统托盘菜单');
+      }
+      showItem.addListener((event) {
+        if (event is MenuItemClickedEvent) {
+          _showDesktopWindow();
+        }
+      });
+      exitItem.addListener((event) {
+        if (event is MenuItemClickedEvent) {
+          unawaited(requestExit());
+        }
+      });
+      menu.addItem(showItem);
+      menu.addSeparator();
+      menu.addItem(exitItem);
+      trayIcon.icon = image;
+      trayIcon.setContextMenu(menu);
+      trayIcon.setContextMenuTrigger(ContextMenuTrigger.rightClicked);
+      trayIcon.setVisible(true);
+      _disposeTray();
+      // Keep strong references so Dart GC does not release the native handles.
+      _trayIcon = trayIcon;
+      _trayImage = image;
+      _trayMenu = menu;
+      _trayMenuItems = [showItem, exitItem];
       _trayAvailable = true;
     } catch (e, st) {
       Diagnostics.handled('platform', '系统托盘初始化失败', e, st, level: 'warning');
@@ -238,11 +405,7 @@ class PlatformServices {
         return;
       }
       if (Platform.isLinux || Platform.isWindows) {
-        if (await windowManager.isMinimized()) {
-          await windowManager.restore();
-        }
-        await windowManager.show();
-        await windowManager.focus();
+        _showDesktopWindow();
       }
       if (await confirm()) await _shutdown();
     } finally {
@@ -261,40 +424,15 @@ class PlatformServices {
       await SystemNavigator.pop();
       return;
     }
+    _disposeTray();
+    _allowWindowClose = true;
     try {
-      await windowManager.destroy();
+      final window = _resolveDesktopWindow();
+      if (window == null || !window.close()) {
+        exit(0);
+      }
     } catch (_) {
       exit(0);
-    }
-  }
-}
-
-class _WindowListener extends WindowListener {
-  @override
-  void onWindowClose() async {
-    if (PlatformServices._exitPending) return;
-    // 关闭 = 最小化到托盘(托盘菜单里才有真正的退出);
-    // 托盘不可用时不可隐藏(否则窗口无法恢复),直接退出
-    if (PlatformServices._trayAvailable) {
-      await windowManager.hide();
-    } else {
-      await PlatformServices.requestExit();
-    }
-  }
-}
-
-class _TrayListener extends TrayListener {
-  @override
-  void onTrayMenuItemClick(MenuItem menuItem) async {
-    switch (menuItem.key) {
-      case 'show':
-        if (await windowManager.isMinimized()) {
-          await windowManager.restore();
-        }
-        await windowManager.show();
-        await windowManager.focus();
-      case 'exit':
-        await PlatformServices.requestExit();
     }
   }
 }

@@ -1,11 +1,8 @@
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
-    show
-        CupertinoLocalizationZh,
-        MaterialLocalizationZh,
-        WidgetsLocalizationZh;
+    show WidgetsLocalizationZh;
+import 'package:material_ui/material_ui.dart';
 // `intl` is provided by `flutter_localizations`; its public CLDR initializer
 // avoids hand-copied date tables while tree-shaking Flutter's other locales.
 import 'package:intl/date_symbol_data_local.dart' show initializeDateFormatting;

@@ -5,7 +5,7 @@ import 'package:eh2pdf_app/ui/cover_image.dart';
 import 'package:eh2pdf_app/ui/direct_source_picker.dart';
 import 'package:eh2pdf_app/ui/settings_page.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

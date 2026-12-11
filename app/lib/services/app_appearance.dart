@@ -1,5 +1,5 @@
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 让保存后的主题设置无需重启即可应用。
 class AppAppearance extends ChangeNotifier {

@@ -1,7 +1,19 @@
 name: eh2pdf_workspace
 publish_to: none
 environment:
-  sdk: ^3.6.0
+  sdk: ^3.14.0
 workspace:
   - packages/eh2pdf_core
   - app
+hooks:
+  user_defines:
+    # tray_manager / window_manager are desktop-only; skip building cnativeapi for Android.
+    cnativeapi:
+      skip_platforms:
+        - android
+    # Browser cookie SQLite import is desktop-only; Android uses WebView CookieManager
+    # and does not need a bundled libsqlite3.so in release APKs.
+    sqlite3:
+      source:
+        android: system
+        default: sqlite3

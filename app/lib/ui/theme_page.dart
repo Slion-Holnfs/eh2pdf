@@ -3,7 +3,7 @@ import 'dart:math' as math;
 
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:material_color_utilities/hct/hct.dart';
 
 import '../services/app_appearance.dart';

@@ -306,7 +306,7 @@ List<BrowserCookieSource> _readChromiumProfile(
           }
         }
       } finally {
-        db.dispose();
+        db.close();
       }
     } finally {
       try {
@@ -431,7 +431,7 @@ List<BrowserCookieSource> _readFirefoxProfile(
           }
         }
       } finally {
-        db.dispose();
+        db.close();
       }
     } finally {
       try {

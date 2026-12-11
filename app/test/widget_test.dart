@@ -10,7 +10,7 @@ import 'package:eh2pdf_app/ui/choice_field.dart';
 import 'package:eh2pdf_app/ui/gallery_download_controls.dart';
 import 'package:eh2pdf_app/ui/source_panel.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

@@ -1,7 +1,7 @@
 import 'package:eh2pdf_app/ui/about_page.dart';
 import 'package:eh2pdf_app/ui/vault_gate.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';

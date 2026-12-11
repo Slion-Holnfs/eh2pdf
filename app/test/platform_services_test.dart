@@ -1,35 +1,56 @@
 import 'dart:io';
 
 import 'package:eh2pdf_app/platform/services.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+final class _FakeDesktopWindow implements DesktopWindowController {
+  final calls = <String>[];
+  bool minimized = false;
+
+  @override
+  bool get isMinimized {
+    calls.add('isMinimized');
+    return minimized;
+  }
+
+  @override
+  void restore() {
+    calls.add('restore');
+    minimized = false;
+  }
+
+  @override
+  void show() => calls.add('show');
+
+  @override
+  void focus() => calls.add('focus');
+
+  @override
+  void hide() => calls.add('hide');
+
+  @override
+  bool close() {
+    calls.add('close');
+    return true;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const windowChannel = MethodChannel('window_manager');
-  final calls = <String>[];
-  var minimized = false;
+  late _FakeDesktopWindow window;
 
   setUp(() {
-    calls.clear();
-    minimized = false;
+    window = _FakeDesktopWindow();
     PlatformServices.confirmExit = null;
     PlatformServices.beforeShutdown = null;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(windowChannel, (call) async {
-          calls.add(call.method);
-          if (call.method == 'isMinimized') return minimized;
-          if (call.method == 'restore') minimized = false;
-          return null;
-        });
+    PlatformServices.debugConfigureDesktop(window: window);
   });
 
   tearDown(() {
     PlatformServices.confirmExit = null;
     PlatformServices.beforeShutdown = null;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(windowChannel, null);
+    PlatformServices.debugResetDesktop();
   });
 
   test('requestExit proceeds to shutdown when confirmExit is unset', () async {
@@ -42,14 +63,14 @@ void main() {
 
     expect(shutdownCalled, isTrue);
     if (Platform.isLinux || Platform.isWindows) {
-      expect(calls, contains('destroy'));
+      expect(window.calls, contains('close'));
     }
   });
 
   test(
     'requestExit restores minimized desktop window before showing confirm dialog',
     () async {
-      minimized = true;
+      window.minimized = true;
       var confirmCalled = false;
       var shutdownCalled = false;
       PlatformServices.confirmExit = () async {
@@ -65,9 +86,20 @@ void main() {
       expect(confirmCalled, isTrue);
       expect(shutdownCalled, isFalse);
       if (Platform.isLinux || Platform.isWindows) {
-        expect(calls, containsAllInOrder(['isMinimized', 'restore', 'show', 'focus']));
-        expect(minimized, isFalse);
+        expect(
+          window.calls,
+          containsAllInOrder(['isMinimized', 'restore', 'show', 'focus']),
+        );
+        expect(window.minimized, isFalse);
       }
     },
   );
+
+  test('handleDesktopCloseRequest hides to tray when tray is available', () {
+    PlatformServices.debugConfigureDesktop(window: window, trayAvailable: true);
+
+    PlatformServices.handleDesktopCloseRequest();
+
+    expect(window.calls, ['hide']);
+  });
 }

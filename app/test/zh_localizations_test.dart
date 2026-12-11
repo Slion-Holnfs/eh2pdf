@@ -1,11 +1,12 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:eh2pdf_app/l10n/zh_localizations.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_localizations/flutter_localizations.dart'
+    show WidgetsLocalizationZh;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart' show initializeDateFormatting;
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   const zhCn = Locale('zh', 'CN');

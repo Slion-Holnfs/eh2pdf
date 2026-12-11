@@ -5,7 +5,7 @@ import 'dart:io';
 
 import 'package:eh2pdf_app/ui/keys_page.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -57,7 +57,9 @@ void main() {
         );
         expect(find.text('刷新余额'), findsNWidgets(count));
         expect(
-          find.byTooltip('刷新全部余额'),
+          find.byWidgetPredicate(
+            (widget) => widget is Tooltip && widget.message == '刷新全部余额',
+          ),
           count == 1 ? findsNothing : findsOneWidget,
         );
       }

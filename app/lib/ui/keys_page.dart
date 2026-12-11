@@ -2,7 +2,7 @@
 library;
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../workers/coordinator_host.dart';
 import 'adaptive.dart';

@@ -112,4 +112,52 @@ void main() {
       );
     },
   );
+
+  test('directoryPathFromPickedUri handles desktop file URIs and Android SAF tree URIs', () {
+    expect(
+      directoryPathFromPickedUri(
+        Uri.directory('/tmp/Album ', windows: false),
+        windows: false,
+      ),
+      '/tmp/Album ',
+    );
+    expect(
+      directoryPathFromPickedUri(
+        Uri.directory('/', windows: false),
+        windows: false,
+      ),
+      '/',
+    );
+    expect(
+      directoryPathFromPickedUri(
+        Uri.directory(r'C:\Users\Demo\Output', windows: true),
+        windows: true,
+      ),
+      r'C:\Users\Demo\Output',
+    );
+    expect(
+      directoryPathFromPickedUri(
+        Uri.parse(
+          'content://com.android.externalstorage.documents/tree/primary%3ADownload%2FEH',
+        ),
+      ),
+      '/storage/emulated/0/Download/EH',
+    );
+    expect(
+      directoryPathFromPickedUri(
+        Uri.parse(
+          'content://com.android.externalstorage.documents/tree/1234-5678%3AComics',
+        ),
+      ),
+      '/storage/1234-5678/Comics',
+    );
+    expect(
+      directoryPathFromPickedUri(
+        Uri.parse(
+          'content://com.android.externalstorage.documents/tree/primary%3A..%2Fetc',
+        ),
+      ),
+      isNull,
+    );
+  });
 }

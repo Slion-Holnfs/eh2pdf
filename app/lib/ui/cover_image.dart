@@ -7,7 +7,7 @@ library;
 import 'dart:typed_data';
 
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../services/venera_library.dart';
 

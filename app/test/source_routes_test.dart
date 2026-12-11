@@ -9,7 +9,7 @@ import 'package:eh2pdf_app/ui/source_book_label.dart';
 import 'package:flutter/services.dart';
 import 'package:eh2pdf_app/ui/source_panel.dart';
 import 'package:eh2pdf_core/eh2pdf_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 

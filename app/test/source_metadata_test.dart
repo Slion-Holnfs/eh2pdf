@@ -350,7 +350,11 @@ void main() {
           const r=await Network.get(id,{cookie:'nw=1'});
           if(r.status!==200) throw Error('HTTP '+r.status);
           const doc=new HtmlDocument(r.body);
-          return {title:doc.querySelector('div#fav').children[0].text};
+          const title=doc.querySelector('h1#gn')?.text?.trim();
+          const fav=doc.querySelector('div#fav')?.children?.[0]?.text;
+          doc.dispose();
+          if(!title) throw Error('站点未返回可读取的画廊详情，请检查当前账号和画廊访问权限');
+          return {title,...(fav?{fav}:{})};
         }};
       }
     '''
@@ -563,9 +567,15 @@ void main() {
         ? '''
       class Example extends ComicSource {
         key='manga_dex';
-        api={parseComic:data=>({id:data.id,title:data.attributes.title.en,tags:data.attributes.tags.map(t=>t.attributes.name.en)})};
+        api={parseComic:data=>({
+          id:data.id,
+          title:data.attributes.title.en,
+          altTitles:data.attributes.altTitles,
+          tags:data.attributes.tags.map(t=>t.attributes.name.en),
+          tagNames:Object.fromEntries(data.attributes.tags.filter(t=>t.attributes.name.zh).map(t=>[t.attributes.name.en,t.attributes.name.zh])),
+        })};
         search={load:()=>({comics:[this.api.parseComic(record)],maxPage:1})};
-        comic={loadInfo:()=>{const book=this.api.parseComic(record);return new ComicDetails({title:book.title,tags:{Tags:book.tags}});}};
+        comic={loadInfo:()=>{const book=this.api.parseComic(record);return new ComicDetails({title:book.title,altTitles:book.altTitles,tags:{Tags:book.tags},tagNames:book.tagNames});}};
       }
     '''
         : File(script).readAsStringSync();

@@ -1,30 +1,32 @@
 name: Build & Release
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - 'v*'
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
+      publish_release:
+        description: 'Publish GitHub Release after all checks and 3-platform builds succeed'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Optional tag name when publishing (e.g. v1.13.6; empty = v<version> from app/pubspec.yaml)'
+        required: false
+        type: string
+        default: ''
       skip_tests:
-        description: 'Skip verify job (manual runs only)'
+        description: 'Skip verify job (ignored when publish_release is enabled)'
         required: false
         type: boolean
         default: false
       flutter_version:
-        description: 'Optional Flutter version override (leave empty for latest stable)'
+        description: 'Optional Flutter version override (leave empty for default 3.47.2)'
         required: false
         type: string
         default: ''
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ !inputs.publish_release }}
 
 permissions:
   contents: read
@@ -32,11 +34,12 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: '4'
+  DEFAULT_FLUTTER_VERSION: '3.47.2'
 
 jobs:
   verify:
     name: Verify (Core, App & Scripts)
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_tests }}
+    if: ${{ inputs.publish_release || startsWith(github.ref, 'refs/tags/v') || !inputs.skip_tests }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -71,7 +74,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: ${{ inputs.flutter_version || '' }}
+          flutter-version: ${{ inputs.flutter_version || env.DEFAULT_FLUTTER_VERSION }}
           cache: true
 
       - name: Cache native hook assets
@@ -158,6 +161,8 @@ jobs:
   build-android:
     name: Build Android (Split APKs)
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -195,7 +200,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: ${{ inputs.flutter_version || '' }}
+          flutter-version: ${{ inputs.flutter_version || env.DEFAULT_FLUTTER_VERSION }}
           cache: true
 
       - name: Accept Android SDK licenses
@@ -212,7 +217,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_RELEASE_TAG: ${{ inputs.publish_release || startsWith(github.ref, 'refs/tags/v') }}
         run: |
           set -euo pipefail
           umask 077
@@ -323,7 +328,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: ${{ inputs.flutter_version || '' }}
+          flutter-version: ${{ inputs.flutter_version || env.DEFAULT_FLUTTER_VERSION }}
           cache: true
 
       - name: Cache native hook assets
@@ -393,6 +398,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Ensure unzip is available for flutter-action
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip --no-progress -y
+          }
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            $chocoBin = "C:\ProgramData\chocolatey\bin"
+            if (Test-Path (Join-Path $chocoBin "unzip.exe")) {
+              Add-Content -Path $env:GITHUB_PATH -Value $chocoBin
+              $env:PATH = "$chocoBin;$env:PATH"
+            }
+          }
+          unzip -v | Select-Object -First 2
+
       - name: Setup NuGet (for WebView2)
         uses: nuget/setup-nuget@v2
 
@@ -428,7 +448,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: ${{ inputs.flutter_version || '' }}
+          flutter-version: ${{ inputs.flutter_version || env.DEFAULT_FLUTTER_VERSION }}
           cache: true
 
       - name: Cache native hook assets
@@ -503,12 +523,19 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
     needs:
       - verify
       - build-android
       - build-linux
       - build-windows
+    if: >-
+      success() &&
+      (inputs.publish_release || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.verify.result == 'success' &&
+      needs.build-android.result == 'success' &&
+      needs.build-android.outputs.signed == 'true' &&
+      needs.build-linux.result == 'success' &&
+      needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -524,8 +551,11 @@ jobs:
           path: ${{ runner.temp }}/release-artifacts
 
       - name: Assemble release assets, SHA256SUMS, and release notes
+        id: prep
         env:
-          CURRENT_TAG: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_TAG_REF: ${{ startsWith(github.ref, 'refs/tags/v') }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -543,7 +573,33 @@ jobs:
           mv "$RUNNER_TEMP/SHA256SUMS" "$DEST/SHA256SUMS"
           ls -lh "$DEST"
 
-          python3 - "$DEST" "$RUNNER_TEMP/RELEASE_NOTES.md" <<'PY'
+          TAG="$(python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          raw = (os.environ.get("INPUT_TAG") or "").strip()
+          if raw:
+              tag = raw
+          elif os.environ.get("IS_TAG_REF") == "true":
+              tag = os.environ["REF_NAME"]
+          else:
+              pubspec = Path("app/pubspec.yaml").read_text(encoding="utf-8")
+              m = re.search(r"^version:\s*([0-9]+\.[0-9]+\.[0-9]+)", pubspec, re.M)
+              if not m:
+                  raise SystemExit("Could not determine version from app/pubspec.yaml")
+              tag = f"v{m.group(1)}"
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?", tag):
+              raise SystemExit(f"Invalid release tag format: {tag}")
+          print(tag)
+          PY
+          )"
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          CURRENT_TAG="$TAG" python3 - "$DEST" "$RUNNER_TEMP/RELEASE_NOTES.md" <<'PY'
           import os, re, subprocess, sys
           from pathlib import Path
 
@@ -557,16 +613,20 @@ jobs:
               res = subprocess.run(["git", *args], text=True, capture_output=True)
               return res.stdout.strip() if res.returncode == 0 else ""
 
-          prev_tag = git("describe", "--tags", "--abbrev=0", f"{tag}^")
+          tag_exists = bool(git("rev-parse", "-q", "--verify", f"refs/tags/{tag}"))
+          head_ref = tag if tag_exists else "HEAD"
+          prev_tag = git("describe", "--tags", "--abbrev=0", f"{head_ref}^" if tag_exists else head_ref)
+          if prev_tag == tag:
+              prev_tag = git("describe", "--tags", "--abbrev=0", f"{tag}^")
           if prev_tag:
-              raw_log = git("log", f"{prev_tag}..{tag}", "--no-merges", "--pretty=format:%H%x1f%h%x1f%s")
+              raw_log = git("log", f"{prev_tag}..{head_ref}", "--no-merges", "--pretty=format:%H%x1f%h%x1f%s")
           else:
               # No prior git tag yet: scope to commits since the previous release commit (or latest 30).
-              prev_rel = git("log", f"{tag}^", "--grep=^Release ", "-n", "1", "--pretty=format:%H")
+              prev_rel = git("log", f"{head_ref}^", "--grep=^Release ", "-n", "1", "--pretty=format:%H")
               if prev_rel:
-                  raw_log = git("log", f"{prev_rel}..{tag}", "--no-merges", "--pretty=format:%H%x1f%h%x1f%s")
+                  raw_log = git("log", f"{prev_rel}..{head_ref}", "--no-merges", "--pretty=format:%H%x1f%h%x1f%s")
               else:
-                  raw_log = git("log", tag, "-n", "30", "--no-merges", "--pretty=format:%H%x1f%h%x1f%s")
+                  raw_log = git("log", head_ref, "-n", "30", "--no-merges", "--pretty=format:%H%x1f%h%x1f%s")
 
           commits = []
           for line in raw_log.splitlines():
@@ -577,10 +637,11 @@ jobs:
                   commits.append((parts[0], parts[1], parts[2].strip()))
 
           # Optional annotated tag message (skip if empty or identical to top commit subject)
-          tag_msg = git("for-each-ref", f"refs/tags/{tag}", "--format=%(contents)").strip()
-          tag_type = git("cat-file", "-t", f"refs/tags/{tag}")
-          if tag_type != "tag" or (commits and tag_msg == commits[0][2]):
-              tag_msg = ""
+          tag_msg = ""
+          if tag_exists and git("cat-file", "-t", f"refs/tags/{tag}") == "tag":
+              tag_msg = git("for-each-ref", f"refs/tags/{tag}", "--format=%(contents)").strip()
+              if commits and tag_msg == commits[0][2]:
+                  tag_msg = ""
 
           buckets = [
               ("✨ 新功能", []),
@@ -722,7 +783,9 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.prep.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
           files: ${{ runner.temp }}/release-files/*
           body_path: ${{ runner.temp }}/RELEASE_NOTES.md
           generate_release_notes: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ steps.prep.outputs.prerelease == 'true' }}

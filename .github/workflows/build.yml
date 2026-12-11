@@ -52,7 +52,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang cmake ninja-build pkg-config nasm \
-            libgtk-3-dev liblzma-dev \
+            libgtk-3-dev libx11-dev libxi-dev liblzma-dev \
             libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libayatana-appindicator3-dev libsecret-1-dev libsqlite3-dev \
             poppler-utils
@@ -83,9 +83,10 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
+            .dart_tool/hooks_runner/shared
             packages/eh2pdf_core/.dart_tool/hooks_runner/shared
             app/.dart_tool/hooks_runner/shared
-          key: ${{ runner.os }}-hooks-verify-${{ hashFiles('pubspec.lock', 'packages/eh2pdf_core/hook/**', 'packages/eh2pdf_core/native/CMakeLists.txt', 'packages/eh2pdf_core/native/avif.cmake') }}
+          key: ${{ runner.os }}-hooks-verify-${{ hashFiles('pubspec.yaml', 'pubspec.lock', 'packages/eh2pdf_core/hook/**', 'packages/eh2pdf_core/native/CMakeLists.txt', 'packages/eh2pdf_core/native/avif.cmake') }}
           restore-keys: |
             ${{ runner.os }}-hooks-verify-
 
@@ -300,7 +301,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang cmake ninja-build pkg-config nasm \
-            libgtk-3-dev liblzma-dev \
+            libgtk-3-dev libx11-dev libxi-dev liblzma-dev \
             libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libayatana-appindicator3-dev libsecret-1-dev libsqlite3-dev \
             desktop-file-utils fakeroot file patchelf squashfs-tools zsync
@@ -333,8 +334,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
+            .dart_tool/hooks_runner/shared
             app/.dart_tool/hooks_runner/shared
-          key: ${{ runner.os }}-hooks-linux-${{ hashFiles('pubspec.lock', 'packages/eh2pdf_core/hook/**', 'packages/eh2pdf_core/native/CMakeLists.txt', 'packages/eh2pdf_core/native/avif.cmake') }}
+          key: ${{ runner.os }}-hooks-linux-${{ hashFiles('pubspec.yaml', 'pubspec.lock', 'packages/eh2pdf_core/hook/**', 'packages/eh2pdf_core/native/CMakeLists.txt', 'packages/eh2pdf_core/native/avif.cmake') }}
           restore-keys: |
             ${{ runner.os }}-hooks-linux-
 
@@ -358,7 +360,9 @@ jobs:
             "$BUNDLE/lib/libeh2pdf_pdf.so" \
             "$BUNDLE/lib/libeh2pdf_http.so" \
             "$BUNDLE/lib/libehviewer_tls.so" \
-            "$BUNDLE/lib/libeh2pdf_avif.so"; do
+            "$BUNDLE/lib/libeh2pdf_avif.so" \
+            "$BUNDLE/lib/libcnativeapi.so" \
+            "$BUNDLE/lib/libsqlite3.so"; do
             if [ ! -f "$required" ]; then
               echo "::error::Missing required Linux build output: $required"
               exit 1
@@ -454,8 +458,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
+            .dart_tool/hooks_runner/shared
             app/.dart_tool/hooks_runner/shared
-          key: ${{ runner.os }}-hooks-windows-${{ hashFiles('pubspec.lock', 'packages/eh2pdf_core/hook/**', 'packages/eh2pdf_core/native/CMakeLists.txt', 'packages/eh2pdf_core/native/avif.cmake') }}
+          key: ${{ runner.os }}-hooks-windows-${{ hashFiles('pubspec.yaml', 'pubspec.lock', 'packages/eh2pdf_core/hook/**', 'packages/eh2pdf_core/native/CMakeLists.txt', 'packages/eh2pdf_core/native/avif.cmake') }}
           restore-keys: |
             ${{ runner.os }}-hooks-windows-
 
@@ -486,6 +491,8 @@ jobs:
             "eh2pdf_http.dll",
             "ehviewer_tls.dll",
             "eh2pdf_avif.dll",
+            "cnativeapi.dll",
+            "sqlite3.dll",
             "data"
           )) {
             $path = Join-Path $releaseDir $item

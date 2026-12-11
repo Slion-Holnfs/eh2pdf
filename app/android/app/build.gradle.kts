@@ -32,7 +32,8 @@ val releaseSigningReady = signingStore != null && listOf(signingAlias, signingSt
 
 android {
     namespace = "org.slion.eh2pdf"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications 23+ and androidx.core 1.19+ require Android SDK 37+.
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

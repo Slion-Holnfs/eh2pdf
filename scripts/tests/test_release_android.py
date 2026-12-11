@@ -319,45 +319,142 @@ class ReleaseFlowTest(unittest.TestCase):
 
 
 class ArtifactVerificationTest(unittest.TestCase):
+    def _make_split_fixtures(self, folder, version):
+        for abi in rel.ABIS:
+            with zipfile.ZipFile(folder / version.apk(abi), "w") as apk:
+                for lib in ("libapp", "libflutter", "libeh2pdf_http", "libeh2pdf_pdf"):
+                    apk.writestr(f"lib/{abi}/{lib}.so", b"elf fixture")
+
+    def _format_apksigner_report(
+        self,
+        *,
+        style="bt36",
+        dn="CN=fixture",
+        sha="a" * 64,
+        v2=True,
+        v3=True,
+        extra_signer=False,
+        reported_signers=1,
+        include_dn=True,
+        include_source_stamp=False,
+    ):
+        lines = [
+            "Verifies",
+            "Verified using v1 scheme (JAR signing): false",
+            f"Verified using v2 scheme (APK Signature Scheme v2): {'true' if v2 else 'false'}",
+            f"Verified using v3 scheme (APK Signature Scheme v3): {'true' if v3 else 'false'}",
+            "Verified using v3.1 scheme (APK Signature Scheme v3.1): false",
+        ]
+        if style == "bt37":
+            lines.append("Verified using v3.2 scheme (APK Signature Scheme v3.2): false")
+        lines.extend([
+            "Verified using v4 scheme (APK Signature Scheme v4): false",
+            f"Verified for SourceStamp: {'true' if include_source_stamp else 'false'}",
+        ])
+        if reported_signers is not None:
+            lines.append(f"Number of signers: {reported_signers}")
+        if style == "bt37":
+            scheme = "V3.0 " if v3 else ("V2 " if v2 else "")
+            first_label = f"{scheme}Signer #1:" if extra_signer else f"{scheme}Signer:"
+            second_label = f"{scheme}Signer #2:"
+        else:
+            first_label = "Signer #1"
+            second_label = "Signer #2"
+        if include_dn:
+            lines.append(f"{first_label} certificate DN: {dn}")
+        lines.append(f"{first_label} certificate SHA-256 digest: {sha}")
+        if extra_signer:
+            lines.append(f"{second_label} certificate DN: CN=second")
+            lines.append(f"{second_label} certificate SHA-256 digest: {'c' * 64}")
+        if include_source_stamp:
+            stamp_label = "Source Stamp Signer:" if style == "bt37" else "Source Stamp Signer"
+            lines.append(f"{stamp_label} certificate DN: CN=Source Stamp")
+            lines.append(f"{stamp_label} certificate SHA-256 digest: {'f' * 64}")
+        return "\n".join(lines) + "\n"
+
     def test_apk_content_abi_alignment_and_release_signer(self):
         version = rel.Release("1.2.3", 10)
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            for abi in rel.ABIS:
-                with zipfile.ZipFile(folder / version.apk(abi), "w") as apk:
-                    for lib in ("libapp", "libflutter", "libeh2pdf_http", "libeh2pdf_pdf"):
-                        apk.writestr(f"lib/{abi}/{lib}.so", b"elf fixture")
-            for bad in (None, "wrong-package", "wrong-abi", "wrong-version", "debuggable", "debug-key", "unsigned", "mixed-signers"):
-                calls = []
+            self._make_split_fixtures(folder, version)
+            cases = (
+                None,
+                "wrong-package",
+                "wrong-abi",
+                "wrong-version",
+                "debuggable",
+                "debug-key",
+                "missing-v3",
+                "missing-v2",
+                "two-signers",
+                "reported-signers-mismatch",
+                "missing-dn",
+                "mixed-signers",
+                "source-stamp-ok",
+            )
+            for style in ("bt36", "bt37"):
+                for case in cases:
+                    calls = []
 
-                def invoke(command, **kwargs):
-                    calls.append(command)
-                    name = Path(command[-1]).name
-                    abi = next(a for a in rel.ABIS if version.apk(a) == name)
-                    if command[0] == "aapt":
-                        package = "other.app" if bad == "wrong-package" else "org.slion.eh2pdf"
-                        num = 0 if bad == "wrong-version" else rel.ABIS[abi] + version.build
-                        cpu = "other" if bad == "wrong-abi" else abi
-                        info = f"package: name='{package}' versionCode='{num}' versionName='{version.version}'\nnative-code: '{cpu}'\n"
-                        return info + ("application-debuggable\n" if bad == "debuggable" else "")
-                    if command[0] == "zipalign":
-                        self.assertEqual(command[1:-1], ["-c", "-P", "16", "4"])
-                        return ""
-                    key = "Android Debug" if bad == "debug-key" else "fixture"
-                    sha = "a" if bad != "mixed-signers" or abi != "x86_64" else "b"
-                    return (f"Signer #1 certificate DN: CN={key}\nSigner #1 certificate SHA-256 digest: {sha * 64}\n"
-                            "Verified using v2 scheme (APK Signature Scheme v2): true\n"
-                            f"Verified using v3 scheme (APK Signature Scheme v3): {'false' if bad == 'unsigned' else 'true'}\n")
+                    def invoke(command, **kwargs):
+                        calls.append(command)
+                        name = Path(command[-1]).name
+                        abi = next(a for a in rel.ABIS if version.apk(a) == name)
+                        if command[0] == "aapt":
+                            package = "other.app" if case == "wrong-package" else "org.slion.eh2pdf"
+                            num = 0 if case == "wrong-version" else rel.ABIS[abi] + version.build
+                            cpu = "other" if case == "wrong-abi" else abi
+                            info = f"package: name='{package}' versionCode='{num}' versionName='{version.version}'\nnative-code: '{cpu}'\n"
+                            return info + ("application-debuggable\n" if case == "debuggable" else "")
+                        if command[0] == "zipalign":
+                            self.assertEqual(command[1:-1], ["-c", "-P", "16", "4"])
+                            return ""
+                        key = "CN=Android Debug, O=Android" if case == "debug-key" else "CN=fixture, O=EH2PDF"
+                        sha = ("b" if case == "mixed-signers" and abi == "x86_64" else "a") * 64
+                        return self._format_apksigner_report(
+                            style=style,
+                            dn=key,
+                            sha=sha,
+                            v2=(case != "missing-v2"),
+                            v3=(case != "missing-v3"),
+                            extra_signer=(case == "two-signers"),
+                            reported_signers=2 if case in ("two-signers", "reported-signers-mismatch") else 1,
+                            include_dn=(case != "missing-dn"),
+                            include_source_stamp=(case == "source-stamp-ok"),
+                        )
 
-                tools = {t: t for t in ("aapt", "apksigner", "zipalign")}
-                with self.subTest(bad=bad), mock.patch("subprocess.check_output", invoke):
-                    if bad:
-                        with self.assertRaises(rel.ReleaseError):
-                            rel.verify_splits(folder, version, tools, engines=True)
-                    else:
-                        hashes, _ = rel.verify_splits(folder, version, tools, engines=True)
-                        self.assertEqual(len(hashes), 3)
-                        self.assertEqual(len(calls), 9)
+                    tools = {t: t for t in ("aapt", "apksigner", "zipalign")}
+                    with self.subTest(style=style, case=case), mock.patch("subprocess.check_output", invoke):
+                        if case in (None, "source-stamp-ok"):
+                            hashes, signer = rel.verify_splits(folder, version, tools, engines=True)
+                            self.assertEqual(len(hashes), 3)
+                            self.assertEqual(signer, "a" * 64)
+                            self.assertEqual(len(calls), 9)
+                        else:
+                            with self.assertRaises(rel.ReleaseError) as ctx:
+                                rel.verify_splits(folder, version, tools, engines=True)
+                            message = str(ctx.exception)
+                            if case == "debug-key":
+                                self.assertIn("CN=Android Debug", message)
+                                self.assertIn("v2=True, v3=True", message)
+                            elif case == "missing-v3":
+                                self.assertIn("v2=True, v3=False", message)
+                            elif case == "missing-v2":
+                                self.assertIn("v2=False, v3=True", message)
+                            elif case == "two-signers":
+                                self.assertIn("signers=2", message)
+                            elif case == "missing-dn":
+                                self.assertIn("dn=<none>", message)
+
+    def test_venera_test_sdk_uses_pinned_jsdelivr_url_and_verifies_sha256(self):
+        self.assertTrue(rel.VENERA_TEST_SDK_URL.startswith("https://cdn.jsdelivr.net/gh/venera-app/venera-prime@"))
+        self.assertEqual(len(rel.VENERA_TEST_SDK_SHA256), 64)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_sdk = root / "bad.js"
+            bad_sdk.write_bytes(b"tampered")
+            with self.assertRaisesRegex(rel.ReleaseError, "SHA-256"):
+                rel.prepare_widget_tests(root, root, {"EH2PDF_VENERA_TEST_SDK": str(bad_sdk)})
 
 
 if __name__ == "__main__":

@@ -24,8 +24,8 @@ subprojects {
 project(":flutter_qjs") {
     buildscript.configurations.matching { it.name == "classpath" }.configureEach {
         resolutionStrategy.eachDependency {
-            if (requested.group == "com.android.tools.build" && requested.name == "gradle") useVersion("9.1.0")
-            if (requested.group == "org.jetbrains.kotlin" && requested.name == "kotlin-gradle-plugin") useVersion("2.4.0")
+            if (requested.group == "com.android.tools.build" && requested.name == "gradle") useVersion("9.3.3")
+            if (requested.group == "org.jetbrains.kotlin" && requested.name == "kotlin-gradle-plugin") useVersion("2.4.21")
         }
     }
     plugins.withId("com.android.library") {

@@ -3,7 +3,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
@@ -94,13 +93,7 @@ flutter {
     source = "../.."
 }
 
-// Only the desktop browser-cookie importer opens SQLite. Android uses WebView's
-// CookieManager, so it does not need the native library from sqlite3_flutter_libs.
-configurations.configureEach {
-    exclude(group = "eu.simonbinder", module = "sqlite3-native-library")
-}
-
 dependencies {
-    implementation("androidx.webkit:webkit:1.15.0")
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    implementation("androidx.webkit:webkit:1.18.0")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

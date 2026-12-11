@@ -28,6 +28,15 @@ TEMP_BUILD_PREFIX = "eh2pdf-android-release-"
 PENDING = ".eh2pdf-pending-apks"
 SIGNING_ENV = ("EH2PDF_ANDROID_KEY_PROPERTIES", "EH2PDF_ANDROID_KEYSTORE",
                "EH2PDF_ANDROID_KEY_ALIAS", "EH2PDF_ANDROID_KEY_PASSWORD", "EH2PDF_ANDROID_STORE_PASSWORD")
+VENERA_TEST_SDK_URL = (
+    "https://cdn.jsdelivr.net/gh/venera-app/venera-prime@"
+    "056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js"
+)
+VENERA_TEST_SDK_SHA256 = "bd9066a761b8aa0d7fa156c69917138072166c80667f7505d09fd26464bedc3a"
+APK_SIGNER_LABEL = (
+    r"(?:(?:V\d+(?:\.\d+)? )?(?:Hybrid (?:Classical|PQC) )?Signer"
+    r"(?: #\d+)?:?(?: \(minSdkVersion=[^,\n]+, maxSdkVersion=\d+\))?)"
+)
 
 
 class ReleaseError(Exception):
@@ -138,11 +147,9 @@ def prepare_widget_tests(source, run, env):
     # plugin even on machines used solely to build Android releases.
     sdk = Path(env.get("EH2PDF_VENERA_TEST_SDK", run / "venera-init.js"))
     if "EH2PDF_VENERA_TEST_SDK" not in env:
-        url = ("https://raw.githubusercontent.com/venera-app/venera-prime/"
-               "056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js")
-        with urlopen(url, timeout=30) as response:
+        with urlopen(VENERA_TEST_SDK_URL, timeout=30) as response:
             sdk.write_bytes(response.read(1 << 20))
-    if sha256(sdk) != "bd9066a761b8aa0d7fa156c69917138072166c80667f7505d09fd26464bedc3a":
+    if sha256(sdk) != VENERA_TEST_SDK_SHA256:
         raise ReleaseError("Invalid SHA-256 for the Venera test SDK")
     env["EH2PDF_VENERA_TEST_SDK"] = str(sdk.resolve())
     config = source / ".dart_tool/package_config.json"
@@ -243,10 +250,41 @@ def verify_splits(folder, release, tools, *, engines=False):
                 or "application-debuggable" in badging.splitlines()):
             raise ReleaseError(f"Wrong package, version, build type or ABI: {apk}")
         report = output("apksigner", "verify", "--verbose", "--print-certs")
-        fingerprints = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$", report, re.M)
-        if (len(fingerprints) != 1 or re.search(r"^Signer #\d+ certificate DN: .*CN=Android Debug\b", report, re.M | re.I)
-                or not all(re.search(rf"^Verified using v{v} scheme .*: true$", report, re.M) for v in (2, 3))):
-            raise ReleaseError(f"Expected one release signer and v2/v3 signatures: {apk}")
+        fp_matches = re.findall(
+            rf"^({APK_SIGNER_LABEL}) certificate SHA-256 digest: ([0-9a-fA-F]{{64}})$",
+            report,
+            re.M,
+        )
+        dn_matches = re.findall(
+            rf"^({APK_SIGNER_LABEL}) certificate DN: (.+)$",
+            report,
+            re.M,
+        )
+        signer_count_match = re.search(r"^Number of signers: (\d+)$", report, re.M)
+        reported_signers = int(signer_count_match[1]) if signer_count_match else None
+        fingerprints = [digest for _, digest in fp_matches]
+        dns = [dn for _, dn in dn_matches]
+        labels_match = [label for label, _ in fp_matches] == [label for label, _ in dn_matches]
+        schemes = {
+            v: bool(re.search(rf"^Verified using v{v} scheme .*: true$", report, re.M))
+            for v in (2, 3)
+        }
+        has_debug_dn = any(re.search(r"\bCN=Android Debug\b", dn, re.I) for dn in dns)
+        if (
+            len(fingerprints) != 1
+            or len(dns) != 1
+            or not labels_match
+            or (reported_signers is not None and reported_signers != 1)
+            or has_debug_dn
+            or not all(schemes.values())
+        ):
+            signer_count = reported_signers if reported_signers is not None else len(fingerprints)
+            dn_summary = ", ".join(dns) if dns else "<none>"
+            raise ReleaseError(
+                f"Expected one release signer and v2/v3 signatures: {apk} "
+                f"(signers={signer_count}, certs={len(fingerprints)}, "
+                f"v2={schemes[2]}, v3={schemes[3]}, dn={dn_summary})"
+            )
         output("zipalign", "-c", "-P", "16", "4")
         if engines:
             with zipfile.ZipFile(apk) as apk_zip:

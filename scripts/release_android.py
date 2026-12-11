@@ -28,10 +28,16 @@ TEMP_BUILD_PREFIX = "eh2pdf-android-release-"
 PENDING = ".eh2pdf-pending-apks"
 SIGNING_ENV = ("EH2PDF_ANDROID_KEY_PROPERTIES", "EH2PDF_ANDROID_KEYSTORE",
                "EH2PDF_ANDROID_KEY_ALIAS", "EH2PDF_ANDROID_KEY_PASSWORD", "EH2PDF_ANDROID_STORE_PASSWORD")
+VENERA_TEST_SDK_COMMIT = "a5545b17d6a7f4c18f0d612239b56de624cd5738"
 VENERA_TEST_SDK_URL = (
     "https://cdn.jsdelivr.net/gh/venera-app/venera-prime@"
-    "056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js"
+    f"{VENERA_TEST_SDK_COMMIT}/assets/init.js"
 )
+VENERA_TEST_SDK_FALLBACK_URL = (
+    "https://raw.githubusercontent.com/venera-app/venera-prime/"
+    f"{VENERA_TEST_SDK_COMMIT}/assets/init.js"
+)
+VENERA_TEST_SDK_URLS = (VENERA_TEST_SDK_URL, VENERA_TEST_SDK_FALLBACK_URL)
 VENERA_TEST_SDK_SHA256 = "bd9066a761b8aa0d7fa156c69917138072166c80667f7505d09fd26464bedc3a"
 APK_SIGNER_LABEL = (
     r"(?:(?:V\d+(?:\.\d+)? )?(?:Hybrid (?:Classical|PQC) )?Signer"
@@ -142,13 +148,32 @@ def snapshot(repo, target):
         shutil.copy2(src, dst)
 
 
+def download_venera_test_sdk(dest):
+    errors = []
+    for url in VENERA_TEST_SDK_URLS:
+        try:
+            with urlopen(url, timeout=30) as response:
+                data = response.read(1 << 20)
+        except OSError as error:
+            errors.append(f"{url}: {error}")
+            continue
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != VENERA_TEST_SDK_SHA256:
+            errors.append(f"{url}: SHA-256 mismatch ({digest})")
+            continue
+        dest.write_bytes(data)
+        return
+    raise ReleaseError(
+        "Failed to download verified Venera test SDK: " + "; ".join(errors)
+    )
+
+
 def prepare_widget_tests(source, run, env):
     # The test suite seeds this pinned Venera SDK and loads the desktop QuickJS
     # plugin even on machines used solely to build Android releases.
     sdk = Path(env.get("EH2PDF_VENERA_TEST_SDK", run / "venera-init.js"))
     if "EH2PDF_VENERA_TEST_SDK" not in env:
-        with urlopen(VENERA_TEST_SDK_URL, timeout=30) as response:
-            sdk.write_bytes(response.read(1 << 20))
+        download_venera_test_sdk(sdk)
     if sha256(sdk) != VENERA_TEST_SDK_SHA256:
         raise ReleaseError("Invalid SHA-256 for the Venera test SDK")
     env["EH2PDF_VENERA_TEST_SDK"] = str(sdk.resolve())

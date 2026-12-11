@@ -43,7 +43,7 @@ void main() {
       );
       File(sdk!).copySync(
         script(
-          'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js',
+          'https://raw.githubusercontent.com/venera-app/venera-prime/a5545b17d6a7f4c18f0d612239b56de624cd5738/assets/init.js',
           '2.8.1',
         ).path,
       );
@@ -174,7 +174,7 @@ void main() {
       );
       File(sdk!).copySync(
         slot(
-          'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js',
+          'https://raw.githubusercontent.com/venera-app/venera-prime/a5545b17d6a7f4c18f0d612239b56de624cd5738/assets/init.js',
           '2.8.1',
         ).path,
       );

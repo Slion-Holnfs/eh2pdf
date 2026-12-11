@@ -223,7 +223,7 @@ class Fixture extends ComicSource {
   final sdk = Platform.environment['EH2PDF_VENERA_TEST_SDK'];
   Future<void> seedSdk() async {
     const sdkUrl =
-        'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
+        'https://raw.githubusercontent.com/venera-app/venera-prime/a5545b17d6a7f4c18f0d612239b56de624cd5738/assets/init.js';
     final cache = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
       ..createSync(recursive: true);
     final key = sha256.convert(utf8.encode(jsonEncode([sdkUrl, '2.8.1'])));
@@ -2308,6 +2308,72 @@ class Fixture extends ComicSource {
       for (final file in files) {
         expect(File(file).readAsBytesSync(), image);
       }
+    },
+    skip: sdk == null,
+  );
+
+  test(
+    'legacy 056a419a cached SDK slots still resolve offline and enforce SHA-256 verification',
+    () async {
+      final cache = Directory(p.join(Config.dataDirPath, 'venera', 'scripts'))
+        ..createSync(recursive: true);
+      File sdkSlot(String url) => File(
+        p.join(
+          cache.path,
+          sha256.convert(utf8.encode(jsonEncode([url, '2.8.1']))).toString(),
+        ),
+      );
+
+      final blocker = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(blocker.close);
+      var blockedAttempts = 0;
+      blocker.listen((socket) {
+        blockedAttempts++;
+        socket.destroy();
+      });
+
+      final source = seedSource(
+        'legacy_sdk_compat',
+        'comic={loadInfo:id=>({title:"ok:"+id})};',
+      );
+      library.setAccountProxy(source, 'http://127.0.0.1:${blocker.port}');
+
+      const newRaw =
+          'https://raw.githubusercontent.com/venera-app/venera-prime/a5545b17d6a7f4c18f0d612239b56de624cd5738/assets/init.js';
+      const legacyUrls = [
+        'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js',
+        'https://cdn.jsdelivr.net/gh/venera-app/venera-prime@056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js',
+      ];
+
+      // Each legacy slot resolves cleanly offline and passes SHA-256 verification.
+      for (final legacyUrl in legacyUrls) {
+        for (final slot in [sdkSlot(newRaw), ...legacyUrls.map(sdkSlot)]) {
+          if (slot.existsSync()) slot.deleteSync();
+        }
+        expect(library.isSourceReadyForEstimate(source), isFalse);
+        await File(sdk!).copy(sdkSlot(legacyUrl).path);
+        expect(library.isSourceReadyForEstimate(source), isTrue);
+        final details = await library.detailsById(source, 'cached');
+        expect(details.title, 'ok:cached');
+        expect(blockedAttempts, 0);
+      }
+
+      // A tampered legacy slot is rejected by SHA-256 and never executed.
+      for (final slot in [sdkSlot(newRaw), ...legacyUrls.map(sdkSlot)]) {
+        if (slot.existsSync()) slot.deleteSync();
+      }
+      sdkSlot(legacyUrls.first).writeAsStringSync(
+        'class ComicSource { static sources = {}; } // tampered',
+      );
+      await expectLater(library.detailsById(source, 'bad'), throwsA(anything));
+      expect(blockedAttempts, greaterThan(0));
+
+      // New canonical slot takes precedence over a tampered legacy slot.
+      blockedAttempts = 0;
+      await File(sdk!).copy(sdkSlot(newRaw).path);
+      final details = await library.detailsById(source, 'preferred');
+      expect(details.title, 'ok:preferred');
+      expect(blockedAttempts, 0);
     },
     skip: sdk == null,
   );

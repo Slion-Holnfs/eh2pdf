@@ -49,29 +49,40 @@ class _Runtime {
   );
 
   Future<String> _script(String url, String version, {String? digest}) async {
-    final aliases = url == _sdkUrl
-        ? [_sdkRaw, _sdkUrl]
-        : veneraStorageAliases(url);
-    final slots = aliases.map(
-      (alias) => _slot(root, 'scripts', jsonEncode([alias, version])),
-    );
-    final file = slots.where((f) => f.existsSync()).firstOrNull ?? slots.first;
-    if (file.existsSync()) {
+    final aliases = url == _sdkUrl ? _sdkAliases : veneraStorageAliases(url);
+    final slots = aliases
+        .map((alias) => _slot(root, 'scripts', jsonEncode([alias, version])))
+        .toList();
+    for (final existing in slots.where((f) => f.existsSync())) {
       final bytes = utf8.encode(
-        CredentialVault.readText(file, _fileLabel(file)),
+        CredentialVault.readText(existing, _fileLabel(existing)),
       );
       if (digest == null || sha256.convert(bytes).toString() == digest) {
         return utf8.decode(bytes);
       }
     }
-    final bytes = await host.fetchScript(_networkUri(veneraFetchUrl(url)));
+    Uint8List bytes;
+    if (url == _sdkUrl) {
+      try {
+        bytes = await host.fetchScript(_networkUri(_sdkUrl));
+        if (digest != null && sha256.convert(bytes).toString() != digest) {
+          throw const FormatException('图源 SDK 完整性验证失败');
+        }
+      } catch (_) {
+        if (host.stopped) rethrow;
+        bytes = await host.fetchScript(_networkUri(_sdkRaw));
+      }
+    } else {
+      bytes = await host.fetchScript(_networkUri(veneraFetchUrl(url)));
+    }
     if (digest != null && sha256.convert(bytes).toString() != digest) {
       throw const FormatException('图源 SDK 完整性验证失败');
     }
     final result = utf8.decode(bytes);
+    final target = slots.first;
     CredentialVault.atomicText(
-      file,
-      CredentialVault.encrypt(result, _fileLabel(file)),
+      target,
+      CredentialVault.encrypt(result, _fileLabel(target)),
     );
     return result;
   }

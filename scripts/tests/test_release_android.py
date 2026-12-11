@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import stat
 import tempfile
 import unittest
 from unittest import mock
+from urllib.error import URLError
 import zipfile
 
 from scripts import release_android as rel
@@ -446,15 +448,86 @@ class ArtifactVerificationTest(unittest.TestCase):
                             elif case == "missing-dn":
                                 self.assertIn("dn=<none>", message)
 
-    def test_venera_test_sdk_uses_pinned_jsdelivr_url_and_verifies_sha256(self):
-        self.assertTrue(rel.VENERA_TEST_SDK_URL.startswith("https://cdn.jsdelivr.net/gh/venera-app/venera-prime@"))
-        self.assertEqual(len(rel.VENERA_TEST_SDK_SHA256), 64)
+    def test_venera_test_sdk_uses_pinned_v281_urls_with_fallback_and_verifies_sha256(self):
+        expected_commit = "a5545b17d6a7f4c18f0d612239b56de624cd5738"
+        self.assertEqual(rel.VENERA_TEST_SDK_COMMIT, expected_commit)
+        self.assertEqual(
+            rel.VENERA_TEST_SDK_URL,
+            f"https://cdn.jsdelivr.net/gh/venera-app/venera-prime@{expected_commit}/assets/init.js",
+        )
+        self.assertEqual(
+            rel.VENERA_TEST_SDK_FALLBACK_URL,
+            f"https://raw.githubusercontent.com/venera-app/venera-prime/{expected_commit}/assets/init.js",
+        )
+        self.assertEqual(
+            rel.VENERA_TEST_SDK_URLS,
+            (rel.VENERA_TEST_SDK_URL, rel.VENERA_TEST_SDK_FALLBACK_URL),
+        )
+        self.assertEqual(
+            rel.VENERA_TEST_SDK_SHA256,
+            "bd9066a761b8aa0d7fa156c69917138072166c80667f7505d09fd26464bedc3a",
+        )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bad_sdk = root / "bad.js"
             bad_sdk.write_bytes(b"tampered")
             with self.assertRaisesRegex(rel.ReleaseError, "SHA-256"):
                 rel.prepare_widget_tests(root, root, {"EH2PDF_VENERA_TEST_SDK": str(bad_sdk)})
+
+            payload = b"verified venera sdk payload"
+            payload_sha = hashlib.sha256(payload).hexdigest()
+
+            def response(data):
+                stream = io.BytesIO(data)
+                return contextlib.closing(stream)
+
+            # Fallback succeeds when primary errors.
+            seen = []
+
+            def primary_down(url, timeout=30):
+                seen.append(url)
+                if url == rel.VENERA_TEST_SDK_URL:
+                    raise URLError("cdn unavailable")
+                return response(payload)
+
+            dest = root / "fallback-after-error.js"
+            with (
+                mock.patch.object(rel, "VENERA_TEST_SDK_SHA256", payload_sha),
+                mock.patch.object(rel, "urlopen", side_effect=primary_down),
+            ):
+                rel.download_venera_test_sdk(dest)
+            self.assertEqual(seen, list(rel.VENERA_TEST_SDK_URLS))
+            self.assertEqual(dest.read_bytes(), payload)
+
+            # Fallback succeeds when primary returns tampered bytes.
+            seen.clear()
+
+            def primary_tampered(url, timeout=30):
+                seen.append(url)
+                return response(b"tampered" if url == rel.VENERA_TEST_SDK_URL else payload)
+
+            dest2 = root / "fallback-after-mismatch.js"
+            with (
+                mock.patch.object(rel, "VENERA_TEST_SDK_SHA256", payload_sha),
+                mock.patch.object(rel, "urlopen", side_effect=primary_tampered),
+            ):
+                rel.download_venera_test_sdk(dest2)
+            self.assertEqual(seen, list(rel.VENERA_TEST_SDK_URLS))
+            self.assertEqual(dest2.read_bytes(), payload)
+
+            # Both sources failing or failing SHA-256 raises ReleaseError without writing.
+            dest3 = root / "both-bad.js"
+            with (
+                mock.patch.object(rel, "VENERA_TEST_SDK_SHA256", payload_sha),
+                mock.patch.object(
+                    rel,
+                    "urlopen",
+                    side_effect=lambda url, timeout=30: response(b"tampered"),
+                ),
+                self.assertRaisesRegex(rel.ReleaseError, "SHA-256"),
+            ):
+                rel.download_venera_test_sdk(dest3)
+            self.assertFalse(dest3.exists())
 
 
 if __name__ == "__main__":

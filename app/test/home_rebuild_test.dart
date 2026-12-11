@@ -673,7 +673,7 @@ void main() {
         '${scripts.path}/${sha256.convert(utf8.encode(jsonEncode([url, version])))}',
       );
       const sdkUrl =
-          'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
+          'https://raw.githubusercontent.com/venera-app/venera-prime/a5545b17d6a7f4c18f0d612239b56de624cd5738/assets/init.js';
       File(sdk).copySync(cached(sdkUrl, '2.8.1').path);
       cached(veneraStorageUrl(officialGalleryScript), '1').writeAsStringSync(
         "class Source extends ComicSource { key='ehentai'; }",

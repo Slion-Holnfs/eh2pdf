@@ -358,9 +358,14 @@ class VeneraBrowserLogin {
 }
 
 const _sdkRaw =
-    'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
+    'https://raw.githubusercontent.com/venera-app/venera-prime/a5545b17d6a7f4c18f0d612239b56de624cd5738/assets/init.js';
 const _sdkUrl =
+    'https://cdn.jsdelivr.net/gh/venera-app/venera-prime@a5545b17d6a7f4c18f0d612239b56de624cd5738/assets/init.js';
+const _sdkLegacyRaw =
+    'https://raw.githubusercontent.com/venera-app/venera-prime/056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
+const _sdkLegacyUrl =
     'https://cdn.jsdelivr.net/gh/venera-app/venera-prime@056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js';
+const _sdkAliases = [_sdkRaw, _sdkUrl, _sdkLegacyRaw, _sdkLegacyUrl];
 const _sdkDigest =
     'bd9066a761b8aa0d7fa156c69917138072166c80667f7505d09fd26464bedc3a';
 

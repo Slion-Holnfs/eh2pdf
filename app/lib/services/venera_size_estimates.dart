@@ -46,9 +46,7 @@ extension VeneraSizeEstimates on VeneraLibrary {
   );
 
   bool _hasCachedScript(String url, String version) {
-    final aliases = url == _sdkUrl
-        ? [_sdkRaw, _sdkUrl]
-        : veneraStorageAliases(url);
+    final aliases = url == _sdkUrl ? _sdkAliases : veneraStorageAliases(url);
     return aliases.any(
       (alias) =>
           _slot(_dir, 'scripts', jsonEncode([alias, version])).existsSync(),

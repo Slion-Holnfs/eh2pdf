@@ -128,16 +128,30 @@ jobs:
           work = Path(sys.argv[2]).resolve()
 
           sdk = work / "venera-init.js"
-          url = (
-              "https://cdn.jsdelivr.net/gh/venera-app/venera-prime@"
-              "056a419a504258e6c6352871f9c888b3fd5bc2f4/assets/init.js"
-          )
-          with urlopen(url, timeout=30) as resp:
-              sdk.write_bytes(resp.read(1 << 20))
-          digest = hashlib.sha256(sdk.read_bytes()).hexdigest()
+          commit = "a5545b17d6a7f4c18f0d612239b56de624cd5738"
           expected = "bd9066a761b8aa0d7fa156c69917138072166c80667f7505d09fd26464bedc3a"
-          if digest != expected:
-              raise SystemExit(f"Venera test SDK SHA-256 mismatch: {digest}")
+          urls = (
+              f"https://raw.githubusercontent.com/venera-app/venera-prime/{commit}/assets/init.js",
+              f"https://cdn.jsdelivr.net/gh/venera-app/venera-prime@{commit}/assets/init.js",
+          )
+          errors = []
+          for url in urls:
+              try:
+                  with urlopen(url, timeout=30) as resp:
+                      data = resp.read(1 << 20)
+              except OSError as exc:
+                  errors.append(f"{url}: {exc}")
+                  continue
+              digest = hashlib.sha256(data).hexdigest()
+              if digest != expected:
+                  errors.append(f"{url}: SHA-256 mismatch ({digest})")
+                  continue
+              sdk.write_bytes(data)
+              break
+          else:
+              raise SystemExit(
+                  "Failed to download verified Venera test SDK: " + "; ".join(errors)
+              )
 
           config = repo / ".dart_tool/package_config.json"
           packages = json.loads(config.read_text(encoding="utf-8"))["packages"]

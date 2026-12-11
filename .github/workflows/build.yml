@@ -167,11 +167,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build nasm
 
-      - name: Setup JDK 17
+      - name: Setup JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
           cache: gradle
 
       - name: Setup Rust for Android ABIs
@@ -513,12 +513,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/release-artifacts
 
-      - name: Assemble release assets and unified SHA256SUMS
+      - name: Assemble release assets, SHA256SUMS, and release notes
+        env:
+          CURRENT_TAG: ${{ github.ref_name }}
+          REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
           DEST="$RUNNER_TEMP/release-files"
@@ -534,11 +542,187 @@ jobs:
           (cd "$DEST" && LC_ALL=C sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
           mv "$RUNNER_TEMP/SHA256SUMS" "$DEST/SHA256SUMS"
           ls -lh "$DEST"
-          cat "$DEST/SHA256SUMS"
+
+          python3 - "$DEST" "$RUNNER_TEMP/RELEASE_NOTES.md" <<'PY'
+          import os, re, subprocess, sys
+          from pathlib import Path
+
+          dest = Path(sys.argv[1])
+          notes_path = Path(sys.argv[2])
+          tag = os.environ["CURRENT_TAG"]
+          repo = os.environ["REPO_SLUG"]
+          repo_url = f"https://github.com/{repo}"
+
+          def git(*args):
+              res = subprocess.run(["git", *args], text=True, capture_output=True)
+              return res.stdout.strip() if res.returncode == 0 else ""
+
+          prev_tag = git("describe", "--tags", "--abbrev=0", f"{tag}^")
+          if prev_tag:
+              raw_log = git("log", f"{prev_tag}..{tag}", "--no-merges", "--pretty=format:%H%x1f%h%x1f%s")
+          else:
+              # No prior git tag yet: scope to commits since the previous release commit (or latest 30).
+              prev_rel = git("log", f"{tag}^", "--grep=^Release ", "-n", "1", "--pretty=format:%H")
+              if prev_rel:
+                  raw_log = git("log", f"{prev_rel}..{tag}", "--no-merges", "--pretty=format:%H%x1f%h%x1f%s")
+              else:
+                  raw_log = git("log", tag, "-n", "30", "--no-merges", "--pretty=format:%H%x1f%h%x1f%s")
+
+          commits = []
+          for line in raw_log.splitlines():
+              if not line.strip():
+                  continue
+              parts = line.split("\x1f", 2)
+              if len(parts) == 3:
+                  commits.append((parts[0], parts[1], parts[2].strip()))
+
+          # Optional annotated tag message (skip if empty or identical to top commit subject)
+          tag_msg = git("for-each-ref", f"refs/tags/{tag}", "--format=%(contents)").strip()
+          tag_type = git("cat-file", "-t", f"refs/tags/{tag}")
+          if tag_type != "tag" or (commits and tag_msg == commits[0][2]):
+              tag_msg = ""
+
+          buckets = [
+              ("✨ 新功能", []),
+              ("🐛 问题修复", []),
+              ("⚡ 优化与调整", []),
+              ("🔧 构建与文档", []),
+              ("📦 其他变更", []),
+          ]
+
+          def classify(subject: str) -> int:
+              low = subject.lower()
+              # Conventional commit prefixes take priority
+              if re.match(r"^(fix|bugfix|hotfix)(\([^)]*\))?[!:]", low):
+                  return 1
+              if re.match(r"^feat(\([^)]*\))?[!:]", low):
+                  return 0
+              if re.match(r"^(perf|refactor)(\([^)]*\))?[!:]", low):
+                  return 2
+              if re.match(r"^(ci|build|chore|docs?|test|style)(\([^)]*\))?[!:]", low):
+                  return 3
+              # Workflow / build / docs subjects
+              if re.search(r"\b(github actions|workflow|gradle|agp|readme|changelog|license|build hook)\b", low) or re.match(
+                  r"^(ci|build|chore|docs?|test|release|cache|workflow|readme)\b", low
+              ):
+                  return 3
+              if re.match(r"^(fix|bugfix|hotfix|prevent|preserve|avoid|resolve)\b", low) or any(
+                  k in subject for k in ("修复", "修正", "解决")
+              ):
+                  return 1
+              if re.match(r"^(add|support|extend|introduce|enable)\b", low) or any(
+                  k in subject for k in ("新增", "支持", "添加功能", "新功能")
+              ):
+                  return 0
+              if re.match(r"^(perf|refactor|improve|optimize|streamline|migrate|switch|clean|remove|update|upgrade)\b", low) or any(
+                  k in subject for k in ("优化", "重构", "移除", "切换", "迁移", "精简")
+              ):
+                  return 2
+              if any(k in subject for k in ("文档", "测试", "构建", "发布", "工作流", "编译")):
+                  return 3
+              return 4
+
+          for full_sha, short_sha, subject in commits:
+              idx = classify(subject)
+              escaped = subject.replace("[", r"\[").replace("]", r"\]")
+              buckets[idx][1].append(f"- {escaped} ([`{short_sha}`]({repo_url}/commit/{full_sha}))")
+
+          def human_size(size: int) -> str:
+              if size >= 1024 * 1024:
+                  return f"{size / (1024 * 1024):.2f} MiB"
+              if size >= 1024:
+                  return f"{size / 1024:.1f} KiB"
+              return f"{size} B"
+
+          def describe_asset(name: str):
+              if name.endswith("arm64-v8a-release.apk"):
+                  return ("Android", "现代 64 位 Android 设备（推荐）")
+              if name.endswith("armeabi-v7a-release.apk"):
+                  return ("Android", "旧 32 位 ARM 设备")
+              if name.endswith("x86_64-release.apk"):
+                  return ("Android", "模拟器 / x86_64 平板")
+              if name.endswith(".apk"):
+                  return ("Android", "Android 安装包")
+              if name.endswith(".AppImage"):
+                  return ("Linux", "`chmod +x` 后直接运行（内置网页登录需系统 WebKitGTK）")
+              if name.endswith(".tar.gz"):
+                  return ("Linux", "免 FUSE 便携包，解压后运行 `eh2pdf_app`")
+              if name.endswith(".zip"):
+                  return ("Windows", "解压后运行 `eh2pdf_app.exe`（需 WebView2 Runtime）")
+              if name == "SHA256SUMS":
+                  return ("校验", "全平台产物 SHA-256 校验清单")
+              return ("其他", "发布文件")
+
+          lines = []
+          if tag_msg:
+              lines.extend(["## 📢 发布说明", "", tag_msg, ""])
+
+          lines.extend(["## 📝 更新内容", ""])
+          has_commits = any(items for _, items in buckets)
+          if has_commits:
+              for heading, items in buckets:
+                  if not items:
+                      continue
+                  lines.append(f"### {heading}")
+                  lines.append("")
+                  lines.extend(items)
+                  lines.append("")
+          else:
+              lines.extend(["- 本版本暂无新增代码提交记录。", ""])
+
+          assets = sorted(
+              (p for p in dest.iterdir() if p.is_file()),
+              key=lambda p: (
+                  0 if p.name.endswith(".apk") else
+                  1 if p.name.endswith(".AppImage") else
+                  2 if p.name.endswith(".tar.gz") else
+                  3 if p.name.endswith(".zip") else
+                  4 if p.name == "SHA256SUMS" else 5,
+                  p.name,
+              ),
+          )
+          lines.extend([
+              "## 📥 下载产物",
+              "",
+              "| 平台 | 文件 | 大小 | 说明 |",
+              "|---|---|---:|---|",
+          ])
+          for asset in assets:
+              platform, desc = describe_asset(asset.name)
+              lines.append(f"| **{platform}** | `{asset.name}` | {human_size(asset.stat().st_size)} | {desc} |")
+          lines.append("")
+
+          sums_file = dest / "SHA256SUMS"
+          if sums_file.is_file():
+              lines.extend([
+                  "<details>",
+                  "<summary>🔐 SHA-256 校验和</summary>",
+                  "",
+                  "```text",
+                  sums_file.read_text(encoding="utf-8").strip(),
+                  "```",
+                  "",
+                  "</details>",
+                  "",
+              ])
+
+          if prev_tag:
+              lines.append(
+                  f"> **完整提交对比**：[`{prev_tag}...{tag}`]({repo_url}/compare/{prev_tag}...{tag})"
+              )
+          else:
+              lines.append(
+                  f"> **代码快照**：[`{tag}`]({repo_url}/tree/{tag})"
+              )
+
+          notes_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+          print(notes_path.read_text(encoding="utf-8"))
+          PY
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ runner.temp }}/release-files/*
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/RELEASE_NOTES.md
+          generate_release_notes: false
           prerelease: ${{ contains(github.ref_name, '-') }}

@@ -105,7 +105,7 @@ fn write_encrypted_stream(
     key: &[u8],
 ) -> Result<u64> {
     let mut iv = [0; 16];
-    getrandom::getrandom(&mut iv)?;
+    getrandom::fill(&mut iv)?;
     dest.write_all(&iv)?;
     // Reuse one block-aligned chunk. The final chunk always receives PKCS#7
     // padding, even when the stream ended on an exact chunk boundary.
@@ -596,7 +596,7 @@ fn finish_page(
 #[cfg(test)]
 mod tests {
     use super::{compress_drawing, stored_length, write_stream, PixelPlane};
-    use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
     use aes::Aes256;
     use cbc::Decryptor;
     use flate2::read::ZlibDecoder;
@@ -617,7 +617,7 @@ mod tests {
                 let (iv, encrypted) = stream.split_at_mut(16);
                 let actual = Decryptor::<Aes256>::new_from_slices(&key, iv)
                     .unwrap()
-                    .decrypt_padded_mut::<Pkcs7>(encrypted)
+                    .decrypt_padded::<Pkcs7>(encrypted)
                     .unwrap();
                 assert_eq!(actual, input);
             }

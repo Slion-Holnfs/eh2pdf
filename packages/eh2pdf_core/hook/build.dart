@@ -14,13 +14,15 @@ import 'package:path/path.dart' as p;
 import 'native_engines.dart';
 
 const _libaomUrl =
-    'https://storage.googleapis.com/aom-releases/libaom-3.14.1.tar.gz';
+    'https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz';
 const _libaomSha256 =
-    '44bf90dbd23e734d50e70a8c41c285193922938bd0d3bc2ee56764d181d55ef5';
+    '12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04';
 const _libavifUrl =
     'https://codeload.github.com/AOMediaCodec/libavif/tar.gz/c5240fc79fe5c2407e10afd35f5505ef6333ea49';
 const _libavifSha256 =
     '5e9aa73e43af8021a57d744712ee0bc145267863afb7c9b118723a15dbd4cfbf';
+
+String _cmakePath(String path) => p.normalize(path).replaceAll('\\', '/');
 
 bool _isTransientNetworkError(Object error) =>
     error is HandshakeException ||
@@ -59,29 +61,67 @@ Future<String> _preparePinnedArchive(
   if (await valid(target)) return target.path;
 
   final lockFile = File(p.join(dir.path, '$fileName.lock'));
-  final raf = lockFile.openSync(mode: FileMode.write);
+  final raf = lockFile.openSync(mode: FileMode.append);
   try {
     raf.lockSync(FileLock.blockingExclusive);
     if (await valid(target)) return target.path;
     await _retryDownload(() async {
       final temp = File(
-        p.join(dir.path, '.$fileName.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp'),
+        p.join(
+          dir.path,
+          '.$fileName.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
+        ),
       );
       final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 30);
+        ..connectionTimeout = const Duration(seconds: 30)
+        ..findProxy = HttpClient.findProxyFromEnvironment;
       try {
-        final req = await client.getUrl(Uri.parse(url));
-        final resp = await req.close();
+        var current = Uri.parse(url);
+        HttpClientResponse? resp;
+        for (var redirects = 0; redirects <= 5; redirects++) {
+          if (current.scheme != 'https' || current.userInfo.isNotEmpty) {
+            throw StateError('Pinned archive download requires HTTPS: $fileName');
+          }
+          final req = await client.getUrl(current);
+          req.followRedirects = false;
+          final candidate = await req.close().timeout(
+            const Duration(seconds: 60),
+          );
+          if ([301, 302, 303, 307, 308].contains(candidate.statusCode)) {
+            final location = candidate.headers.value(HttpHeaders.locationHeader);
+            await candidate.drain<void>();
+            if (location == null) {
+              throw StateError('Redirect missing Location for $fileName');
+            }
+            current = current.resolve(location);
+            continue;
+          }
+          resp = candidate;
+          break;
+        }
+        if (resp == null) {
+          throw HttpException(
+            'Too many redirects downloading $fileName',
+            uri: Uri.parse(url),
+          );
+        }
         if (resp.statusCode != HttpStatus.ok) {
           await resp.drain<void>();
           throw HttpException(
             'HTTP ${resp.statusCode} downloading $fileName',
-            uri: Uri.parse(url),
+            uri: current,
           );
         }
         final sink = temp.openWrite();
+        var received = 0;
         try {
-          await sink.addStream(resp);
+          await for (final chunk in resp.timeout(const Duration(seconds: 60))) {
+            received += chunk.length;
+            if (received > 100 * 1024 * 1024) {
+              throw StateError('Downloaded archive exceeds size limit: $fileName');
+            }
+            sink.add(chunk);
+          }
         } finally {
           await sink.close();
         }
@@ -143,7 +183,7 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
       .toFilePath();
   final libaomArchive = await _preparePinnedArchive(
     archiveCache,
-    fileName: 'libaom-3.14.1.tar.gz',
+    fileName: 'libaom-3.15.3.tar.gz',
     url: _libaomUrl,
     expectedSha256: _libaomSha256,
   );
@@ -207,8 +247,8 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
       '-G',
       'Ninja',
       if (p.isAbsolute(cmake))
-        '-DCMAKE_MAKE_PROGRAM=${p.join(p.dirname(cmake), Platform.isWindows ? 'ninja.exe' : 'ninja')}',
-      '-DCMAKE_TOOLCHAIN_FILE=${ndk.path}/build/cmake/android.toolchain.cmake',
+        '-DCMAKE_MAKE_PROGRAM=${_cmakePath(p.join(p.dirname(cmake), Platform.isWindows ? 'ninja.exe' : 'ninja'))}',
+      '-DCMAKE_TOOLCHAIN_FILE=${_cmakePath(p.join(ndk.path, 'build', 'cmake', 'android.toolchain.cmake'))}',
       '-DANDROID_ABI=$abi',
       '-DANDROID_PLATFORM=android-${code.android.targetNdkApi}',
       '-DANDROID_STL=c++_static',
@@ -240,8 +280,9 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
         dir = dir.parent;
       }
     }
-    flags.add('-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded');
     flags.addAll([
+      '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
+      '-DCMAKE_CONFIGURATION_TYPES=Release',
       '-A',
       code.targetArchitecture == Architecture.arm64 ? 'ARM64' : 'x64',
     ]);
@@ -270,8 +311,12 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
   );
   Future<void> run(List<String> arguments) async {
     final result = await Process.run(cmake, arguments);
-    if (result.exitCode != 0)
-      throw StateError('${result.stdout}\n${result.stderr}');
+    if (result.exitCode != 0) {
+      throw StateError(
+        '$cmake ${arguments.join(' ')} exited with ${result.exitCode}\n'
+        '${result.stdout}\n${result.stderr}',
+      );
+    }
   }
 
   await run([
@@ -280,10 +325,10 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     '-B',
     buildDir,
     '-DCMAKE_BUILD_TYPE=Release',
-    '-DEH_DEPS_ROOT=$sdk',
-    '-DEH_OUT=$out',
-    '-DEH_LIBAOM_URL=${Uri.file(libaomArchive)}',
-    '-DEH_LIBAVIF_URL=${Uri.file(libavifArchive)}',
+    '-DEH_DEPS_ROOT=${_cmakePath(sdk)}',
+    '-DEH_OUT=${_cmakePath(out)}',
+    '-DEH_LIBAOM_URL=${_cmakePath(libaomArchive)}',
+    '-DEH_LIBAVIF_URL=${_cmakePath(libavifArchive)}',
     ...flags,
   ]);
   final targets = ['ehviewer_tls', 'eh2pdf_avif', 'eh2pdf_pdf', 'eh2pdf_http'];

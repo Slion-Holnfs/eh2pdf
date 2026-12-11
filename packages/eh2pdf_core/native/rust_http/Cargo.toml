@@ -10,7 +10,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 async-compression = { version = "0.4", features = ["tokio", "gzip"] }
-base64 = "0.22"
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"

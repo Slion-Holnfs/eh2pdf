@@ -435,7 +435,7 @@ mod tests {
     impl Stage {
         fn new() -> Self {
             let mut id = [0; 16];
-            getrandom::getrandom(&mut id).unwrap();
+            getrandom::fill(&mut id).unwrap();
             let path = std::env::temp_dir()
                 .join(format!("eh2pdf-unpack-{:032x}", u128::from_le_bytes(id)));
             fs::create_dir(&path).unwrap();

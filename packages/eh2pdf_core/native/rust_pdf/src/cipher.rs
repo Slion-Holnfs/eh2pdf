@@ -1,4 +1,4 @@
-use aes::cipher::{block_padding::NoPadding, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{block_padding::NoPadding, BlockModeEncrypt, KeyIvInit};
 use aes::{Aes128, Aes256};
 use cbc::Encryptor;
 use sha2::{Digest, Sha256, Sha384, Sha512};
@@ -77,10 +77,10 @@ pub(crate) fn encrypt_pdf_cbc(key: &[u8], iv: &[u8], data: &mut [u8]) -> Result<
     match key.len() {
         16 => Encryptor::<Aes128>::new_from_slices(key, iv)
             .map_err(|_| "invalid AES-128 key")?
-            .encrypt_padded_mut::<NoPadding>(data, len),
+            .encrypt_padded::<NoPadding>(data, len),
         32 => Encryptor::<Aes256>::new_from_slices(key, iv)
             .map_err(|_| "invalid AES-256 key")?
-            .encrypt_padded_mut::<NoPadding>(data, len),
+            .encrypt_padded::<NoPadding>(data, len),
         _ => return Err("invalid PDF AES key length"),
     }
     .map(|_| ())

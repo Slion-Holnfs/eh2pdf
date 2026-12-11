@@ -1,4 +1,4 @@
-use aes_gcm::{aead::AeadInPlace, Aes256Gcm, KeyInit, Nonce, Tag};
+use aes_gcm::{aead::AeadInOut, Aes256Gcm, KeyInit, Nonce, Tag};
 use safer_ffi::prelude::*;
 use std::panic::{catch_unwind, UnwindSafe};
 use zeroize::{Zeroize, Zeroizing};
@@ -69,21 +69,21 @@ fn engine_vault_free(buffer: repr_c::Box<VaultBuffer>) {
 fn crypt(bytes: &mut [u8], aad_len: usize, encrypt: u8) -> Result<(), ()> {
     let (key, rest) = bytes.split_at_mut_checked(KEY).ok_or(())?;
     let (aad, sealed) = rest.split_at_mut_checked(aad_len).ok_or(())?;
-    let (nonce, payload) = sealed.split_at_mut_checked(NONCE).ok_or(())?;
+    let (nonce, payload) = sealed.split_first_chunk_mut::<NONCE>().ok_or(())?;
     let (body, tag) = payload.split_last_chunk_mut::<TAG>().ok_or(())?;
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| ())?;
     key.zeroize();
-    let nonce = Nonce::from_slice(nonce);
+    let nonce = Nonce::from(*nonce);
     match encrypt {
         1 => {
             let auth = cipher
-                .encrypt_in_place_detached(nonce, aad, body)
+                .encrypt_inout_detached(&nonce, aad, body.into())
                 .map_err(|_| ())?;
             tag.copy_from_slice(&auth);
             Ok(())
         }
         0 => cipher
-            .decrypt_in_place_detached(nonce, aad, body, Tag::from_slice(tag))
+            .decrypt_inout_detached(&nonce, aad, body.into(), &Tag::from(*tag))
             .map_err(|_| ()),
         _ => Err(()),
     }

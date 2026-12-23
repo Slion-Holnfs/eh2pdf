@@ -4,7 +4,7 @@
   <p>跨平台多图源下载与 PDF / CBZ 合成工具（Android / Linux / Windows）</p>
   <p>
     <a href="https://github.com/Slion-Holnfs/eh2pdf/releases"><img src="https://img.shields.io/github/v/release/Slion-Holnfs/eh2pdf?display_name=tag" alt="GitHub Release" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/Slion-Holnfs/eh2pdf" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a>
     <img src="https://img.shields.io/badge/platform-Android%20%7C%20Linux%20%7C%20Windows-blue" alt="Platforms" />
   </p>
 </div>
@@ -119,4 +119,4 @@ flutter test
 
 完整第三方组件清单与许可证可在应用内「设置 → 关于 → 开源软件 / 软件许可」中查看。
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目基于 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) 协议发布（源码可用，非 OSI 开源许可证，`LicenseRef-MITNC-1.0`）。
